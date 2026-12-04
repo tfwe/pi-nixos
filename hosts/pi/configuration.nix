@@ -9,6 +9,39 @@
     fsType = "ext4";
   };
 
+  fileSystems."/mnt/ssd" = {
+    device = "/dev/disk/by-uuid/9a250ab5-4cb5-4ecd-bb91-4549b378cf5c";
+    fsType = "ext4";
+    options = [
+      "nofail"
+      "noatime"
+      "x-systemd.device-timeout=15s"
+    ];
+  };
+
+  systemd.services.rtl9210-usb-reset = {
+    description = "Reset RTL9210 USB-NVMe bridge if present before mounting /mnt/ssd";
+    wantedBy = [ "local-fs-pre.target" ];
+    before = [ "local-fs-pre.target" "mnt-ssd.mount" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = ''
+      for dev in /sys/bus/usb/devices/*; do
+        if [ -f "$dev/idVendor" ] && [ -f "$dev/idProduct" ]; then
+          if [ "$(cat "$dev/idVendor")" = "0bda" ] && [ "$(cat "$dev/idProduct")" = "9210" ]; then
+            echo "Resetting RTL9210 USB-NVMe bridge at $dev"
+            echo 0 > "$dev/authorized"
+            sleep 1
+            echo 1 > "$dev/authorized"
+            sleep 2
+          fi
+        fi
+      done
+    '';
+  };
+
   networking = {
     hostName = "pi";
     useDHCP = true;
@@ -72,6 +105,6 @@
     };
   };
 
-  environment.systemPackages = with pkgs; [ vim git htop ];
+  environment.systemPackages = with pkgs; [ vim git htop usbutils ];
   system.stateVersion = "26.11";
 }
