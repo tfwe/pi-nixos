@@ -51,6 +51,7 @@
           ./hosts/pi/configuration.nix
           ./modules/memory.nix
           ./modules/hermes.nix
+          ./modules/watchdogs.nix
         ];
       };
 
