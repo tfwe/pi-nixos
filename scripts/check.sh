@@ -39,6 +39,10 @@ if git grep -qE 'autoFormat\s*=\s*true' -- '*.nix'; then
   echo "FAIL (D-09): autoFormat = true is forbidden in Nix configs (protects /mnt/ssd)."
   exit 1
 fi
+if ! grep -q 'DefaultDependencies = false;' hosts/pi/configuration.nix; then
+  echo "FAIL (D-13): hosts/pi/configuration.nix must set unitConfig.DefaultDependencies = false; on rtl9210-usb-reset."
+  exit 1
+fi
 
 echo "[6/11] Checking Samba stays tailnet-only without bind interfaces only (D-10)..."
 if grep -qE 'openFirewall\s*=\s*true|"bind interfaces only"\s*=\s*"yes"' hosts/pi/configuration.nix; then

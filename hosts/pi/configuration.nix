@@ -23,6 +23,7 @@
     description = "Reset RTL9210 USB-NVMe bridge if present before mounting /mnt/ssd";
     wantedBy = [ "local-fs-pre.target" ];
     before = [ "local-fs-pre.target" "mnt-ssd.mount" ];
+    unitConfig.DefaultDependencies = false;
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
