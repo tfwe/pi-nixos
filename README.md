@@ -78,3 +78,10 @@ nix develop --command sops updatekeys secrets/pi.yaml
   1. WSL2 operator `age` key: `~/.config/sops/age/keys.txt`
   2. Pi SSH host key: `/etc/ssh/ssh_host_ed25519_key`
 - **Never commit** plaintext secrets, `.env` files, or private keys.
+
+## Workflow
+
+GitHub Issues (`gh issue list`) is the single tracker for what is done vs. remaining. Never edit `/etc/*` or systemd units live on the Pi without committing to this repo.
+
+Start every new AI session with:
+> Read `AGENTS.md` and `ARCHITECTURE.md`. We are working **only** on Issue `#N` (`<1-line goal>`). Acceptance check: `<exact ssh command>`. Do not touch unrelated modules; run `./scripts/check.sh` before finishing.
