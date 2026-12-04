@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-echo "[1/10] Checking for untracked .nix files (flakes ignore untracked files)..."
+echo "[1/11] Checking for untracked .nix files (flakes ignore untracked files)..."
 UNTRACKED_NIX="$(git ls-files --others --exclude-standard -- '*.nix')"
 if [ -n "$UNTRACKED_NIX" ]; then
   echo "FAIL: Untracked .nix files found. Run 'git add' before evaluating:"
@@ -11,7 +11,7 @@ if [ -n "$UNTRACKED_NIX" ]; then
   exit 1
 fi
 
-echo "[2/10] Checking secrets/pi.yaml is SOPS-encrypted and no plaintext keys are tracked (D-03)..."
+echo "[2/11] Checking secrets/pi.yaml is SOPS-encrypted and no plaintext keys are tracked (D-03)..."
 if ! grep -q "^sops:" secrets/pi.yaml; then
   echo "FAIL (D-03): secrets/pi.yaml is missing SOPS metadata and may be plaintext!"
   exit 1
@@ -22,31 +22,31 @@ if git grep -qE 'tskey-auth-|AGE-SECRET-KEY-|BEGIN OPENSSH PRIVATE KEY' -- ':!sc
   exit 1
 fi
 
-echo "[3/10] Checking nix.settings.trusted-users is preserved (D-01)..."
+echo "[3/11] Checking nix.settings.trusted-users is preserved (D-01)..."
 if ! grep -q 'trusted-users.*@wheel' hosts/pi/configuration.nix; then
   echo "FAIL (D-01): hosts/pi/configuration.nix must keep trusted-users = [ \"root\" \"@wheel\" ];"
   exit 1
 fi
 
-echo "[4/10] Checking nixos-hardware raspberry-pi-4 module is not imported (D-02)..."
+echo "[4/11] Checking nixos-hardware raspberry-pi-4 module is not imported (D-02)..."
 if grep -q 'nixos-hardware\.nixosModules\.raspberry-pi-4' flake.nix hosts/pi/configuration.nix; then
   echo "FAIL (D-02): Do not import nixos-hardware.nixosModules.raspberry-pi-4 (triggers QEMU kernel compile)."
   exit 1
 fi
 
-echo "[5/10] Checking no destructive autoFormat/mkfs targets /mnt/ssd (D-09)..."
+echo "[5/11] Checking no destructive autoFormat/mkfs targets /mnt/ssd (D-09)..."
 if git grep -qE 'autoFormat\s*=\s*true' -- '*.nix'; then
   echo "FAIL (D-09): autoFormat = true is forbidden in Nix configs (protects /mnt/ssd)."
   exit 1
 fi
 
-echo "[6/10] Checking Samba stays tailnet-only without bind interfaces only (D-10)..."
+echo "[6/11] Checking Samba stays tailnet-only without bind interfaces only (D-10)..."
 if grep -qE 'openFirewall\s*=\s*true|"bind interfaces only"\s*=\s*"yes"' hosts/pi/configuration.nix; then
   echo "FAIL (D-10): Samba must keep openFirewall = false and omit bind interfaces only = yes."
   exit 1
 fi
 
-echo "[7/10] Checking Supermemory module invariants (D-08, D-11, D-12)..."
+echo "[7/11] Checking Supermemory module invariants (D-08, D-11, D-12)..."
 if ! grep -q 'programs\.nix-ld\.enable = true;' modules/memory.nix; then
   echo "FAIL (D-11): modules/memory.nix must enable programs.nix-ld.enable = true for supermemory-server."
   exit 1
@@ -64,7 +64,7 @@ if grep -q 'install\.sh' modules/memory.nix; then
   exit 1
 fi
 
-echo "[8/10] Checking Hermes Managed Mode invariants (D-04, D-05)..."
+echo "[8/11] Checking Hermes Managed Mode invariants (D-04, D-05)..."
 SOUL_LINES="$(wc -l < modules/hermes/SOUL.md)"
 if [ "$SOUL_LINES" -gt 100 ]; then
   echo "FAIL (D-04): modules/hermes/SOUL.md has $SOUL_LINES lines (must be <= 100)."
@@ -86,7 +86,7 @@ if [ "$PLUGINS_FOUND" != "advanced-delegation context-breaker dispatch-envelope-
   exit 1
 fi
 
-echo "[9/10] Checking agy coding lanes & spend circuit breaker invariants (D-05)..."
+echo "[9/11] Checking agy coding lanes & spend circuit breaker invariants (D-05)..."
 for pat in 'antigravity-cli-daemon' 'WARN_USD=7' 'HARD_USD=10' 'free-only-openrouter'; do
   if ! grep -q "$pat" modules/watchdogs.nix; then
     echo "FAIL (D-05): modules/watchdogs.nix is missing required setting: $pat"
@@ -98,7 +98,19 @@ if grep -qE 'claude-opus-5-5-medium|openai-main/gpt-6-luna' modules/watchdogs.ni
   exit 1
 fi
 
-echo "[10/10] Evaluating aarch64-linux Pi configuration..."
+echo "[10/11] Checking read-only comms & PhotoPrism invariants (D-06)..."
+for pat in 'whatsapp-spike-listener' 'ARM_READ_ONLY_GUARD=1' 'GMAIL_MODE=draft-only' 'digest-board' 'jobsearch-serve' 'services\.photoprism' 'resume-drive-sync'; do
+  if ! grep -qE "$pat" modules/comms.nix; then
+    echo "FAIL (D-06): modules/comms.nix is missing required setting/service: $pat"
+    exit 1
+  fi
+done
+if grep -qE 'WHATSAPP_READ_ONLY=0|GMAIL_MODE=send' modules/comms.nix; then
+  echo "FAIL (D-06): Autonomous WhatsApp/Gmail sending is forbidden in modules/comms.nix."
+  exit 1
+fi
+
+echo "[11/11] Evaluating aarch64-linux Pi configuration..."
 if [ "${SKIP_NIX_EVAL:-0}" = "1" ]; then
   echo "SKIP: nix eval skipped via SKIP_NIX_EVAL=1"
 else

@@ -52,6 +52,7 @@
           ./modules/memory.nix
           ./modules/hermes.nix
           ./modules/watchdogs.nix
+          ./modules/comms.nix
         ];
       };
 
