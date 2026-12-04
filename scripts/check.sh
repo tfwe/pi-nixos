@@ -86,10 +86,10 @@ if [ "$PLUGINS_FOUND" != "advanced-delegation context-breaker dispatch-envelope-
   exit 1
 fi
 
-echo "[9/11] Checking agy coding lanes & spend circuit breaker invariants (D-05)..."
-for pat in 'antigravity-cli-daemon' 'WARN_USD=7' 'HARD_USD=10' 'free-only-openrouter'; do
+echo "[9/11] Checking agy coding lanes, spend breaker, & Persistence Law watchdogs (D-05)..."
+for pat in 'antigravity-cli-daemon' 'WARN_USD=7' 'HARD_USD=10' 'free-only-openrouter' 'hermes-watchdog' 'hermes-state-snapshot'; do
   if ! grep -q "$pat" modules/watchdogs.nix; then
-    echo "FAIL (D-05): modules/watchdogs.nix is missing required setting: $pat"
+    echo "FAIL (D-05): modules/watchdogs.nix is missing required setting/unit: $pat"
     exit 1
   fi
 done

@@ -115,4 +115,70 @@ in
       Unit = "api-spend-breaker.service";
     };
   };
+
+  systemd.services.hermes-watchdog = {
+    description = "Persistence Law zero-token health watchdog across Pi services and /mnt/ssd";
+    after = [ "multi-user.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+    };
+    script = ''
+      set -euo pipefail
+      FAILED=0
+
+      if ! ${pkgs.util-linux}/bin/mountpoint -q /mnt/ssd; then
+        echo "WATCHDOG FAIL: /mnt/ssd is not mounted" >&2
+        FAILED=1
+      fi
+
+      for unit in supermemory hermes-gateway hermes-dashboard antigravity-cli-daemon photoprism whatsapp-spike-listener digest-board jobsearch-serve; do
+        if ! ${pkgs.systemd}/bin/systemctl is-active --quiet "$unit"; then
+          echo "WATCHDOG FAIL: $unit is not active" >&2
+          FAILED=1
+        fi
+      done
+
+      exit "$FAILED"
+    '';
+  };
+
+  systemd.timers.hermes-watchdog = {
+    description = "Run Persistence Law watchdog every 6 hours";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "5min";
+      OnUnitActiveSec = "6h";
+      Persistent = true;
+      Unit = "hermes-watchdog.service";
+    };
+  };
+
+  systemd.services.hermes-state-snapshot = {
+    description = "Auto-commit dirty /var/lib/hermes/skills-mutable changes with timestamp";
+    after = [ "hermes-skills-mutable-init.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "carlo";
+      Group = "users";
+    };
+    script = ''
+      set -euo pipefail
+      REPO=/var/lib/hermes/skills-mutable
+      if [ -d "$REPO/.git" ] && [ -n "$(${pkgs.git}/bin/git -C "$REPO" status --porcelain)" ]; then
+        ${pkgs.git}/bin/git -C "$REPO" add -A
+        ${pkgs.git}/bin/git -C "$REPO" commit -m "snapshot: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      fi
+    '';
+  };
+
+  systemd.timers.hermes-state-snapshot = {
+    description = "Snapshot Git-backed skills-mutable repository every 6 hours";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "15min";
+      OnUnitActiveSec = "6h";
+      Persistent = true;
+      Unit = "hermes-state-snapshot.service";
+    };
+  };
 }
