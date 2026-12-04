@@ -84,12 +84,71 @@
   sops = {
     defaultSopsFile = ../../secrets/pi.yaml;
     age.sshKeyPaths = [ "/etc/ssh/ssh_host_ed25519_key" ];
-    secrets.tailscale_auth_key = { };
+    secrets = {
+      tailscale_auth_key = { };
+      smb_password = { };
+    };
   };
 
   services.tailscale = {
     enable = true;
     authKeyFile = config.sops.secrets.tailscale_auth_key.path;
+  };
+
+  services.samba = {
+    enable = true;
+    openFirewall = false;
+    nmbd.enable = false;
+    winbindd.enable = false;
+    settings = {
+      global = {
+        "workgroup" = "WORKGROUP";
+        "server string" = "pi";
+        "netbios name" = "pi";
+        "security" = "user";
+        "hosts allow" = "100.64.0.0/10 127.0.0.1";
+        "hosts deny" = "0.0.0.0/0";
+        "guest account" = "nobody";
+        "map to guest" = "never";
+        "server min protocol" = "SMB3";
+        "smb encrypt" = "desired";
+        "disable netbios" = "yes";
+        "smb ports" = "445";
+      };
+      ssd = {
+        "path" = "/mnt/ssd";
+        "browseable" = "yes";
+        "read only" = "no";
+        "guest ok" = "no";
+        "valid users" = "carlo";
+        "create mask" = "0644";
+        "directory mask" = "0755";
+        "force user" = "carlo";
+      };
+    };
+  };
+
+  systemd.services.samba-set-password = {
+    description = "Sync Samba password for carlo from sops-nix secret";
+    wantedBy = [ "multi-user.target" ];
+    before = [ "samba-smbd.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = ''
+      PASS="$(cat ${config.sops.secrets.smb_password.path})"
+      printf '%s\n%s\n' "$PASS" "$PASS" | ${pkgs.samba}/bin/smbpasswd -s -a carlo
+    '';
+  };
+
+  systemd.services.samba-smbd = {
+    after = [ "tailscaled.service" "network-online.target" "mnt-ssd.mount" ];
+    wants = [ "tailscaled.service" "network-online.target" ];
+    serviceConfig = {
+      Restart = "on-failure";
+      RestartSec = "5s";
+    };
   };
 
   nix = {
