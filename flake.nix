@@ -1,0 +1,57 @@
+{
+  description = "Declarative NixOS config for Raspberry Pi 4 (Stage 0)";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+    nixos-hardware.url = "github:NixOS/nixos-hardware/master";
+    sops-nix = {
+      url = "github:Mic92/sops-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs = { self, nixpkgs, nixos-hardware, sops-nix, ... }:
+    let
+      adminPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ4Ogz7/iVKUtkXBEdxzdBdz/hyHx2ERoVY8f2aTllf8 carlo@wsl";
+    in {
+      nixosConfigurations.pi-bootstrap = nixpkgs.lib.nixosSystem {
+        system = "aarch64-linux";
+        modules = [
+          "${nixpkgs}/nixos/modules/installer/sd-card/sd-image-aarch64.nix"
+          ({ ... }: {
+            sdImage.compressImage = false;
+            networking.hostName = "pi-bootstrap";
+            services.openssh = {
+              enable = true;
+              settings = {
+                PasswordAuthentication = false;
+                PermitRootLogin = "no";
+              };
+            };
+            users.users.carlo = {
+              isNormalUser = true;
+              extraGroups = [ "wheel" ];
+              openssh.authorizedKeys.keys = [ adminPubKey ];
+            };
+            security.sudo.wheelNeedsPassword = false;
+            system.stateVersion = "26.11";
+          })
+        ];
+      };
+
+      nixosConfigurations.pi = nixpkgs.lib.nixosSystem {
+        system = "aarch64-linux";
+        specialArgs = { inherit adminPubKey; };
+        modules = [
+          sops-nix.nixosModules.sops
+          ./hosts/pi/configuration.nix
+        ];
+      };
+
+      devShells.x86_64-linux.default =
+        let pkgs = nixpkgs.legacyPackages.x86_64-linux;
+        in pkgs.mkShell {
+          packages = with pkgs; [ age sops ssh-to-age nixos-rebuild ];
+        };
+    };
+}

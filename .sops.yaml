@@ -1,0 +1,9 @@
+keys:
+  - &admin_wsl age1uyjktnsx9fzqvv05yvfphe96yazajytwkwwv3szh2vjd5qg3nakqfhvp7m
+  - &host_pi   age1lr48a32zm6jxvp33a6wun6f7zuwtvx2e8whq2fm2agw0z8gk9ehqalm645
+creation_rules:
+  - path_regex: secrets/pi\.yaml$
+    key_groups:
+      - age:
+          - *admin_wsl
+          - *host_pi
