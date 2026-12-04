@@ -1,11 +1,16 @@
 { config, pkgs, ... }:
 
 {
+  systemd.tmpfiles.rules = [
+    "d /mnt/ssd/photoprism-storage 0777 root root -"
+  ];
+
   systemd.services.whatsapp-spike-listener = {
     description = "Structurally read-only WhatsApp spike listener (armReadOnlyGuard)";
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
+    unitConfig.ConditionPathExists = "/home/carlo/comms/whatsapp-spike-listener.py";
     serviceConfig = {
       Type = "simple";
       User = "carlo";
@@ -15,7 +20,6 @@
         "WHATSAPP_READ_ONLY=1"
         "ARM_READ_ONLY_GUARD=1"
       ];
-      ExecStartPre = "${pkgs.coreutils}/bin/test -f /home/carlo/comms/whatsapp-spike-listener.py";
       ExecStart = "${pkgs.python3}/bin/python3 /home/carlo/comms/whatsapp-spike-listener.py";
       Restart = "on-failure";
       RestartSec = 15;
@@ -29,6 +33,7 @@
     after = [ "network-online.target" "supermemory.service" ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
+    unitConfig.ConditionPathExists = "/home/carlo/comms/digest-board.py";
     serviceConfig = {
       Type = "simple";
       User = "carlo";
@@ -38,7 +43,6 @@
         "GMAIL_MODE=draft-only"
         "WHATSAPP_READ_ONLY=1"
       ];
-      ExecStartPre = "${pkgs.coreutils}/bin/test -f /home/carlo/comms/digest-board.py";
       ExecStart = "${pkgs.python3}/bin/python3 /home/carlo/comms/digest-board.py";
       Restart = "on-failure";
       RestartSec = 15;
@@ -52,6 +56,7 @@
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
+    unitConfig.ConditionPathExists = "/home/carlo/jobsearch/serve.py";
     serviceConfig = {
       Type = "simple";
       User = "carlo";
@@ -60,7 +65,6 @@
       Environment = [
         "RESUME_FACTS_PATH=/home/carlo/resume/facts.yaml"
       ];
-      ExecStartPre = "${pkgs.coreutils}/bin/test -f /home/carlo/jobsearch/serve.py";
       ExecStart = "${pkgs.python3}/bin/python3 /home/carlo/jobsearch/serve.py";
       Restart = "on-failure";
       RestartSec = 15;
@@ -93,11 +97,11 @@
     description = "Sync /home/carlo/resume/facts.yaml to Google Drive";
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
+    unitConfig.ConditionPathExists = "/home/carlo/resume/sync_drive.py";
     serviceConfig = {
       Type = "oneshot";
       User = "carlo";
       Group = "users";
-      ExecStartPre = "${pkgs.coreutils}/bin/test -f /home/carlo/resume/sync_drive.py";
       ExecStart = "${pkgs.python3}/bin/python3 /home/carlo/resume/sync_drive.py";
     };
   };

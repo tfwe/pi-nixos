@@ -77,6 +77,7 @@ in
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
+    unitConfig.ConditionPathExists = "/home/carlo/.local/bin/agy";
     serviceConfig = {
       Type = "simple";
       User = "carlo";
@@ -85,7 +86,6 @@ in
       Environment = [
         "AGY_SCOPE=coding-lanes,outbound-correspondence"
       ];
-      ExecStartPre = "${pkgs.coreutils}/bin/test -x /home/carlo/.local/bin/agy";
       ExecStart = "/home/carlo/.local/bin/agy daemon";
       Restart = "on-failure";
       RestartSec = 10;
@@ -131,12 +131,25 @@ in
         FAILED=1
       fi
 
-      for unit in supermemory hermes-gateway hermes-dashboard antigravity-cli-daemon photoprism whatsapp-spike-listener digest-board jobsearch-serve; do
+      for unit in supermemory samba-smbd hermes-gateway hermes-dashboard photoprism; do
         if ! ${pkgs.systemd}/bin/systemctl is-active --quiet "$unit"; then
           echo "WATCHDOG FAIL: $unit is not active" >&2
           FAILED=1
         fi
       done
+
+      check_if_staged() {
+        local path="$1" unit="$2"
+        if [ -e "$path" ] && ! ${pkgs.systemd}/bin/systemctl is-active --quiet "$unit"; then
+          echo "WATCHDOG FAIL: $unit is not active" >&2
+          FAILED=1
+        fi
+      }
+
+      check_if_staged /home/carlo/.local/bin/agy antigravity-cli-daemon
+      check_if_staged /home/carlo/comms/whatsapp-spike-listener.py whatsapp-spike-listener
+      check_if_staged /home/carlo/comms/digest-board.py digest-board
+      check_if_staged /home/carlo/jobsearch/serve.py jobsearch-serve
 
       exit "$FAILED"
     '';
