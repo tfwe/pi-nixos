@@ -84,6 +84,13 @@ in
 {
   environment.systemPackages = [ hermesPkg ];
 
+  sops.secrets.hermes_env = {
+    owner = "carlo";
+    group = "users";
+    mode = "0600";
+    path = "/var/lib/hermes/.env";
+  };
+
   systemd.tmpfiles.rules = [
     "d /var/lib/hermes 0750 carlo users -"
     "d /var/lib/hermes/skills-mutable 0750 carlo users -"
@@ -133,7 +140,7 @@ in
         "HERMES_HOME=/var/lib/hermes"
         "HERMES_SUPERVISED_CHILD=1"
       ];
-      EnvironmentFile = [ "-/var/lib/hermes/.env" ];
+      EnvironmentFile = [ config.sops.secrets.hermes_env.path ];
       ExecStart = "${hermesPkg}/bin/hermes gateway run";
       Restart = "always";
       RestartSec = 5;
@@ -159,8 +166,8 @@ in
       Environment = [
         "HERMES_HOME=/var/lib/hermes"
       ];
-      EnvironmentFile = [ "-/var/lib/hermes/.env" ];
-      ExecStart = "${hermesPkg}/bin/hermes dashboard --host 127.0.0.1 --port 9119 --no-open";
+      EnvironmentFile = [ config.sops.secrets.hermes_env.path ];
+      ExecStart = "${hermesPkg}/bin/hermes dashboard --host 0.0.0.0 --port 9119 --no-open";
       Restart = "always";
       RestartSec = 10;
       RestartPreventExitStatus = 78;
