@@ -45,6 +45,7 @@
         modules = [
           sops-nix.nixosModules.sops
           ./hosts/pi/configuration.nix
+          ./modules/memory.nix
         ];
       };
 
