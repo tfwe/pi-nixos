@@ -14,18 +14,19 @@ Core principle: **immutable OS/core vs. reversible self-improvement.** NixOS own
 ## 2. Topology & Custody Boundaries
 
 ```text
-Ubuntu WSL2 (DESKTOP-QINQPU9, x86_64)
+Ubuntu WSL2 Laptop (DESKTOP-QINQPU9, 3.7 GiB, x86_64) + PC Build Host (<TAILSCALE_IP_3>, 16c / 23 GiB RAM)
   ├── Control plane: Determinate Nix + qemu-user-binfmt + gh auth + sops/age operator key
   ├── Git remote: private GitHub repo (pi-nixos)
-  └── Remote deploy (nixos-rebuild --target-host --sudo over Tailscale)
+  └── Remote deploy from pc (nixos-rebuild --target-host --sudo over Tailscale)
         │
         ▼
 Raspberry Pi 4B Rev 1.5 (pi / <TAILSCALE_IP_1>, aarch64, 3.7 GiB RAM)
   ├── OS disk: 58 GB SD card (NixOS 26.11, ext4 NIXOS_SD, zramSwap 1.8G zstd)
   ├── Secrets: sops-nix decrypts secrets/pi.yaml via /etc/ssh/ssh_host_ed25519_key -> /run/secrets/
-  ├── Data disk (Stage 1+): 256 GB Toshiba NVMe SSD in RTL9210 USB enclosure (/mnt/ssd, nofail)
+  ├── Data disk: 256 GB Toshiba NVMe SSD in RTL9210 USB enclosure (/mnt/ssd, nofail)
   │     └── 166 GB live PhotoPrism + Supermemory data
-  └── Memory hub (Stage 1+): Supermemory (:6767, container drive-ai-memory) <-> Google Drive AI-Memory/
+  ├── Memory hub: Supermemory (:6767, container drive-ai-memory) <-> Google Drive AI-Memory/
+  └── Agent & services: hermes-gateway, hermes-dashboard (127.0.0.1:9119), photoprism (:2342), samba-smbd, watchdogs
 ```
 
 ## 3. Active Decisions & Rejected Alternatives (ADRs)
