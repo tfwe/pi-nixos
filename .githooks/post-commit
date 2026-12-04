@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Skip auto-push during interactive rebases/merges or if explicitly bypassed
+if [ "${SKIP_AUTO_PUSH:-0}" = "1" ] || [ -d .git/rebase-merge ] || [ -d .git/rebase-apply ]; then
+  exit 0
+fi
+
+branch="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
+if [ -n "$branch" ]; then
+  echo "==> Auto-pushing '$branch' to origin..."
+  git push origin "$branch"
+fi

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Escape hatch for offline commits
+if [ "${SKIP_SYNC_CHECK:-0}" = "1" ]; then
+  exit 0
+fi
+
+branch="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
+if [ -z "$branch" ]; then
+  exit 0
+fi
+
+if git fetch origin "$branch" --quiet 2>/dev/null; then
+  if git rev-parse --verify "origin/$branch" >/dev/null 2>&1; then
+    behind="$(git rev-list --count "HEAD..origin/$branch")"
+    if [ "$behind" -gt 0 ]; then
+      echo "BLOCKED: Local '$branch' is $behind commit(s) behind origin/$branch." >&2
+      echo "Run 'git pull --rebase' first (or bypass with SKIP_SYNC_CHECK=1)." >&2
+      exit 1
+    fi
+  fi
+fi
