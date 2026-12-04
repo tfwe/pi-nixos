@@ -8,9 +8,13 @@
       url = "github:Mic92/sops-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    hermes-agent = {
+      url = "github:NousResearch/hermes-agent";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { self, nixpkgs, nixos-hardware, sops-nix, ... }:
+  outputs = { self, nixpkgs, nixos-hardware, sops-nix, hermes-agent, ... }@inputs:
     let
       adminPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ4Ogz7/iVKUtkXBEdxzdBdz/hyHx2ERoVY8f2aTllf8 carlo@wsl";
     in {
@@ -41,11 +45,12 @@
 
       nixosConfigurations.pi = nixpkgs.lib.nixosSystem {
         system = "aarch64-linux";
-        specialArgs = { inherit adminPubKey; };
+        specialArgs = { inherit adminPubKey inputs; };
         modules = [
           sops-nix.nixosModules.sops
           ./hosts/pi/configuration.nix
           ./modules/memory.nix
+          ./modules/hermes.nix
         ];
       };
 
