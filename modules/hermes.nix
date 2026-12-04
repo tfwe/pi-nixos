@@ -64,6 +64,14 @@ let
                 - provider: openrouter
                   model: z-ai/glm-5.3
 
+            - name: lmstudio-local
+              description: "Local LM Studio on Windows PC via Tailscale (no API costs, private). Models: ternary-bonsai-2-9b, ornith-1.5-35b-a3b-apex-i-nanoplus, swift-1.5-qwen3.8-27b-uncensored-mtp-val-apex-i-nanoplus-v3, ornith-1.5-9b-uncensored, text-embedding-nomic-embed-text-v1.5"
+              limits: "Local inference only; no internet required; all models run on Windows PC GPU"
+              provider: openai
+              model: ternary-bonsai-2-9b
+              base_url: http://<TAILSCALE_IP_2>:1234/v1
+              api_key: "not-needed"
+
     file_read_max_chars: 20000
 
     tool_output:
