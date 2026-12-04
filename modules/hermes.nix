@@ -160,7 +160,7 @@ in
         "HERMES_HOME=/var/lib/hermes"
       ];
       EnvironmentFile = [ "-/var/lib/hermes/.env" ];
-      ExecStart = "${hermesPkg}/bin/hermes dashboard --host 0.0.0.0 --port 9119 --no-open";
+      ExecStart = "${hermesPkg}/bin/hermes dashboard --host 127.0.0.1 --port 9119 --no-open";
       Restart = "always";
       RestartSec = 10;
       RestartPreventExitStatus = 78;
