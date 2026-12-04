@@ -21,8 +21,8 @@ Project-specific coding rules, skills, and `check.sh` gates live inside each pro
 | Data Storage | 256 GB Toshiba NVMe SSD in RTL9210 USB enclosure mounted at `/mnt/ssd` (`nofail`, `rtl9210-usb-reset` with `DefaultDependencies=false`) |
 | Memory / Swap | `zramSwap` active (`1.8G`, `zstd`, 50% RAM) |
 | Network | Tailscale active at `<TAILSCALE_IP_1>` (hostname `pi`) |
-| Secrets | `sops-nix` + `age` using `/etc/ssh/ssh_host_ed25519_key` |
-| Active Services | `supermemory` (`:6767`), `samba-smbd` (tailnet-only), `hermes-gateway`, `hermes-dashboard` (`127.0.0.1:9119`), `photoprism` (`0.0.0.0:2342`, `/mnt/ssd/photos`), **0 failed units** |
+| Secrets | `sops-nix` + `age` using `/etc/ssh/ssh_host_ed25519_key` (includes `hermes_env` -> `/var/lib/hermes/.env`) |
+| Active Services | `supermemory` (`:6767`), `samba-smbd` (tailnet-only), `hermes-gateway` (Telegram connected), `hermes-dashboard` (`0.0.0.0:9119`, tailnet-only + basic auth), `photoprism` (`0.0.0.0:2342`, `/mnt/ssd/photos`), **0 failed units** |
 | Active Timers | `api-spend-breaker`, `hermes-watchdog`, `hermes-state-snapshot`, `ai-mem-ingest`, `ai-mem-publish`, `supermemory-backup`, `resume-drive-sync` |
 | Gated Units (`ConditionPathExists`) | `antigravity-cli-daemon`, `whatsapp-spike-listener`, `digest-board`, `jobsearch-serve`, `resume-drive-sync` (awaiting user-home script migration) |
 | Control Plane / Build Host | Laptop (`DESKTOP-QINQPU9`, 3.7 GiB, git/`gh` auth) + PC (`<TAILSCALE_IP_3>`, 16 cores / 23 GiB RAM, Determinate Nix + `qemu-user-binfmt` for `aarch64-linux` builds/deploys) |
@@ -31,7 +31,7 @@ Project-specific coding rules, skills, and `check.sh` gates live inside each pro
 
 - **Stage 0 — Base OS & Deploy Pipeline (Complete):** NixOS 26.11 on 58G SD card, SSH, Tailscale, `zramSwap`, `sops-nix`, remote deploy. Legacy Debian 13 (trixie) SD card kept untouched as physical rollback.
 - **Stage 1 — SSD, SMB & Memory Hub (Complete):** `/mnt/ssd` mounted (`nofail` + `rtl9210-usb-reset`), tailnet-only `samba-smbd`, local `supermemory` (`:6767`), and `ai-mem-ingest` / `ai-mem-publish` / `supermemory-backup` timers live.
-- **Stage 2 — Hermes Managed Mode & Guardrails (Complete):** `hermes-gateway`, `hermes-dashboard` (`127.0.0.1:9119`), `SOUL.md` (33 lines, `<= 100`), read-only `skills-core/`, Git-backed `/var/lib/hermes/skills-mutable/`, 3 active plugins (`dispatch-envelope-gate`, `context-breaker`, `advanced-delegation`), `antigravity-cli-daemon` unit (`ConditionPathExists`-gated), and `$7/mo` warn / `$10/mo` hard `api-spend-breaker` live.
+- **Stage 2 — Hermes Managed Mode & Guardrails (Complete):** `hermes-gateway` (Telegram connected), `hermes-dashboard` (`0.0.0.0:9119`, tailnet-only + basic auth), `SOUL.md` (33 lines, `<= 100`), read-only `skills-core/`, Git-backed `/var/lib/hermes/skills-mutable/`, 3 active plugins (`dispatch-envelope-gate`, `context-breaker`, `advanced-delegation`), `sops-nix` `/var/lib/hermes/.env`, `antigravity-cli-daemon` unit (`ConditionPathExists`-gated), and `$7/mo` warn / `$10/mo` hard `api-spend-breaker` live.
 - **Stage 3 — Comms, Watchdogs & Cutover (In Progress — 3.1 + watchdogs live):** `photoprism` live on `/mnt/ssd/photos`; `whatsapp-spike-listener` (`WHATSAPP_READ_ONLY=1`, `ARM_READ_ONLY_GUARD=1`), `digest-board` (`GMAIL_MODE=draft-only`), `jobsearch-serve`, and `resume-drive-sync` declared (`ConditionPathExists`-gated); `hermes-watchdog` & `hermes-state-snapshot` live. Remaining for `#7`: stage user-home scripts, verify clean cold reboot + 48h burn-in under `$10/mo`, and retire Debian 13 SD card.
 
 ## Repository Layout

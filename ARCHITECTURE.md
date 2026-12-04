@@ -26,7 +26,7 @@ Raspberry Pi 4B Rev 1.5 (pi / <TAILSCALE_IP_1>, aarch64, 3.7 GiB RAM)
   ├── Data disk: 256 GB Toshiba NVMe SSD in RTL9210 USB enclosure (/mnt/ssd, nofail)
   │     └── 166 GB live PhotoPrism + Supermemory data
   ├── Memory hub: Supermemory (:6767, container drive-ai-memory) <-> Google Drive AI-Memory/
-  └── Agent & services: hermes-gateway, hermes-dashboard (127.0.0.1:9119), photoprism (:2342), samba-smbd, watchdogs
+  └── Agent & services: hermes-gateway (Telegram), hermes-dashboard (0.0.0.0:9119, basic auth), photoprism (:2342), samba-smbd, watchdogs
 ```
 
 ## 3. Active Decisions & Rejected Alternatives (ADRs)
