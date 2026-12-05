@@ -181,6 +181,8 @@ in
       WorkingDirectory = "/var/lib/hermes";
       Environment = [
         "HERMES_HOME=/var/lib/hermes"
+        "LM_BASE_URL=http://<TAILSCALE_IP_2>:1234/v1"
+        "LM_API_KEY=lm-studio"
         "HERMES_SUPERVISED_CHILD=1"
       ];
       EnvironmentFile = [
@@ -211,6 +213,8 @@ in
       WorkingDirectory = "/var/lib/hermes";
       Environment = [
         "HERMES_HOME=/var/lib/hermes"
+        "LM_BASE_URL=http://<TAILSCALE_IP_2>:1234/v1"
+        "LM_API_KEY=lm-studio"
       ];
       EnvironmentFile = [
         config.sops.secrets.hermes_env.path
