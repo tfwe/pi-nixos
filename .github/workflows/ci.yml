@@ -55,7 +55,7 @@ jobs:
         with:
           python-version: '3.14'
 
-      - name: Plugin tests (pytest on dispatch-envelope-gate + advanced-delegation)
+      - name: Plugin tests (pytest on dispatch-envelope-gate + advanced-delegation + local-supermemory)
         run: |
           set -euo pipefail
           # Test the plugins against the exact hermes-agent revision the flake pins,
@@ -70,3 +70,4 @@ jobs:
           (cd /tmp/hermes-agent && uv sync --frozen --group dev)
           /tmp/hermes-agent/.venv/bin/python -m pytest modules/hermes/plugins/dispatch-envelope-gate -q
           /tmp/hermes-agent/.venv/bin/python -m pytest modules/hermes/plugins/advanced-delegation -q
+          /tmp/hermes-agent/.venv/bin/python -m pytest modules/hermes/plugins/local-supermemory -q

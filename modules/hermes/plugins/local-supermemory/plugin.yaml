@@ -1,0 +1,16 @@
+name: local-supermemory
+label: Local Supermemory
+kind: standalone
+version: 1.0.0
+author: tfwe
+homepage: https://github.com/tfwe/pi-nixos
+description: >
+  Zero-dependency memory provider backed by a self-hosted supermemory server
+  (stdlib HTTP only, no pip SDK, no cloud API). Exposes supermemory_search and
+  supermemory_save tools plus pre-turn recall prefetch. No embeddings, no
+  reranking, no SQLite session store, and no per-turn auto-capture.
+requires_hermes: ">=0.22.5"
+provides_tools:
+  - supermemory_search
+  - supermemory_save
+provides_hooks: []

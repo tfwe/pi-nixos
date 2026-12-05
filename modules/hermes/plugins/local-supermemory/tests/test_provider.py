@@ -1,0 +1,327 @@
+"""Hermetic tests for the local-supermemory memory provider.
+
+No network anywhere: every test that would otherwise reach HTTP monkeypatches
+``urllib.request.urlopen`` (a forbidden-urlopen stub fails the test loudly when
+called). Run with a hermes-agent checkout on ``PYTHONPATH`` (core provides
+``agent.memory_provider``).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+import urllib.error
+import urllib.request
+
+import pytest
+
+import local_supermemory_plugin
+from agent.memory_provider import MemoryProvider, RecallStatus
+from local_supermemory_plugin.provider import (
+    DEFAULT_BASE_URL,
+    DEFAULT_CONTAINER_TAG,
+    LocalSupermemoryProvider,
+    TOOL_SAVE,
+    TOOL_SEARCH,
+)
+
+
+class _FakeResponse:
+    def __init__(self, payload):
+        self._body = json.dumps(payload).encode("utf-8")
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _forbidden_urlopen(*args, **kwargs):
+    raise AssertionError("network access attempted in a hermetic test")
+
+
+class _Ctx:
+    """Minimal PluginContext stand-in with the memory-provider seam."""
+
+    def __init__(self):
+        self.providers = []
+
+    def register_memory_provider(self, provider):
+        self.providers.append(provider)
+
+
+# -- registration ----------------------------------------------------------------
+
+
+def test_register_registers_the_provider():
+    ctx = _Ctx()
+    local_supermemory_plugin.register(ctx)
+    assert len(ctx.providers) == 1
+    assert isinstance(ctx.providers[0], LocalSupermemoryProvider)
+    assert ctx.providers[0].name == "local-supermemory"
+
+
+def test_register_is_a_logged_no_op_without_the_core_seam(monkeypatch, caplog):
+    monkeypatch.setitem(sys.modules, "agent.memory_provider", None)
+    monkeypatch.delitem(sys.modules, "local_supermemory_plugin.provider", raising=False)
+    with caplog.at_level(logging.WARNING):
+        local_supermemory_plugin.register(_Ctx())
+    assert "needs a Hermes core with memory providers" in caplog.text
+
+
+# -- identity / activation ---------------------------------------------------------
+
+
+def test_name():
+    assert LocalSupermemoryProvider().name == "local-supermemory"
+
+
+def test_is_available_makes_no_network(monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", _forbidden_urlopen)
+    provider = LocalSupermemoryProvider()
+    assert provider.is_available() is True
+
+
+def test_is_available_rejects_nonsense_base_url(monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", _forbidden_urlopen)
+    monkeypatch.setenv("SUPERMEMORY_BASE_URL", "ftp://nope")
+    assert LocalSupermemoryProvider().is_available() is False
+
+
+def test_initialize_records_agent_context():
+    provider = LocalSupermemoryProvider()
+    provider.initialize("session-1", agent_context="cron", hermes_home="/tmp/x")
+    assert provider._agent_context == "cron"
+
+
+# -- tool schemas -------------------------------------------------------------------
+
+
+def test_tool_schemas():
+    schemas = LocalSupermemoryProvider().get_tool_schemas()
+    assert [s["name"] for s in schemas] == [TOOL_SEARCH, TOOL_SAVE]
+    for schema in schemas:
+        assert schema["parameters"]["type"] == "object"
+        assert schema["description"]
+    assert schemas[0]["parameters"]["required"] == ["query"]
+    assert schemas[1]["parameters"]["required"] == ["content"]
+
+
+# -- supermemory_search ---------------------------------------------------------------
+
+
+def test_search_tool_success(monkeypatch):
+    captured = {}
+
+    def fake_urlopen(request, timeout=None):
+        captured["url"] = request.full_url
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        captured["timeout"] = timeout
+        return _FakeResponse({"results": [{"content": "fact one"}, {"content": "fact two"}]})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    provider = LocalSupermemoryProvider()
+    out = json.loads(provider.handle_tool_call(TOOL_SEARCH, {"query": "facts", "limit": 2}))
+    assert out == {"ok": True, "count": 2, "results": ["fact one", "fact two"]}
+    assert captured["url"] == DEFAULT_BASE_URL + "/v4/search"
+    assert captured["body"] == {"q": "facts", "containerTag": DEFAULT_CONTAINER_TAG, "limit": 2}
+    assert captured["timeout"] == 5.0
+
+
+def test_search_tool_requires_query(monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", _forbidden_urlopen)
+    out = json.loads(LocalSupermemoryProvider().handle_tool_call(TOOL_SEARCH, {}))
+    assert out["ok"] is False and "query" in out["error"]
+
+
+def test_search_tool_transport_error_is_json_not_exception(monkeypatch):
+    def boom(request, timeout=None):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    out = json.loads(LocalSupermemoryProvider().handle_tool_call(TOOL_SEARCH, {"query": "x"}))
+    assert out["ok"] is False and "search failed" in out["error"]
+
+
+def test_search_tool_http_error_is_json_not_exception(monkeypatch):
+    def boom(request, timeout=None):
+        raise urllib.error.HTTPError(request.full_url, 500, "boom", {}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    out = json.loads(LocalSupermemoryProvider().handle_tool_call(TOOL_SEARCH, {"query": "x"}))
+    assert out["ok"] is False
+
+
+# -- supermemory_save ------------------------------------------------------------------
+
+
+def test_save_tool_posts_expected_body(monkeypatch):
+    captured = {}
+
+    def fake_urlopen(request, timeout=None):
+        captured["url"] = request.full_url
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        return _FakeResponse({})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    provider = LocalSupermemoryProvider()
+    provider.initialize("session-1", agent_context="primary")
+    out = json.loads(provider.handle_tool_call(TOOL_SAVE, {"content": "remember this"}))
+    assert out["ok"] is True and out["saved"] is True
+    assert captured["url"] == DEFAULT_BASE_URL + "/v3/documents"
+    assert captured["body"] == {"content": "remember this", "containerTag": DEFAULT_CONTAINER_TAG}
+
+
+def test_save_tool_includes_custom_id_when_given(monkeypatch):
+    captured = {}
+
+    def fake_urlopen(request, timeout=None):
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        return _FakeResponse({})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    provider = LocalSupermemoryProvider()
+    provider.initialize("session-1", agent_context="primary")
+    provider.handle_tool_call(TOOL_SAVE, {"content": "x", "customId": "fact-42"})
+    assert captured["body"]["customId"] == "fact-42"
+
+
+def test_save_tool_refused_for_non_primary_contexts(monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", _forbidden_urlopen)
+    for context in ("cron", "subagent", "flush"):
+        provider = LocalSupermemoryProvider()
+        provider.initialize("session-1", agent_context=context)
+        out = json.loads(provider.handle_tool_call(TOOL_SAVE, {"content": "x"}))
+        assert out["ok"] is False and context in out["error"], context
+
+
+def test_save_tool_allowed_without_agent_context(monkeypatch):
+    """Older cores omit agent_context; writes must not break."""
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout=None: _FakeResponse({}))
+    provider = LocalSupermemoryProvider()
+    provider.initialize("session-1")
+    out = json.loads(provider.handle_tool_call(TOOL_SAVE, {"content": "x"}))
+    assert out["ok"] is True
+
+
+def test_save_tool_requires_content(monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", _forbidden_urlopen)
+    provider = LocalSupermemoryProvider()
+    provider.initialize("session-1", agent_context="primary")
+    out = json.loads(provider.handle_tool_call(TOOL_SAVE, {}))
+    assert out["ok"] is False and "content" in out["error"]
+
+
+def test_unknown_tool_returns_error_json():
+    out = json.loads(LocalSupermemoryProvider().handle_tool_call("nope", {}))
+    assert out["ok"] is False and "unknown tool" in out["error"]
+
+
+def test_handle_tool_call_always_returns_a_string():
+    result = LocalSupermemoryProvider().handle_tool_call("nope", {})
+    assert isinstance(result, str)
+    json.loads(result)  # must be parseable JSON
+
+
+# -- configuration -----------------------------------------------------------------------
+
+
+def test_env_overrides_reach_request(monkeypatch):
+    captured = {}
+
+    def fake_urlopen(request, timeout=None):
+        captured["url"] = request.full_url
+        captured["headers"] = dict(request.headers)
+        return _FakeResponse({"results": []})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setenv("SUPERMEMORY_BASE_URL", "http://127.0.0.1:9999/")
+    monkeypatch.setenv("SUPERMEMORY_CONTAINER_TAG", "other-tag")
+    monkeypatch.setenv("SUPERMEMORY_API_KEY", "sekret")
+    provider = LocalSupermemoryProvider()
+    provider.handle_tool_call(TOOL_SEARCH, {"query": "x"})
+    assert captured["url"] == "http://127.0.0.1:9999/v4/search"
+    assert captured["headers"]["Authorization"] == "Bearer sekret"
+    assert captured["headers"]["Content-type"] == "application/json"
+
+
+def test_config_schema_is_env_only():
+    schema = LocalSupermemoryProvider().get_config_schema()
+    assert schema
+    for field in schema:
+        assert field.get("env_var"), f"field {field.get('key')} lacks env_var"
+    # Env-only providers must NOT override save_config (contract requirement).
+    assert LocalSupermemoryProvider.save_config is MemoryProvider.save_config
+
+
+# -- prefetch / recall ----------------------------------------------------------------------
+
+
+def test_prefetch_skips_trivial_prompts(monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", _forbidden_urlopen)
+    provider = LocalSupermemoryProvider()
+    assert provider.prefetch("hi") == ""
+    assert provider.prefetch("") == ""
+    assert provider.prefetch("/new") == ""
+    assert provider.recall_status() is None
+
+
+def test_prefetch_returns_formatted_block(monkeypatch):
+    def fake_urlopen(request, timeout=None):
+        return _FakeResponse({"results": [{"content": "a"}, {"content": "b"}]})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    provider = LocalSupermemoryProvider()
+    block = provider.prefetch("what did I decide about the deploy?")
+    assert "Recalled memory" in block
+    assert "- a" in block and "- b" in block
+    status = provider.recall_status()
+    assert isinstance(status, RecallStatus)
+    assert status.count == 2
+
+
+def test_prefetch_error_returns_empty_and_no_status(monkeypatch):
+    def boom(request, timeout=None):
+        raise urllib.error.URLError("refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    provider = LocalSupermemoryProvider()
+    assert provider.prefetch("a real question about work?") == ""
+    assert provider.recall_status() is None
+
+
+def test_prefetch_empty_results(monkeypatch):
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda request, timeout=None: _FakeResponse({"results": []}))
+    provider = LocalSupermemoryProvider()
+    assert provider.prefetch("a real question about work?") == ""
+    status = provider.recall_status()
+    assert status is not None and status.count == 0
+
+
+# -- turn handling -----------------------------------------------------------------------------
+
+
+def test_sync_turn_is_a_noop(monkeypatch):
+    """No per-turn auto-capture (issue #10 non-goal): no HTTP, no state."""
+    monkeypatch.setattr(urllib.request, "urlopen", _forbidden_urlopen)
+    provider = LocalSupermemoryProvider()
+    provider.sync_turn("user text", "assistant text")
+    provider.sync_turn("user text", "assistant text", session_id="s", messages=[], turn_author=None)
+
+
+def test_system_prompt_block_mentions_both_tools():
+    block = LocalSupermemoryProvider().system_prompt_block()
+    assert TOOL_SEARCH in block and TOOL_SAVE in block
+
+
+def test_shutdown_clears_recall_state():
+    provider = LocalSupermemoryProvider()
+    provider._last_recall = RecallStatus(provider_label="local-supermemory", count=1)
+    provider.shutdown()
+    assert provider.recall_status() is None

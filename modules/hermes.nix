@@ -43,6 +43,7 @@ let
         - advanced-delegation
         - dispatch-envelope-gate
         - context-breaker
+        - local-supermemory
       disabled: []
       entries: {}
       auto_apply: false
@@ -139,6 +140,7 @@ let
     file_read_max_chars: 20000
 
     memory:
+      provider: local-supermemory
       memory_enabled: false
       user_profile_enabled: false
 

@@ -85,8 +85,8 @@ if grep -qE 'writer-route-gate|claim-gate-hook|sync\.sh|openai-main/gpt-6-luna|c
   exit 1
 fi
 PLUGINS_FOUND="$(ls -1 modules/hermes/plugins | sort | tr '\n' ' ')"
-if [ "$PLUGINS_FOUND" != "advanced-delegation context-breaker dispatch-envelope-gate " ]; then
-  echo "FAIL: Expected only the 3 active plugins in modules/hermes/plugins/, got: $PLUGINS_FOUND"
+if [ "$PLUGINS_FOUND" != "advanced-delegation context-breaker dispatch-envelope-gate local-supermemory " ]; then
+  echo "FAIL: Expected only the 4 active plugins in modules/hermes/plugins/, got: $PLUGINS_FOUND"
   exit 1
 fi
 
