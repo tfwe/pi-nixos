@@ -121,4 +121,15 @@ else
   nix eval .#nixosConfigurations.pi.config.system.build.toplevel.drvPath >/dev/null
 fi
 
+# sops-recipient-parity: ensure secrets/pi.yaml retains every age recipient declared in .sops.yaml
+if [ -f .sops.yaml ] && [ -f secrets/pi.yaml ]; then
+  echo "[ratchet] Checking secrets/pi.yaml retains all .sops.yaml age recipients..."
+  for r in $(grep -oE 'age1[0-9a-z]+' .sops.yaml | sort -u); do
+    if ! grep -q "$r" secrets/pi.yaml; then
+      echo "ERROR: age recipient $r from .sops.yaml is missing from secrets/pi.yaml" >&2
+      exit 1
+    fi
+  done
+fi
+
 echo "ALL CHECKS PASSED."

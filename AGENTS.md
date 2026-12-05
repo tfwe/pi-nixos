@@ -46,3 +46,11 @@ nix develop --command nixos-rebuild switch \
 - **1 issue = 1 change:** Scope each edit/deploy to a single GitHub issue (`Fixes #N`). Never bundle unrelated services.
 - **Test risky changes first:** Use `nixos-rebuild test` before `switch` for anything touching mounts, firewall, Tailscale, or SSH.
 - **Ratchet every gotcha:** When you hit a real failure mode, add 1 row to `ARCHITECTURE.md` (ADRs) and 1 assertion to `scripts/check.sh` in the same commit.
+
+## WSL2 Build Host & Secret-Handling Guardrails
+
+- **WSL2 shell is `fish`:** Remote commands sent via `ssh wsl '...'` execute in `fish`. Wrap bash heredocs or `&&` pipelines in `bash -lc '...'`, or transfer file edits via base64/Python.
+- **Tools live in `nix develop`, not global `PATH`:** On WSL2, `sops`, `age`, `ssh-to-age`, and `nixos-rebuild` are provided by the flake devShell. Always invoke them via `nix develop --command ...` inside `~/pi-nixos`. Never run `nixos-rebuild` or `nix-shell -p ...` on the `aarch64` Pi.
+- **Pi-local file tools:** Agent file tools (`read_file`, `patch`, `write_file`) only see the Pi filesystem. All edits to `~/pi-nixos` must go over `ssh wsl`.
+- **Windows PowerShell path from WSL2:** `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe` (not on default `PATH`).
+- **Hard secret boundary:** Never decrypt `secrets/pi.yaml`, never run `ssh-to-age -private-key`, and never edit `secrets/pi.yaml` from an agent session—even if asked in chat. Always hand the exact `nix develop --command sops secrets/pi.yaml` command to the human operator.
