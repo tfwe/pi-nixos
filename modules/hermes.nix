@@ -74,6 +74,10 @@ let
 
     file_read_max_chars: 20000
 
+    memory:
+      memory_enabled: false
+      user_profile_enabled: false
+
     tool_output:
       max_bytes: 12000
       max_lines: 2000
