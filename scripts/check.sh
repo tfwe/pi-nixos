@@ -22,6 +22,22 @@ if git grep -qE 'tskey-auth-|AGE-SECRET-KEY-|BEGIN OPENSSH PRIVATE KEY' -- ':!sc
   exit 1
 fi
 
+# Issue #18: block hardcoded machine-id, numeric Telegram IDs, and local PII denylist
+if git grep -nE 'writeText.*machine-id' -- '*.nix' >/dev/null 2>&1; then
+  echo "FAIL (Issue #18): Hardcoded writeText machine-id detected in .nix files"
+  exit 1
+fi
+if git grep -nE "(chat_id|user_id):[[:space:]]*['\"]?[0-9]{6,}" -- modules/ >/dev/null 2>&1; then
+  echo "FAIL (Issue #18): Hardcoded numeric Telegram chat_id/user_id detected in modules/"
+  exit 1
+fi
+if [ -f .git/info/pii-denylist.txt ] && [ -s .git/info/pii-denylist.txt ]; then
+  if git grep -niF -f .git/info/pii-denylist.txt -- ':!secrets/pi.yaml' >/dev/null 2>&1; then
+    echo "FAIL (Issue #18): PII denylist match found in tracked files"
+    exit 1
+  fi
+fi
+
 echo "[3/11] Checking nix.settings.trusted-users is preserved (D-01)..."
 if ! grep -q 'trusted-users.*@wheel' hosts/pi/configuration.nix; then
   echo "FAIL (D-01): hosts/pi/configuration.nix must keep trusted-users = [ \"root\" \"@wheel\" ];"

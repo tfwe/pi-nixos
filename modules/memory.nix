@@ -11,7 +11,6 @@ let
   '';
 
   # D-12: Legacy Debian /etc/machine-id needed to unlock existing /mnt/ssd/supermemory/data store.
-  legacyMachineId = pkgs.writeText "supermemory-legacy-machine-id" "<LEGACY_MACHINE_ID>\n";
   smSearch = pkgs.writeShellScriptBin "sm-search" ''
     set -euo pipefail
     if [ -f /home/carlo/.config/supermemory/client.env ]; then
@@ -91,6 +90,10 @@ PYEOF
   '';
 in
 {
+  sops.secrets.supermemory_legacy_machine_id = {
+    mode = "0400";
+  };
+
   # D-11: Run the prebuilt arm64 glibc binary on /mnt/ssd/supermemory/bin/ unmodified.
   programs.nix-ld.enable = true;
 
@@ -197,7 +200,7 @@ in
       NoNewPrivileges = true;
       PrivateTmp = true;
       BindReadOnlyPaths = [
-        "${legacyMachineId}:/etc/machine-id"
+        "${config.sops.secrets.supermemory_legacy_machine_id.path}:/etc/machine-id"
       ];
     };
   };
