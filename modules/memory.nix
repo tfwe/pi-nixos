@@ -277,4 +277,34 @@ in
       Unit = "supermemory-backup.service";
     };
   };
+
+  # 6-hourly Git repo mirror to Google Drive (skills-mutable only)
+  systemd.services.skills-mutable-drive-sync = {
+    description = "Mirror /var/lib/hermes/skills-mutable Markdown snapshot to Google Drive";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    path = [ pkgs.git pkgs.coreutils pkgs.python3 ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "carlo";
+      Group = "users";
+      ExecStart = "${pkgs.python3}/bin/python3 ${aiMemScripts}/ai-mem-repo-sync-drive.py --repo skills-mutable --now";
+      TimeoutStartSec = 600;
+      Nice = 10;
+      IOSchedulingClass = "best-effort";
+      IOSchedulingPriority = 7;
+    };
+  };
+
+  systemd.timers.skills-mutable-drive-sync = {
+    description = "Run skills-mutable git mirror to Google Drive every 6 hours";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "15min";
+      OnUnitActiveSec = "6h";
+      AccuracySec = "1min";
+      Persistent = true;
+      Unit = "skills-mutable-drive-sync.service";
+    };
+  };
 }

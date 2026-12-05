@@ -90,7 +90,40 @@ if [ "$PLUGINS_FOUND" != "advanced-delegation context-breaker dispatch-envelope-
   exit 1
 fi
 
-echo "[9/11] Checking agy coding lanes, spend breaker, & Persistence Law watchdogs (D-05)..."
+echo "[9/11] Checking Drive repo mirror service do not use rclone or target AI-Memory..."
+# Check only the new service definitions, not the whole file
+if awk '/systemd\.services\.skills-mutable-drive-sync/,/^  };/' modules/memory.nix | grep -q 'rclone'; then
+  echo "FAIL: rclone detected in new drive mirror services (forbidden)"
+  exit 1
+fi
+if awk '/systemd\.services\.skills-mutable-drive-sync/,/^  };/' modules/memory.nix | grep -q 'AI-Memory'; then
+  echo "FAIL: AI-Memory path detected in new drive mirror services (forbidden)"
+  exit 1
+fi
+# Verify skills-mutable-drive-sync service exists
+if ! grep -q "systemd.services.skills-mutable-drive-sync" modules/memory.nix; then
+  echo "FAIL: Missing systemd.services.skills-mutable-drive-sync in modules/memory.nix"
+  exit 1
+fi
+if ! grep -q "systemd.timers.skills-mutable-drive-sync" modules/memory.nix; then
+  echo "FAIL: Missing systemd.timers.skills-mutable-drive-sync in modules/memory.nix"
+  exit 1
+fi
+if ! grep -q 'check_drive_sync_freshness' modules/watchdogs.nix; then
+  echo "FAIL: Drive sync freshness check missing from modules/watchdogs.nix"
+  exit 1
+fi
+# Verify ai-mem-repo-sync-drive.py stays readable Markdown + fail-closed
+if grep -qE 'tarfile|\.tar\.gz|clone --mirror' modules/ai-mem/ai-mem-repo-sync-drive.py; then
+  echo "FAIL: ai-mem-repo-sync-drive.py must export readable Markdown, not tarballs or bare mirrors"
+  exit 1
+fi
+if ! grep -q 'scan_for_secrets' modules/ai-mem/ai-mem-repo-sync-drive.py; then
+  echo "FAIL: ai-mem-repo-sync-drive.py missing fail-closed secret scan"
+  exit 1
+fi
+
+echo "[10/11] Checking agy coding lanes, spend breaker, & Persistence Law watchdogs (D-05)..."
 for pat in 'antigravity-cli-daemon' 'WARN_USD=7' 'HARD_USD=10' 'free-only-openrouter' 'hermes-watchdog' 'hermes-state-snapshot'; do
   if ! grep -q "$pat" modules/watchdogs.nix; then
     echo "FAIL (D-05): modules/watchdogs.nix is missing required setting/unit: $pat"
@@ -102,7 +135,7 @@ if grep -qE 'claude-opus-5-5-medium|openai-main/gpt-6-luna' modules/watchdogs.ni
   exit 1
 fi
 
-echo "[10/11] Checking read-only comms & PhotoPrism invariants (D-06)..."
+echo "[11/11] Checking read-only comms & PhotoPrism invariants (D-06)..."
 for pat in 'whatsapp-spike-listener' 'ARM_READ_ONLY_GUARD=1' 'GMAIL_MODE=draft-only' 'digest-board' 'jobsearch-serve' 'services\.photoprism' 'resume-drive-sync'; do
   if ! grep -qE "$pat" modules/comms.nix; then
     echo "FAIL (D-06): modules/comms.nix is missing required setting/service: $pat"
@@ -114,7 +147,7 @@ if grep -qE 'WHATSAPP_READ_ONLY=0|GMAIL_MODE=send' modules/comms.nix; then
   exit 1
 fi
 
-echo "[11/11] Evaluating aarch64-linux Pi configuration..."
+echo "[12/12] Evaluating aarch64-linux Pi configuration..."
 if [ "${SKIP_NIX_EVAL:-0}" = "1" ]; then
   echo "SKIP: nix eval skipped via SKIP_NIX_EVAL=1"
 else

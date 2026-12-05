@@ -151,6 +151,34 @@ in
       check_if_staged /home/carlo/comms/digest-board/server.py digest-board
       check_if_staged /home/carlo/jobsearch/jobsearch/serve.py jobsearch-serve
 
+
+      # Drive repo mirror freshness checks (zero-token)
+      check_drive_sync_freshness() {
+        local manifest="$1" name="$2" max_age_hours="$3"
+        if [ ! -f "$manifest" ]; then
+          echo "WATCHDOG FAIL: $name manifest missing at $manifest" >&2
+          FAILED=1
+          return
+        fi
+        local created_at
+        created_at=$(${pkgs.jq}/bin/jq -r '.created_at // empty' "$manifest" 2>/dev/null)
+        if [ -z "$created_at" ]; then
+          echo "WATCHDOG FAIL: $name manifest missing created_at field" >&2
+          FAILED=1
+          return
+        fi
+        local created_epoch now_epoch age_hours
+        created_epoch=$(${pkgs.coreutils}/bin/date -d "$created_at" +%s 2>/dev/null) || created_epoch=0
+        now_epoch=$(${pkgs.coreutils}/bin/date +%s)
+        age_hours=$(( (now_epoch - created_epoch) / 3600 ))
+        if [ "$age_hours" -gt "$max_age_hours" ]; then
+          echo "WATCHDOG FAIL: $name last sync $age_hours hours ago (max $max_age_hours)" >&2
+          FAILED=1
+        fi
+      }
+
+      check_drive_sync_freshness "/home/carlo/.local/ai-memory/.state/skills-mutable-manifest.json" "skills-mutable-drive-sync" 8
+
       exit "$FAILED"
     '';
   };
