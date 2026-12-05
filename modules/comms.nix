@@ -1,8 +1,26 @@
 { config, pkgs, ... }:
 
+let
+  commsPython = pkgs.python3.withPackages (ps: [
+    ps.pyyaml
+    ps.requests
+    ps.google-api-python-client
+    ps.google-auth
+    ps.google-auth-oauthlib
+    ps.google-auth-httplib2
+  ]);
+in
 {
+  environment.systemPackages = with pkgs; [
+    nodejs
+    tectonic
+    commsPython
+  ];
+
   systemd.tmpfiles.rules = [
     "d /mnt/ssd/photoprism-storage 0777 root root -"
+    "d /var/lib/hermes/scripts 0750 carlo users -"
+    "d /var/lib/hermes/skills/productivity 0750 carlo users -"
   ];
 
   systemd.services.whatsapp-spike-listener = {
@@ -10,17 +28,18 @@
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
-    unitConfig.ConditionPathExists = "/home/carlo/comms/whatsapp-spike-listener.py";
+    unitConfig.ConditionPathExists = "/home/carlo/comms/whatsapp-spike/listen.mjs";
     serviceConfig = {
       Type = "simple";
       User = "carlo";
       Group = "users";
-      WorkingDirectory = "/home/carlo/comms";
+      WorkingDirectory = "/home/carlo/comms/whatsapp-spike";
       Environment = [
         "WHATSAPP_READ_ONLY=1"
         "ARM_READ_ONLY_GUARD=1"
+        "PATH=/run/current-system/sw/bin:/home/carlo/.local/bin:/home/carlo/bin"
       ];
-      ExecStart = "${pkgs.python3}/bin/python3 /home/carlo/comms/whatsapp-spike-listener.py";
+      ExecStart = "${pkgs.nodejs}/bin/node /home/carlo/comms/whatsapp-spike/listen.mjs";
       Restart = "on-failure";
       RestartSec = 15;
       StandardOutput = "journal";
@@ -30,20 +49,24 @@
 
   systemd.services.digest-board = {
     description = "Daily action digest board (draft-only Gmail + read-only WhatsApp)";
-    after = [ "network-online.target" "supermemory.service" ];
+    after = [ "network-online.target" "tailscaled.service" "supermemory.service" ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
-    unitConfig.ConditionPathExists = "/home/carlo/comms/digest-board.py";
+    unitConfig.ConditionPathExists = "/home/carlo/comms/digest-board/server.py";
     serviceConfig = {
       Type = "simple";
       User = "carlo";
       Group = "users";
-      WorkingDirectory = "/home/carlo/comms";
+      WorkingDirectory = "/home/carlo/comms/digest-board";
       Environment = [
         "GMAIL_MODE=draft-only"
+        "DIGEST_BOARD_HOST=<TAILSCALE_IP_1>"
         "WHATSAPP_READ_ONLY=1"
+        "WHATSAPP_SPIKE=/home/carlo/comms/whatsapp-spike"
+        "HERMES_HOME=/var/lib/hermes"
+        "PATH=/run/current-system/sw/bin:/home/carlo/.local/bin:/home/carlo/bin"
       ];
-      ExecStart = "${pkgs.python3}/bin/python3 /home/carlo/comms/digest-board.py";
+      ExecStart = "${commsPython}/bin/python3 /home/carlo/comms/digest-board/server.py";
       Restart = "on-failure";
       RestartSec = 15;
       StandardOutput = "journal";
@@ -53,21 +76,26 @@
 
   systemd.services.jobsearch-serve = {
     description = "Portfolio & job search local service backed by facts.yaml";
-    after = [ "network-online.target" ];
+    after = [ "network-online.target" "tailscaled.service" ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
-    unitConfig.ConditionPathExists = "/home/carlo/jobsearch/serve.py";
+    unitConfig.ConditionPathExists = "/home/carlo/jobsearch/jobsearch/serve.py";
     serviceConfig = {
       Type = "simple";
       User = "carlo";
       Group = "users";
       WorkingDirectory = "/home/carlo/jobsearch";
+      EnvironmentFile = [ "-/home/carlo/.config/jobsearch/serve.env" ];
       Environment = [
         "RESUME_FACTS_PATH=/home/carlo/resume/facts.yaml"
+        "PYTHONPATH=/home/carlo/jobsearch"
+        "TECTONIC_BIN=${pkgs.tectonic}/bin/tectonic"
+        "PATH=/run/current-system/sw/bin:/home/carlo/.local/bin:/home/carlo/bin"
       ];
-      ExecStart = "${pkgs.python3}/bin/python3 /home/carlo/jobsearch/serve.py";
+      ExecStart = "${commsPython}/bin/python3 -m jobsearch.serve --host 0.0.0.0 --port 8770";
       Restart = "on-failure";
-      RestartSec = 15;
+      RestartSec = 10;
+      RestartPreventExitStatus = 78;
       StandardOutput = "journal";
       StandardError = "journal";
     };
@@ -102,7 +130,7 @@
       Type = "oneshot";
       User = "carlo";
       Group = "users";
-      ExecStart = "${pkgs.python3}/bin/python3 /home/carlo/resume/sync_drive.py";
+      ExecStart = "${commsPython}/bin/python3 /home/carlo/resume/sync_drive.py";
     };
   };
 

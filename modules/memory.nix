@@ -12,6 +12,83 @@ let
 
   # D-12: Legacy Debian /etc/machine-id needed to unlock existing /mnt/ssd/supermemory/data store.
   legacyMachineId = pkgs.writeText "supermemory-legacy-machine-id" "<LEGACY_MACHINE_ID>\n";
+  smSearch = pkgs.writeShellScriptBin "sm-search" ''
+    set -euo pipefail
+    if [ -f /home/carlo/.config/supermemory/client.env ]; then
+      set -a
+      source /home/carlo/.config/supermemory/client.env
+      set +a
+    fi
+    exec ${pkgs.python3}/bin/python3 - "$@" << 'PYEOF'
+import json, os, sys, urllib.request, urllib.error
+
+base = os.environ.get("SUPERMEMORY_BASE_URL", "http://127.0.0.1:6767").rstrip("/")
+key = os.environ.get("SUPERMEMORY_API_KEY", "")
+tag = os.environ.get("SUPERMEMORY_CONTAINER_TAG", "drive-ai-memory")
+headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+
+args = sys.argv[1:]
+if not args or args[0] in ("-h", "--help"):
+    print("Usage: sm-search [--list] <query>", file=sys.stderr)
+    sys.exit(2)
+
+if args[0] == "--list":
+    url = f"{base}/v3/documents/list"
+    payload = {"containerTags": [tag], "limit": 20, "page": 1, "includeContent": False}
+else:
+    url = f"{base}/v4/search"
+    payload = {"q": " ".join(args), "containerTag": tag, "limit": 8}
+
+req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers=headers, method="POST")
+try:
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode())
+except urllib.error.URLError as e:
+    print(f"Supermemory error: {e}", file=sys.stderr)
+    sys.exit(1)
+
+items = data.get("results") or data.get("memories") or []
+print(f"Found {len(items)} item(s) in container '{tag}':")
+for i, item in enumerate(items, 1):
+    title = item.get("title") or item.get("customId") or item.get("id") or "(untitled)"
+    snippet = item.get("memory") or item.get("chunk") or item.get("summary") or item.get("content") or ""
+    snippet = " ".join(str(snippet).split())[:240]
+    print(f"{i}. [{title}] {snippet}")
+PYEOF
+  '';
+
+  smAdd = pkgs.writeShellScriptBin "sm-add" ''
+    set -euo pipefail
+    if [ "$#" -lt 2 ]; then
+      echo "Usage: sm-add <custom-id> <content...>" >&2
+      exit 2
+    fi
+    if [ -f /home/carlo/.config/supermemory/client.env ]; then
+      set -a
+      source /home/carlo/.config/supermemory/client.env
+      set +a
+    fi
+    exec ${pkgs.python3}/bin/python3 - "$@" << 'PYEOF'
+import json, os, sys, urllib.request, urllib.error
+
+base = os.environ.get("SUPERMEMORY_BASE_URL", "http://127.0.0.1:6767").rstrip("/")
+key = os.environ.get("SUPERMEMORY_API_KEY", "")
+tag = os.environ.get("SUPERMEMORY_CONTAINER_TAG", "drive-ai-memory")
+custom_id = sys.argv[1]
+content = " ".join(sys.argv[2:])
+
+payload = {"content": content, "customId": custom_id, "containerTag": tag}
+headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+req = urllib.request.Request(f"{base}/v3/documents", data=json.dumps(payload).encode(), headers=headers, method="POST")
+try:
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode())
+        print(f"Saved customId={custom_id} status={data.get('status', 'ok')} id={data.get('id') or 'none'}")
+except urllib.error.URLError as e:
+    print(f"Supermemory error: {e}", file=sys.stderr)
+    sys.exit(1)
+PYEOF
+  '';
 in
 {
   # D-11: Run the prebuilt arm64 glibc binary on /mnt/ssd/supermemory/bin/ unmodified.
@@ -20,6 +97,8 @@ in
   environment.systemPackages = with pkgs; [
     gogcli
     poppler-utils
+    smSearch
+    smAdd
   ];
 
   sops = {

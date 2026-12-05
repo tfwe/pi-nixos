@@ -73,6 +73,7 @@ in
   environment.systemPackages = [ spendBreaker ];
 
   systemd.services.antigravity-cli-daemon = {
+    enable = false; # agy is an on-demand CLI (via ~/bin/agy-run), not a daemon
     description = "Antigravity CLI daemon (coding lanes and outbound correspondence only)";
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
@@ -146,10 +147,9 @@ in
         fi
       }
 
-      check_if_staged /home/carlo/.local/bin/agy antigravity-cli-daemon
-      check_if_staged /home/carlo/comms/whatsapp-spike-listener.py whatsapp-spike-listener
-      check_if_staged /home/carlo/comms/digest-board.py digest-board
-      check_if_staged /home/carlo/jobsearch/serve.py jobsearch-serve
+      check_if_staged /home/carlo/comms/whatsapp-spike/listen.mjs whatsapp-spike-listener
+      check_if_staged /home/carlo/comms/digest-board/server.py digest-board
+      check_if_staged /home/carlo/jobsearch/jobsearch/serve.py jobsearch-serve
 
       exit "$FAILED"
     '';

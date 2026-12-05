@@ -179,7 +179,10 @@ in
         "HERMES_HOME=/var/lib/hermes"
         "HERMES_SUPERVISED_CHILD=1"
       ];
-      EnvironmentFile = [ config.sops.secrets.hermes_env.path ];
+      EnvironmentFile = [
+        config.sops.secrets.hermes_env.path
+        config.sops.templates."supermemory-client.env".path
+      ];
       ExecStart = "${hermesPkg}/bin/hermes gateway run";
       Restart = "always";
       RestartSec = 5;
@@ -205,7 +208,10 @@ in
       Environment = [
         "HERMES_HOME=/var/lib/hermes"
       ];
-      EnvironmentFile = [ config.sops.secrets.hermes_env.path ];
+      EnvironmentFile = [
+        config.sops.secrets.hermes_env.path
+        config.sops.templates."supermemory-client.env".path
+      ];
       ExecStart = "${hermesPkg}/bin/hermes dashboard --host 0.0.0.0 --port 9119 --no-open";
       Restart = "always";
       RestartSec = 10;
