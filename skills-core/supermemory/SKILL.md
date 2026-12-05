@@ -5,7 +5,7 @@ description: Query, list, and persist cross-session facts in local Supermemory (
 
 # Local Supermemory Usage
 
-- `MEMORY.md` and `USER.md` are bootstrap scratchpads only. Carlo's synced cross-session memory lives in local Supermemory (`http://127.0.0.1:6767`, container `drive-ai-memory`).
+- `MEMORY.md` and `USER.md` are bootstrap scratchpads only. the owner's synced cross-session memory lives in local Supermemory (`http://127.0.0.1:6767`, container `drive-ai-memory`).
 - **Search memory before claiming unknown context:**
   `sm-search "query terms"`
 - **List/summarize stored memory (e.g. when asked "what's in your memory?"):**

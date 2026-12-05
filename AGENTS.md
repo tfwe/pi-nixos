@@ -33,7 +33,7 @@
 # Deploy to Pi over Tailscale (only when explicitly approved)
 nix develop --command nixos-rebuild switch \
   --flake .#pi \
-  --target-host carlo@<TAILSCALE_IP_1> \
+  --target-host pi \
   --sudo
 ```
 

@@ -6,7 +6,7 @@ Declarative NixOS flake for a Raspberry Pi 4B front-door personal assistant (Her
 
 Replaces hand-maintained Debian state with an immutable, reproducible OS and service configuration serving two goals:
 
-1. **Career & portfolio engineering:** Detached repo-local `agy` coding lanes (`lane-run.sh`), verified portfolio repos, and `/home/carlo/resume/facts.yaml` as single career source of truth.
+1. **Career & portfolio engineering:** Detached repo-local `agy` coding lanes (`lane-run.sh`), verified portfolio repos, and `~/resume/facts.yaml` as single career source of truth.
 2. **Personal notification filter & correspondence:** Daily action digest, structurally read-only WhatsApp summaries (`armReadOnlyGuard`), and draft-only Gmail threads (human reviews and sends).
 
 Project-specific coding rules, skills, and `check.sh` gates live inside each project's `.agents/` directory—never in the global Pi Hermes home.
@@ -20,12 +20,12 @@ Project-specific coding rules, skills, and `check.sh` gates live inside each pro
 | OS Storage | 58G SD card (`/dev/mmcblk0p2` / `NIXOS_SD`, ~52G free) |
 | Data Storage | 256 GB Toshiba NVMe SSD in RTL9210 USB enclosure mounted at `/mnt/ssd` (`nofail`, `rtl9210-usb-reset` with `DefaultDependencies=false`) |
 | Memory / Swap | `zramSwap` active (`1.8G`, `zstd`, 50% RAM) |
-| Network | Tailscale active at `<TAILSCALE_IP_1>` (hostname `pi`) |
+| Network | Tailscale active (hostname `pi`) |
 | Secrets | `sops-nix` + `age` using `/etc/ssh/ssh_host_ed25519_key` (includes `hermes_env` -> `/var/lib/hermes/.env`) |
 | Active Services | `supermemory` (`:6767`), `samba-smbd` (tailnet-only), `hermes-gateway` (Telegram connected), `hermes-dashboard` (`0.0.0.0:9119`, tailnet-only + basic auth), `photoprism` (`0.0.0.0:2342`, `/mnt/ssd/photos`), **0 failed units** |
 | Active Timers | `api-spend-breaker`, `hermes-watchdog`, `hermes-state-snapshot`, `ai-mem-ingest`, `ai-mem-publish`, `supermemory-backup`, `resume-drive-sync` |
 | Gated Units (`ConditionPathExists`) | `antigravity-cli-daemon`, `whatsapp-spike-listener`, `digest-board`, `jobsearch-serve`, `resume-drive-sync` (awaiting user-home script migration) |
-| Control Plane / Build Host | Laptop (`DESKTOP-QINQPU9`, 3.7 GiB, git/`gh` auth) + PC (`<TAILSCALE_IP_3>`, 16 cores / 23 GiB RAM, Determinate Nix + `qemu-user-binfmt` for `aarch64-linux` builds/deploys) |
+| Control Plane / Build Host | Laptop (WSL2, 3.7 GiB, git/`gh` auth) + PC (16 cores / 23 GiB RAM, Determinate Nix + `qemu-user-binfmt` for `aarch64-linux` builds/deploys) |
 
 ## 4-Stage Rollout Plan
 
@@ -65,13 +65,13 @@ Run all commands from `~/pi-nixos` in Ubuntu WSL2 (never run Nix builds on the P
 # Deploy to Pi over Tailscale
 nix develop --command nixos-rebuild switch \
   --flake .#pi \
-  --target-host carlo@<TAILSCALE_IP_1> \
+  --target-host pi \
   --sudo
 
 # Stage without changing default boot entry (reverts on reboot)
 nix develop --command nixos-rebuild test \
   --flake .#pi \
-  --target-host carlo@<TAILSCALE_IP_1> \
+  --target-host pi \
   --sudo
 
 # Edit encrypted secrets
@@ -83,7 +83,7 @@ nix develop --command sops updatekeys secrets/pi.yaml
 
 ## Rollback & Key-Backup Rules
 
-- **Generation rollback:** `ssh carlo@<TAILSCALE_IP_1> sudo nixos-rebuild switch --rollback` (or pick the previous generation at boot).
+- **Generation rollback:** `ssh pi sudo nixos-rebuild switch --rollback` (or pick the previous generation at boot).
 - **Physical rollback:** Keep the Debian 13 SD card untouched until Stage 3 runs 48h green.
 - **Offline key backups (outside Git):**
   1. WSL2 operator `age` key: `~/.config/sops/age/keys.txt`

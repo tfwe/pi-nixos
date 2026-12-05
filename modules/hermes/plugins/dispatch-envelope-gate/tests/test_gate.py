@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -11,6 +12,8 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN_DIR))
 
 import gate  # noqa: E402
+
+CONTEXT_ROOT = os.environ.get("HERMES_CONTEXT_ROOT", str(Path.home()))
 
 
 GOOD_CONTEXT = """TASK: implement the requested feature
@@ -500,7 +503,7 @@ def verifier_tool_free(monkeypatch):
 def test_retired_route_writer_internal_is_refused():
     """writer-internal retired 2026-12-02: a dispatch to it must be refused as
     an unknown route, and the retired name must not appear among the choices."""
-    goal = "Review /home/carlo/.hermes/SOUL.md against config.yaml and gate.py and the notes.md file"
+    goal = f"Review {CONTEXT_ROOT}/.hermes/SOUL.md against config.yaml and gate.py and the notes.md file"
     result = directive_for({"tasks": [tool_free_task(goal, option="writer-internal", context="Summarise the findings")]})
     assert_directive_shape(result)
     assert result is not None
@@ -524,7 +527,7 @@ def test_retired_coder_routes_are_refused():
 def test_retired_route_writer_internal_refused_even_naming_local_file():
     """A brief naming a local file does not rescue a dispatch to the retired route."""
     result = directive_for({"tasks": [tool_free_task(
-        "Check /home/carlo/writer-voice-bundle/00-read-first.md for tone",
+        f"Check {CONTEXT_ROOT}/writer-voice-bundle/00-read-first.md for tone",
         option="writer-internal",
         context="TASK: check tone",
     )]})
@@ -536,19 +539,19 @@ def test_retired_route_writer_internal_refused_even_naming_local_file():
 
 
 def test_tool_free_artifact_refusal_names_route_artifacts_and_remedy(verifier_tool_free):
-    goal = "Review /home/carlo/.hermes/SOUL.md against config.yaml and gate.py and the notes.md file"
+    goal = f"Review {CONTEXT_ROOT}/.hermes/SOUL.md against config.yaml and gate.py and the notes.md file"
     result = directive_for({"tasks": [tool_free_task(goal, context="Summarise the findings")]})
     assert_directive_shape(result)
     message = result["message"]
     assert message.startswith("REFUSED [dispatch-envelope-gate]:")
     assert "route 'verifier'" in message
-    assert "CONTEXT_NONE" in message and "/home/carlo" in message
+    assert "CONTEXT_NONE" in message and CONTEXT_ROOT in message
     listed = message.split("artifact(s) ", 1)[1].split(" but carries", 1)[0]
     assert len(listed.split(", ")) == 3
 
 
 def test_tool_free_route_naming_local_file_is_refused(verifier_tool_free):
-    task = tool_free_task("Check /home/carlo/writer-voice-bundle/00-read-first.md for tone", option="verifier", context="TASK: check tone")
+    task = tool_free_task(f"Check {CONTEXT_ROOT}/writer-voice-bundle/00-read-first.md for tone", option="verifier", context="TASK: check tone")
     result = directive_for({"tasks": [task]})
     assert_directive_shape(result)
     assert result is not None and "route 'verifier'" in result["message"]
@@ -572,9 +575,9 @@ def test_context_folder_to_existing_directory_is_accepted(verifier_tool_free, co
 def test_context_path_faults_are_named(verifier_tool_free):
     cases = {
         "CONTEXT_PATH: writer-voice-bundle": "not absolute",
-        "CONTEXT_PATH: /etc/passwd": "outside /home/carlo",
-        "CONTEXT_PATH: /home/carlo/.hermes/config.yaml": "dot-named segment",
-        "CONTEXT_PATH: /home/carlo/no-such-dir-xyz": "does not exist",
+        "CONTEXT_PATH: /etc/passwd": f"outside {CONTEXT_ROOT}",
+        f"CONTEXT_PATH: {CONTEXT_ROOT}/.hermes/config.yaml": "dot-named segment",
+        f"CONTEXT_PATH: {CONTEXT_ROOT}/no-such-dir-xyz": "does not exist",
         "CONTEXT_PATH:": "no path given",
     }
     for line, fault in cases.items():
@@ -607,7 +610,7 @@ def test_bare_words_and_abstract_terms_are_not_artifacts():
 
 
 def test_non_tool_free_route_is_not_refused_by_this_rule(verifier_tool_free):
-    task = tool_free_task("Patch the loader in /home/carlo/.hermes/plugins/dispatch-envelope-gate/gate.py", option="researcher", context=GOOD_CONTEXT)
+    task = tool_free_task(f"Patch the loader in {CONTEXT_ROOT}/.hermes/plugins/dispatch-envelope-gate/gate.py", option="researcher", context=GOOD_CONTEXT)
     assert directive_for({"tasks": [task]}) is None
 
 

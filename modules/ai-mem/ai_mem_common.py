@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-BASE_DIR = Path("/home/carlo/.local/ai-memory")
+BASE_DIR = Path.home() / ".local" / "ai-memory"
 STATE_DIR = BASE_DIR / ".state"
 PROCESSED_DIR = BASE_DIR / "processed"
 PUBLISHED_DIR = BASE_DIR / "published"
@@ -23,9 +23,9 @@ INGESTED_DB_PATH = STATE_DIR / "ingested.db"
 MANIFEST_JSON_PATH = STATE_DIR / "manifest.json"
 SYNC_LOCK_PATH = STATE_DIR / "sync.lock"
 
-GOG_BIN = "/home/carlo/.local/bin/gog"
-KEYRING_PASS_PATH = Path("/home/carlo/.config/gogcli/keyring_password")
-CLIENT_ENV_PATH = Path("/home/carlo/.config/supermemory/client.env")
+GOG_BIN = str(Path.home() / ".local" / "bin" / "gog")
+KEYRING_PASS_PATH = Path.home() / ".config" / "gogcli" / "keyring_password"
+CLIENT_ENV_PATH = Path.home() / ".config" / "supermemory" / "client.env"
 PDFTOTEXT_BIN = "/usr/bin/pdftotext"
 
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"

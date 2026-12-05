@@ -2,7 +2,7 @@ name: context-breaker
 label: Context Breaker
 kind: standalone
 version: 0.1.0
-author: Carlo
+author: tfwe
 description: >-
   Pre-LLM guard that ends a turn before a prompt over the token limit is billed.
   Blocks with an actionable message when conversation history exceeds

@@ -6,16 +6,16 @@ let
     cp ${./ai-mem}/*.py "$out/"
     chmod +x "$out"/*.py
     substituteInPlace "$out/ai_mem_common.py" \
-      --replace-fail 'GOG_BIN = "/home/carlo/.local/bin/gog"' 'GOG_BIN = "${pkgs.gogcli}/bin/gog"' \
+      --replace-fail 'GOG_BIN = str(Path.home() / ".local" / "bin" / "gog")' 'GOG_BIN = "${pkgs.gogcli}/bin/gog"' \
       --replace-fail 'PDFTOTEXT_BIN = "/usr/bin/pdftotext"' 'PDFTOTEXT_BIN = "${pkgs.poppler-utils}/bin/pdftotext"'
   '';
 
   # D-12: Legacy Debian /etc/machine-id needed to unlock existing /mnt/ssd/supermemory/data store.
   smSearch = pkgs.writeShellScriptBin "sm-search" ''
     set -euo pipefail
-    if [ -f /home/carlo/.config/supermemory/client.env ]; then
+    if [ -f "$HOME/.config/supermemory/client.env" ]; then
       set -a
-      source /home/carlo/.config/supermemory/client.env
+      source "$HOME/.config/supermemory/client.env"
       set +a
     fi
     exec ${pkgs.python3}/bin/python3 - "$@" << 'PYEOF'
@@ -62,9 +62,9 @@ PYEOF
       echo "Usage: sm-add <custom-id> <content...>" >&2
       exit 2
     fi
-    if [ -f /home/carlo/.config/supermemory/client.env ]; then
+    if [ -f "$HOME/.config/supermemory/client.env" ]; then
       set -a
-      source /home/carlo/.config/supermemory/client.env
+      source "$HOME/.config/supermemory/client.env"
       set +a
     fi
     exec ${pkgs.python3}/bin/python3 - "$@" << 'PYEOF'

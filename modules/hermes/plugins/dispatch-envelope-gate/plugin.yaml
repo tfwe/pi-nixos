@@ -2,7 +2,7 @@ name: dispatch-envelope-gate
 label: Dispatch Envelope Gate
 kind: standalone
 version: 0.1.0
-author: Carlo
+author: tfwe
 description: >-
   Fast, fail-open pre_tool_call validation for delegate_task dispatches. Requires
   every dispatched task to include an explicit route and a complete, bounded

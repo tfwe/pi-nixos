@@ -6,7 +6,7 @@ System topology, design philosophy, and binding architectural decisions (ADRs) f
 
 One front-door personal assistant (Pi Hermes + Supermemory) serving two real goals while eliminating config drift and cognitive overwhelm:
 
-1. **Career & portfolio engineering:** Detached repo-local `agy` coding lanes (`lane-run.sh`), verified portfolio repos, and `/home/carlo/resume/facts.yaml` as single career source of truth.
+1. **Career & portfolio engineering:** Detached repo-local `agy` coding lanes (`lane-run.sh`), verified portfolio repos, and `~/resume/facts.yaml` as single career source of truth.
 2. **Personal notification filter & correspondence:** Daily action digest, structurally read-only WhatsApp summaries (`armReadOnlyGuard`), and draft-only Gmail threads (human reviews and sends).
 
 Core principle: **immutable OS/core vs. reversible self-improvement.** NixOS owns OS config, systemd units, `config.yaml`, lean `SOUL.md` (`<= 100` lines), and read-only `skills-core/`. Agent-editable domain skills live exclusively in `/var/lib/hermes/skills-mutable/` as a Git repo with auto-commit, 1-line rationale, mechanical ref check, and a 30-day unused archive cap for clean `git revert` rollback.
@@ -14,13 +14,13 @@ Core principle: **immutable OS/core vs. reversible self-improvement.** NixOS own
 ## 2. Topology & Custody Boundaries
 
 ```text
-Ubuntu WSL2 Laptop (DESKTOP-QINQPU9, 3.7 GiB, x86_64) + PC Build Host (<TAILSCALE_IP_3>, 16c / 23 GiB RAM)
+Ubuntu WSL2 Laptop (3.7 GiB, x86_64) + PC Build Host (16c / 23 GiB RAM)
   ├── Control plane: Determinate Nix + qemu-user-binfmt + gh auth + sops/age operator key
   ├── Git remote: private GitHub repo (pi-nixos)
   └── Remote deploy from pc (nixos-rebuild --target-host --sudo over Tailscale)
         │
         ▼
-Raspberry Pi 4B Rev 1.5 (pi / <TAILSCALE_IP_1>, aarch64, 3.7 GiB RAM)
+Raspberry Pi 4B Rev 1.5 (pi, aarch64, 3.7 GiB RAM)
   ├── OS disk: 58 GB SD card (NixOS 26.11, ext4 NIXOS_SD, zramSwap 1.8G zstd)
   ├── Secrets: sops-nix decrypts secrets/pi.yaml via /etc/ssh/ssh_host_ed25519_key -> /run/secrets/
   ├── Data disk: 256 GB Toshiba NVMe SSD in RTL9210 USB enclosure (/mnt/ssd, nofail)

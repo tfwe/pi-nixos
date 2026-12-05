@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from pathlib import Path
 from typing import Any
 
 # coder and coder-haiku retired 2026-12-02: code work briefs to agy on hydrogen
@@ -55,10 +56,11 @@ _TOOL_FREE_CACHE: frozenset[str] | None = None
 _CONTEXT_PATH_KEY = "CONTEXT_PATH"
 _CONTEXT_FOLDER_KEY = "CONTEXT_FOLDER"
 _CONTEXT_NONE_KEY = "CONTEXT_NONE"
-_CONTEXT_ROOT = "/home/carlo"
+_CONTEXT_ROOT = os.environ.get("HERMES_CONTEXT_ROOT", str(Path.home()))
+_HOME_PREFIX = re.escape(str(Path.home()))
 _ARTIFACT_PATTERNS = (
-    # (a) absolute paths under /home/carlo or ~/.hermes
-    re.compile(r"(?<![\w/.~-])(?:/home/carlo|~/\.hermes)(?![\w.-])(?:/[^\s\"'`<>()\[\]{},;]*)?"),
+    # (a) absolute paths under the agent home directory or ~/.hermes
+    re.compile(rf"(?<![\w/.~-])(?:{_HOME_PREFIX}|~/\.hermes)(?![\w.-])(?:/[^\s\"'`<>()\[\]{{}},;]*)?"),
     # (b) literal config.yaml / SOUL.md filenames
     re.compile(r"(?<![\w./~-])(?:config\.yaml|SOUL\.md)(?![\w-]|\.\w)", re.IGNORECASE),
     # (c) filename-shaped tokens ending in .py .yaml .json .sh .md
@@ -235,7 +237,7 @@ def _tool_free_refusal(tasks: list[Any]) -> str | None:
     return (
         "REFUSED [dispatch-envelope-gate]: tool-free route dispatch rejected.\n"
         + "\n".join(problems)
-        + "\nRemedy: stage the source under /home/carlo and attach it with a CONTEXT_PATH: /abs/path "
+        + f"\nRemedy: stage the source under {_CONTEXT_ROOT} and attach it with a CONTEXT_PATH: /abs/path "
         "or CONTEXT_FOLDER: /abs/path line, or declare a line 'CONTEXT_NONE: <reason>' if the brief "
         "needs no local file."
     )
