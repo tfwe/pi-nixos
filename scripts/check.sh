@@ -69,6 +69,15 @@ if grep -q 'install\.sh' modules/memory.nix; then
 fi
 
 echo "[8/11] Checking Hermes Managed Mode invariants (D-04, D-05)..."
+# Issue #8: Hermes services must run as dedicated unprivileged hermes user
+if ! grep -q 'users.users.hermes =' modules/hermes.nix; then
+  echo "FAIL (Issue #8): Dedicated unprivileged hermes user missing in modules/hermes.nix"
+  exit 1
+fi
+if grep -q 'User = "carlo"' modules/hermes.nix; then
+  echo "FAIL (Issue #8): Hermes services in modules/hermes.nix must not run as User = carlo"
+  exit 1
+fi
 SOUL_LINES="$(wc -l < modules/hermes/SOUL.md)"
 if [ "$SOUL_LINES" -gt 100 ]; then
   echo "FAIL (D-04): modules/hermes/SOUL.md has $SOUL_LINES lines (must be <= 100)."

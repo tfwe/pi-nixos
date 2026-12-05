@@ -193,17 +193,29 @@ in
       - Never mount or touch the legacy Debian 13 SD card.
   '';
 
+  users.groups.hermes = {};
+  users.users.hermes = {
+    isSystemUser = true;
+    group = "hermes";
+    home = "/var/lib/hermes";
+    createHome = false;
+    shell = pkgs.bashInteractive;
+    description = "Unprivileged Hermes Agent service user (no sudo)";
+  };
+  users.users.carlo.extraGroups = [ "hermes" ];
+
   sops.secrets.hermes_env = {
-    owner = "carlo";
-    group = "users";
+    owner = "hermes";
+    group = "hermes";
     mode = "0600";
     path = "/var/lib/hermes/.env";
   };
 
   systemd.tmpfiles.rules = [
-    "d /var/lib/hermes 0750 carlo users -"
-    "d /var/lib/hermes/skills-mutable 0750 carlo users -"
-    "d /var/lib/hermes/state 0750 carlo users -"
+    "d /var/lib/hermes 0750 hermes hermes -"
+    "d /var/lib/hermes/skills-mutable 0750 hermes hermes -"
+    "d /var/lib/hermes/state 0750 hermes hermes -"
+    "Z /var/lib/hermes - hermes hermes -"
     "L+ /var/lib/hermes/config.yaml - - - - ${hermesConfig}"
     "L+ /var/lib/hermes/SOUL.md - - - - ${hermesSoul}"
     "L+ /var/lib/hermes/skills-core - - - - ${hermesSkillsCore}"
@@ -218,8 +230,8 @@ in
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
-      User = "carlo";
-      Group = "users";
+      User = "hermes";
+      Group = "hermes";
     };
     script = ''
       set -euo pipefail
@@ -243,8 +255,8 @@ in
     path = [ hermesNixShims ];
     serviceConfig = {
       Type = "simple";
-      User = "carlo";
-      Group = "users";
+      User = "hermes";
+      Group = "hermes";
       WorkingDirectory = "/var/lib/hermes";
       Environment = [
         "HERMES_HOME=/var/lib/hermes"
@@ -256,6 +268,7 @@ in
         config.sops.secrets.hermes_env.path
         config.sops.templates."supermemory-client.env".path
       ];
+      NoNewPrivileges = true;
       ExecStart = "${hermesPkg}/bin/hermes gateway run";
       Restart = "always";
       RestartSec = 5;
@@ -276,8 +289,8 @@ in
     path = [ hermesNixShims ];
     serviceConfig = {
       Type = "simple";
-      User = "carlo";
-      Group = "users";
+      User = "hermes";
+      Group = "hermes";
       WorkingDirectory = "/var/lib/hermes";
       Environment = [
         "HERMES_HOME=/var/lib/hermes"
@@ -288,6 +301,7 @@ in
         config.sops.secrets.hermes_env.path
         config.sops.templates."supermemory-client.env".path
       ];
+      NoNewPrivileges = true;
       ExecStart = "${hermesPkg}/bin/hermes dashboard --host 0.0.0.0 --port 9119 --no-open";
       Restart = "always";
       RestartSec = 10;
