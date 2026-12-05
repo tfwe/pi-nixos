@@ -24,6 +24,40 @@ let
       base_url: https://inference-api.nousresearch.com/v1
       api_mode: chat_completions
 
+    providers:
+      strata-qwen4:
+        api: http://<TAILSCALE_IP_3>:8081/v1
+        api_key: "strata-local"
+        transport: chat_completions
+        request_timeout_seconds: 3600
+        default_model: qwen4-35b-a3b-balanced
+        models:
+          qwen4-35b-a3b-balanced:
+            context_length: 131072
+        extra_body:
+          temperature: 1.0
+          top_p: 0.95
+          top_k: 20
+          min_p: 0.0
+          presence_penalty: 0.0
+          parallel_tool_calls: true
+          chat_template_kwargs:
+            preserve_thinking: true
+            reasoning_effort: "high"
+
+    auxiliary:
+      compression:
+        provider: auto
+        model: ""
+        extra_body:
+          temperature: 0.7
+          top_p: 0.80
+          presence_penalty: 1.5
+          chat_template_kwargs:
+            enable_thinking: false
+      title_generation:
+        enabled: false
+
     compression:
       enabled: true
       threshold: 0.5
