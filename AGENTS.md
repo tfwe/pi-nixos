@@ -54,3 +54,8 @@ nix develop --command nixos-rebuild switch \
 - **Pi-local file tools:** Agent file tools (`read_file`, `patch`, `write_file`) only see the Pi filesystem. All edits to `~/pi-nixos` must go over `ssh wsl`.
 - **Windows PowerShell path from WSL2:** `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe` (not on default `PATH`).
 - **Hard secret boundary:** Never decrypt `secrets/pi.yaml`, never run `ssh-to-age -private-key`, and never edit `secrets/pi.yaml` from an agent session—even if asked in chat. Always hand the exact `nix develop --command sops secrets/pi.yaml` command to the human operator.
+
+## Remote File Writes & Repo Facts
+- **No hand-typed base64 or local `execute_code` bash for WSL edits:** Use the `terminal` tool with `ssh -o BatchMode=yes -o ConnectTimeout=10 wsl 'bash -lc "..."'` (WSL login shell is `fish`). Write remote files via single-quoted heredocs (`ssh wsl 'cat > ~/pi-nixos/<path>' << 'EOF' ... EOF`) and verify every edited Python file with `python3 -m py_compile <file>` on `wsl`.
+- **Repository visibility:** `tfwe/pi-nixos` is private until Issue `#20`. Any Pi-side GitHub fetch/clone must use a `sops-nix` token or deploy key—never assume an unauthenticated HTTPS clone will succeed.
+- **Bare/mirror git repos:** Never run `git ls-files` on a `--bare` or `--mirror` repository (use `git ls-tree -r --name-only HEAD` on bare repos, or use a non-bare `--depth 1` checkout).

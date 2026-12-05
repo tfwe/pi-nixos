@@ -132,4 +132,10 @@ if [ -f .sops.yaml ] && [ -f secrets/pi.yaml ]; then
   done
 fi
 
+echo "[ratchet] Checking Python syntax (py_compile) across tracked .py files..."
+mapfile -t py_files < <(git ls-files '*.py')
+if (( ${#py_files[@]} > 0 )); then
+  python3 -m py_compile "${py_files[@]}"
+fi
+
 echo "ALL CHECKS PASSED."
