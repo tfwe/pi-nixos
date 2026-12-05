@@ -39,6 +39,10 @@ nix develop --command nixos-rebuild switch \
 
 ## Change Discipline
 
+- **Discover milestones before picking the next issue.** Before implementing any issue, run:
+  `gh api repos/tfwe/pi-nixos/milestones --jq '.[] | "\(.title)|\(.open_issues)|\(.description)"'`
+  Work on the earliest non-empty milestone first (`1-ci-and-hardening` → `2-public-readiness` → `3-burn-in-and-release`). Within a milestone, prioritise issues whose acceptance criteria are automatable on the PC build host.
+
 - **1 issue = 1 change:** Scope each edit/deploy to a single GitHub issue (`Fixes #N`). Never bundle unrelated services.
 - **Test risky changes first:** Use `nixos-rebuild test` before `switch` for anything touching mounts, firewall, Tailscale, or SSH.
 - **Ratchet every gotcha:** When you hit a real failure mode, add 1 row to `ARCHITECTURE.md` (ADRs) and 1 assertion to `scripts/check.sh` in the same commit.

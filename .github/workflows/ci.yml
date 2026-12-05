@@ -1,0 +1,72 @@
+name: CI
+
+# PR-only workflow: the gate runs on pushes to the default branch and on every
+# pull request. check.sh is the source of truth for repo invariants (D-01..D-13);
+# CI executes it on a fresh x86_64 runner plus pytest for the Hermes plugins.
+on:
+  push:
+    branches: [main] # matches the default branch (git symbolic-ref refs/remotes/origin/HEAD)
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history so gitleaks can scan every commit
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v23
+
+      - name: Enable magic Nix cache
+        uses: DeterminateSystems/magic-nix-cache-action@v15
+
+      - name: Fast repo checks (static greps, no nix eval)
+        run: SKIP_NIX_EVAL=1 ./scripts/check.sh
+
+      - name: Gitleaks (no plaintext secrets in history or working tree)
+        run: |
+          set -euo pipefail
+          # gitleaks-action (even @v2) now enforces a paid GITLEAKS_LICENSE secret,
+          # so run the license-free gitleaks CLI directly instead (pinned + checksum-verified).
+          ver=8.30.1
+          f="gitleaks_${ver}_linux_x64.tar.gz"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${ver}"
+          curl -sSfL -o "$f" "${base}/$f"
+          curl -sSfL -o gitleaks-checksums.txt "${base}/gitleaks_${ver}_checksums.txt"
+          grep " $f$" gitleaks-checksums.txt | sha256sum -c -
+          tar -xzf "$f" gitleaks
+          ./gitleaks git --redact --verbose
+
+      - name: Full repo checks (incl. aarch64-linux nix eval, [1/11]-[11/11])
+        run: ./scripts/check.sh
+
+      - name: Set up Python 3.14 (hermes-agent core requires >=3.11,<3.15)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Plugin tests (pytest on dispatch-envelope-gate + advanced-delegation)
+        run: |
+          set -euo pipefail
+          # Test the plugins against the exact hermes-agent revision the flake pins,
+          # so CI exercises the same core the Pi services run. Install hermetically
+          # with uv from hermes-agent's own uv.lock (dev group: pytest 9.1.1 +
+          # pytest-asyncio 1.4.0); plain `pip install -e` on the runner's system
+          # python dies with ResolutionImpossible against preinstalled packages.
+          HERMES_REV=$(python3 -c "import json;print(json.load(open('flake.lock'))['nodes']['hermes-agent']['locked']['rev'])")
+          git clone --quiet https://github.com/NousResearch/hermes-agent /tmp/hermes-agent
+          git -C /tmp/hermes-agent checkout --quiet "$HERMES_REV"
+          python -m pip install --quiet uv
+          (cd /tmp/hermes-agent && uv sync --frozen --group dev)
+          /tmp/hermes-agent/.venv/bin/python -m pytest modules/hermes/plugins/dispatch-envelope-gate -q
+          /tmp/hermes-agent/.venv/bin/python -m pytest modules/hermes/plugins/advanced-delegation -q

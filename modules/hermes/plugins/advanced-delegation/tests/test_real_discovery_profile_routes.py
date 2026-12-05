@@ -14,6 +14,7 @@ import types
 import pytest
 
 pytest.importorskip("agent.delegation_provider", reason="Hermes core without pluggable delegation providers")
+pytest.importorskip("tools.delegate_tool_config", reason="Hermes core without tools.delegate_tool_config (renamed upstream 2026-11)")
 
 import hermes_yaml as yaml  # noqa: E402
 

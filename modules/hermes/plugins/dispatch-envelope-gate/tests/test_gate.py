@@ -40,6 +40,21 @@ def assert_directive_shape(result):
     )
 
 
+@pytest.fixture(autouse=True)
+def _hermes_home(monkeypatch, tmp_path):
+    """Hermetic HERMES_HOME: tests never read the operator's real config.yaml."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    yield
+
+
+@pytest.fixture
+def context_root(monkeypatch, tmp_path):
+    """Hermetic _CONTEXT_ROOT with an existing writer-voice bundle directory."""
+    (tmp_path / "writer-voice-bundle").mkdir()
+    monkeypatch.setattr(gate, "_CONTEXT_ROOT", str(tmp_path))
+    return tmp_path
+
+
 def test_placeholder_goal_without_context_regression_is_blocked():
     result = directive_for({"tasks": [{"goal": "placeholder"}]})
     assert_directive_shape(result)
@@ -380,9 +395,9 @@ def test_midsize_brief_without_a_path_is_blocked():
     assert "no file path" in result["message"]
 
 
-def test_midsize_brief_citing_a_path_passes():
+def test_midsize_brief_citing_a_path_passes(context_root):
     """A big brief is acceptable when it carries a path the child reads for itself."""
-    ctx = sized_context(gate._BRIEF_SOFT_CHARS + 5_000, paths="CONTEXT_PATH: /home/carlo/writer-voice-bundle")
+    ctx = sized_context(gate._BRIEF_SOFT_CHARS + 5_000, paths=f"CONTEXT_PATH: {context_root}/writer-voice-bundle")
     result = directive_for({"tasks": [{"goal": "Review the retention policy corpus and report gaps", "option": "writer", "context": ctx}]})
     assert_directive_shape(result)
     assert result is None
@@ -438,10 +453,14 @@ def tool_free_task(goal, option="verifier", context=None):
     return {"goal": goal, "option": option, "context": context if context is not None else GOOD_CONTEXT}
 
 
-def test_tool_free_routes_resolve_from_live_config():
+def test_tool_free_routes_resolve_from_live_config(tmp_path):
     """writer-internal retired 2026-12-02; live config configures no tool-free route."""
+    (tmp_path / "config.yaml").write_text(_CONFIG_SAMPLE)
     gate._TOOL_FREE_CACHE = None
-    assert gate.tool_free_routes() == frozenset()
+    try:
+        assert gate.tool_free_routes() == frozenset()
+    finally:
+        gate._TOOL_FREE_CACHE = None
 
 
 def test_tool_free_routes_resolve_from_config_text(monkeypatch, tmp_path):
@@ -470,6 +489,7 @@ def verifier_tool_free(monkeypatch):
     """No tool-free route is configured live, so the tool-free-context rule is
     exercised against the semantic set {verifier}. Patch _SEMANTIC_TOOL_FREE and
     invalidate the cache for the duration of each test in this section."""
+    (Path(gate._hermes_home()) / "config.yaml").write_text(_CONFIG_SAMPLE)
     monkeypatch.setattr(gate, "_SEMANTIC_TOOL_FREE", frozenset({"verifier"}))
     monkeypatch.setattr(gate, "_TOOL_FREE_CACHE", None)
     yield
@@ -534,18 +554,18 @@ def test_tool_free_route_naming_local_file_is_refused(verifier_tool_free):
     assert result is not None and "route 'verifier'" in result["message"]
 
 
-def test_context_path_to_existing_writer_bundle_is_accepted(verifier_tool_free):
+def test_context_path_to_existing_writer_bundle_is_accepted(verifier_tool_free, context_root):
     task = tool_free_task(
         "Draft the reply in the voice of the bundle",
-        context=GOOD_CONTEXT + "CONTEXT_PATH: /home/carlo/writer-voice-bundle\n",
+        context=GOOD_CONTEXT + f"CONTEXT_PATH: {context_root}/writer-voice-bundle\n",
     )
     result = directive_for({"tasks": [task]})
     assert_directive_shape(result)
     assert result is None
 
 
-def test_context_folder_to_existing_directory_is_accepted(verifier_tool_free):
-    task = tool_free_task("Draft the reply in the voice of the bundle", context=GOOD_CONTEXT + "CONTEXT_FOLDER: /home/carlo/writer-voice-bundle/\n")
+def test_context_folder_to_existing_directory_is_accepted(verifier_tool_free, context_root):
+    task = tool_free_task("Draft the reply in the voice of the bundle", context=GOOD_CONTEXT + f"CONTEXT_FOLDER: {context_root}/writer-voice-bundle/\n")
     assert directive_for({"tasks": [task]}) is None
 
 
