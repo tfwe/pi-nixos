@@ -3,6 +3,36 @@
 let
   hermesPkg = inputs.hermes-agent.packages.${pkgs.stdenv.hostPlatform.system}.default;
 
+  # Issue #9: OS-level PATH shims for `nix-env` / `nix profile`, scoped to the
+  # Hermes systemd services only. These are deny shims: this NixOS installation
+  # is managed with flakes + nixos-rebuild, so the legacy per-user profile
+  # workflow must fail fast with an explanatory message instead of silently
+  # mutating state (or failing obscurely) inside the gateway. Injected via
+  # systemd.services.<name>.path, so only these units see them: interactive
+  # shells, `nix run`, and `nix shell` are untouched.
+  nixDenyMsg = ''
+    This NixOS installation is managed with flakes and nixos-rebuild.
+    nix-env and nix profile are intentionally disabled for Hermes services.
+    Use nix shell / nix run for ephemeral tools, or add packages to
+    configuration.nix and rebuild the system.
+  '';
+  hermesNixShims = pkgs.symlinkJoin {
+    name = "hermes-nix-path-shims";
+    paths = [
+      (pkgs.writeShellScriptBin "nix-env" ''
+        echo "${nixDenyMsg}" >&2
+        exit 1
+      '')
+      (pkgs.writeShellScriptBin "nix" ''
+        if [ "$#" -ge 1 ] && { [ "$1" = "profile" ] || [ "$1" = "--profile" ]; }; then
+          echo "${nixDenyMsg}" >&2
+          exit 1
+        fi
+        exec ${pkgs.nix}/bin/nix "$@"
+      '')
+    ];
+  };
+
   hermesSoul = ./hermes/SOUL.md;
   hermesSkillsCore = ../skills-core;
   hermesPlugins = ./hermes/plugins;
@@ -208,6 +238,7 @@ in
     after = [ "network-online.target" "hermes-skills-mutable-init.service" ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
+    path = [ hermesNixShims ];
     serviceConfig = {
       Type = "simple";
       User = "carlo";
@@ -240,6 +271,7 @@ in
     after = [ "network-online.target" "hermes-skills-mutable-init.service" ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
+    path = [ hermesNixShims ];
     serviceConfig = {
       Type = "simple";
       User = "carlo";
