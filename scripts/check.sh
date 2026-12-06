@@ -38,6 +38,12 @@ if [ -f .git/info/pii-denylist.txt ] && [ -s .git/info/pii-denylist.txt ]; then
   fi
 fi
 
+# Ratchet: supermemory_legacy_machine_id must be readable by supermemory.service (carlo)
+if ! awk '/sops\.secrets\.supermemory_legacy_machine_id = \{/,/\};/' modules/memory.nix | grep -q 'owner = "carlo";'; then
+  echo "FAIL: sops.secrets.supermemory_legacy_machine_id must set owner = \"carlo\" for supermemory.service"
+  exit 1
+fi
+
 echo "[3/11] Checking nix.settings.trusted-users is preserved (D-01)..."
 if ! grep -q 'trusted-users.*@wheel' hosts/pi/configuration.nix; then
   echo "FAIL (D-01): hosts/pi/configuration.nix must keep trusted-users = [ \"root\" \"@wheel\" ];"

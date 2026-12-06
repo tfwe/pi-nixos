@@ -91,6 +91,8 @@ PYEOF
 in
 {
   sops.secrets.supermemory_legacy_machine_id = {
+    owner = "carlo";
+    group = "users";
     mode = "0400";
   };
 
