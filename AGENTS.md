@@ -46,6 +46,7 @@ nix develop --command nixos-rebuild switch \
 - **1 issue = 1 change:** Scope each edit/deploy to a single GitHub issue (`Fixes #N`). Never bundle unrelated services.
 - **Test risky changes first:** Use `nixos-rebuild test` before `switch` for anything touching mounts, firewall, Tailscale, or SSH.
 - **Ratchet every gotcha:** When you hit a real failure mode, add 1 row to `ARCHITECTURE.md` (ADRs) and 1 assertion to `scripts/check.sh` in the same commit.
+- **PR verification task lists:** Include a GitHub Markdown task list (`- [x]` / `- [ ]`) under `## Verification` in every PR body (and under `## Acceptance Criteria` in tracking issues) so GitHub tracks task completion natively.
 
 ## WSL2 Build Host & Secret-Handling Guardrails
 
