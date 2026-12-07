@@ -199,6 +199,7 @@ in
       }
 
       check_drive_sync_freshness "/home/carlo/.local/ai-memory/.state/skills-mutable-manifest.json" "skills-mutable-drive-sync" 8
+      check_drive_sync_freshness "/home/carlo/.local/ai-memory/.state/pi-nixos-mirror-manifest.json" "pi-nixos-drive-sync" 8
 
       exit "$FAILED"
     '';

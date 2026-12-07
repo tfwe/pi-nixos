@@ -140,17 +140,29 @@ if ! grep -q "systemd.timers.skills-mutable-drive-sync" modules/memory.nix; then
   echo "FAIL: Missing systemd.timers.skills-mutable-drive-sync in modules/memory.nix"
   exit 1
 fi
-if ! grep -q 'check_drive_sync_freshness' modules/watchdogs.nix; then
+if ! grep -q "systemd.services.pi-nixos-drive-sync" modules/memory.nix; then
+  echo "FAIL: Missing systemd.services.pi-nixos-drive-sync in modules/memory.nix"
+  exit 1
+fi
+if ! grep -q "systemd.timers.pi-nixos-drive-sync" modules/memory.nix; then
+  echo "FAIL: Missing systemd.timers.pi-nixos-drive-sync in modules/memory.nix"
+  exit 1
+fi
+if ! grep -q 'check_drive_sync_freshness' modules/watchdogs.nix || ! grep -q 'pi-nixos-mirror-manifest.json' modules/watchdogs.nix; then
   echo "FAIL: Drive sync freshness check missing from modules/watchdogs.nix"
   exit 1
 fi
-# Verify ai-mem-repo-sync-drive.py stays readable Markdown + fail-closed
+# Verify ai-mem-repo-sync-drive.py stays readable Markdown + fail-closed + excludes secrets/
 if grep -qE 'tarfile|\.tar\.gz|clone --mirror' modules/ai-mem/ai-mem-repo-sync-drive.py; then
   echo "FAIL: ai-mem-repo-sync-drive.py must export readable Markdown, not tarballs or bare mirrors"
   exit 1
 fi
-if ! grep -q 'scan_for_secrets' modules/ai-mem/ai-mem-repo-sync-drive.py; then
-  echo "FAIL: ai-mem-repo-sync-drive.py missing fail-closed secret scan"
+if ! grep -q 'scan_for_secrets' modules/ai-mem/ai-mem-repo-sync-drive.py || ! grep -q '"secrets"' modules/ai-mem/ai-mem-repo-sync-drive.py; then
+  echo "FAIL: ai-mem-repo-sync-drive.py missing fail-closed secret scan or secrets/ exclusion"
+  exit 1
+fi
+if ! python3 modules/ai-mem/ai-mem-repo-sync-drive.py --repo pi-nixos --source . --dry-run >/dev/null; then
+  echo "FAIL: ai-mem-repo-sync-drive.py --repo pi-nixos --source . --dry-run failed"
   exit 1
 fi
 

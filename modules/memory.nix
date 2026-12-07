@@ -312,4 +312,47 @@ in
       Unit = "skills-mutable-drive-sync.service";
     };
   };
+
+  # Read-only fine-grained GitHub PAT for pi-nixos Drive mirror (isolated from hermes-gateway)
+  sops.secrets.pi_nixos_ro_pat = {
+    owner = "carlo";
+  };
+
+  sops.templates."pi-nixos-drive-sync.env" = {
+    owner = "carlo";
+    content = ''
+      GITHUB_TOKEN=${config.sops.placeholder.pi_nixos_ro_pat}
+    '';
+  };
+
+  # 6-hourly pi-nixos repo + GitHub metadata mirror to Google Drive
+  systemd.services.pi-nixos-drive-sync = {
+    description = "Mirror tfwe/pi-nixos Markdown snapshot and GITHUB_STATE.md to Google Drive";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    path = [ pkgs.git pkgs.coreutils pkgs.python3 ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "carlo";
+      Group = "users";
+      EnvironmentFile = config.sops.templates."pi-nixos-drive-sync.env".path;
+      ExecStart = "${pkgs.python3}/bin/python3 ${aiMemScripts}/ai-mem-repo-sync-drive.py --repo pi-nixos --now";
+      TimeoutStartSec = 600;
+      Nice = 10;
+      IOSchedulingClass = "best-effort";
+      IOSchedulingPriority = 7;
+    };
+  };
+
+  systemd.timers.pi-nixos-drive-sync = {
+    description = "Run pi-nixos git & GitHub state mirror to Google Drive every 6 hours";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "20min";
+      OnUnitActiveSec = "6h";
+      AccuracySec = "1min";
+      Persistent = true;
+      Unit = "pi-nixos-drive-sync.service";
+    };
+  };
 }
