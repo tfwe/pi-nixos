@@ -59,3 +59,22 @@ nix develop --command nixos-rebuild switch \
 - **No hand-typed base64 or local `execute_code` bash for WSL edits:** Use the `terminal` tool with `ssh -o BatchMode=yes -o ConnectTimeout=10 wsl 'bash -lc "..."'` (WSL login shell is `fish`). Write remote files via single-quoted heredocs (`ssh wsl 'cat > ~/pi-nixos/<path>' << 'EOF' ... EOF`) and verify every edited Python file with `python3 -m py_compile <file>` on `wsl`.
 - **Repository visibility:** `tfwe/pi-nixos` is private until Issue `#20`. Any Pi-side GitHub fetch/clone must use a `sops-nix` token or deploy key—never assume an unauthenticated HTTPS clone will succeed.
 - **Bare/mirror git repos:** Never run `git ls-files` on a `--bare` or `--mirror` repository (use `git ls-tree -r --name-only HEAD` on bare repos, or use a non-bare `--depth 1` checkout).
+
+## SOPS Data Classification Policy
+
+Because `pi-nixos` is prepared for public release, never hardcode Tier 1 data in tracked Nix, Markdown, or script files. Encrypt all Tier 1 values in `secrets/pi.yaml` via `sops-nix` and render them at runtime using `sops.templates`.
+
+### Tier 1 — Always in SOPS (`secrets/pi.yaml`)
+- **Credentials & Auth:** API keys, OAuth/bot tokens, passwords, webhook URLs, session cookies, private keys, Wi-Fi PSKs.
+- **Host & Network Identity:** Specific Tailscale node IPs (`100.x.y.z`), private LAN IPs (`192.168.x.x`, `10.x.x.x`), MAC addresses, tailnet hostnames (`*.ts.net`), DDNS domains, router/ISP details.
+- **Personal & Family Data:** Family names, phone numbers, physical addresses, personal emails, account/customer IDs, private calendar/chat/finance identifiers.
+- **Hardware & Device IDs:** Wi-Fi SSIDs, Bluetooth MACs, Android/ADB device serials, private cloud folder/drive IDs.
+
+### Tier 2 — Public-Safe in Git
+- Declarative Nix modules, package lists, systemd unit names, service ports, and resource thresholds (`MemoryMax`, VRAM limits).
+- Standard RFC/loopback addresses (`127.0.0.1`, `100.64.0.0/10`, `::1`).
+- Generic username (`carlo`) and `sops.placeholder.*` / `config.sops.templates.*` references.
+
+### Mechanical Enforcement
+- `scripts/check.sh` enforces credential hygiene (D-03) and network identifier hygiene (`net-id-guard` for MACs and private/Tailscale IPs).
+- Any new leak class discovered in review or CI must be ratcheted with a matching assertion in `scripts/check.sh`.
