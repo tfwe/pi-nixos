@@ -3,3 +3,6 @@ result-*
 *.img
 *.img.zst
 .legacy-ref/
+
+__pycache__/
+*.py[cod]

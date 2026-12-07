@@ -202,4 +202,17 @@ if (( ${#py_files[@]} > 0 )); then
   python3 -m py_compile "${py_files[@]}"
 fi
 
+
+# [net-id-guard]
+echo "[net-id-guard] Checking tracked files for hardcoded MAC addresses and private/Tailscale IPs..."
+NET_LEAKS="$(git grep -n -I -E '([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|192\.168\.[0-9]+\.[0-9]+' \
+  -- . ':!secrets/' ':!scripts/check.sh' ':!*.lock' \
+  | grep -v 'allow-net-id' | grep -v '100\.64\.0\.0/10' || true)"
+if [[ -n "$NET_LEAKS" ]]; then
+  echo "FAIL (net-id-guard): Hardcoded MAC or private/Tailscale IP detected in tracked files:" >&2
+  echo "$NET_LEAKS" >&2
+  echo "Move network identifiers into secrets/pi.yaml (sops-nix) or annotate intentional lines with '# allow-net-id'." >&2
+  exit 1
+fi
+
 echo "ALL CHECKS PASSED."

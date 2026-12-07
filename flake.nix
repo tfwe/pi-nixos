@@ -47,6 +47,7 @@
           sops-nix.nixosModules.sops
           ./hosts/pi/configuration.nix
           ./modules/memory.nix
+          ./modules/wol.nix
           ./modules/hermes.nix
           ./modules/watchdogs.nix
           ./modules/comms.nix

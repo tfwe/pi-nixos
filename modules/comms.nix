@@ -60,7 +60,7 @@ in
       WorkingDirectory = "/home/carlo/comms/digest-board";
       Environment = [
         "GMAIL_MODE=draft-only"
-        "DIGEST_BOARD_HOST=<TAILSCALE_IP_1>"
+        "DIGEST_BOARD_HOST=<TAILSCALE_IP_1>" # allow-net-id (TODO: move to sops-nix)
         "WHATSAPP_READ_ONLY=1"
         "WHATSAPP_SPIKE=/home/carlo/comms/whatsapp-spike"
         "HERMES_HOME=/var/lib/hermes"

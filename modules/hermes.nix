@@ -60,7 +60,10 @@ in
       - `pi-nixos` repo, `gh` auth, and `nixos-rebuild` builds live on WSL2/PC, **not** on this Pi.
       - Never run `nix-env` or `nix profile install`. Use `nix run nixpkgs#<pkg> -- <args>` for ephemeral one-off tools.
       - Never mount or touch the legacy Debian 13 SD card.
-  '';
+  
+## Wake-on-LAN (PC)
+- Command: `wake-pc` (sends magic packet using SOPS-managed network config and waits for PC WSL2 SSH; pass `--no-wait` to return immediately).
+'';
 
   users.groups.hermes = {};
   users.users.hermes = {
@@ -109,7 +112,7 @@ in
 
     providers:
       strata-qwen4:
-        api: http://<TAILSCALE_IP_3>:8081/v1
+        api: http://<TAILSCALE_IP_3>:8081/v1 # allow-net-id (TODO: move to sops-nix)
         api_key: "strata-local"
         transport: chat_completions
         request_timeout_seconds: 3600
@@ -186,7 +189,7 @@ in
               limits: "Local inference only; no internet required; all models run on Windows PC GPU"
               provider: openai
               model: ternary-bonsai-2-9b
-              base_url: http://<TAILSCALE_IP_2>:1234/v1
+              base_url: http://<TAILSCALE_IP_2>:1234/v1 # allow-net-id (TODO: move to sops-nix)
               api_key: "not-needed"
 
     file_read_max_chars: 20000
@@ -270,7 +273,7 @@ in
       WorkingDirectory = "/var/lib/hermes";
       Environment = [
         "HERMES_HOME=/var/lib/hermes"
-        "LM_BASE_URL=http://<TAILSCALE_IP_2>:1234/v1"
+        "LM_BASE_URL=http://<TAILSCALE_IP_2>:1234/v1" # allow-net-id (TODO: move to sops-nix)
         "LM_API_KEY=lm-studio"
         "HERMES_SUPERVISED_CHILD=1"
       ];
@@ -304,7 +307,7 @@ in
       WorkingDirectory = "/var/lib/hermes";
       Environment = [
         "HERMES_HOME=/var/lib/hermes"
-        "LM_BASE_URL=http://<TAILSCALE_IP_2>:1234/v1"
+        "LM_BASE_URL=http://<TAILSCALE_IP_2>:1234/v1" # allow-net-id (TODO: move to sops-nix)
         "LM_API_KEY=lm-studio"
       ];
       EnvironmentFile = [
