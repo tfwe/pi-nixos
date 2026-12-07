@@ -4,6 +4,12 @@
   boot.loader.grub.enable = false;
   boot.loader.generic-extlinux-compatible.enable = true;
 
+  boot.kernelParams = [
+    # Disable UAS on the Sabrent RTL9210 NVMe bridge (falls back to BOT) to prevent
+    # mainline-kernel xhci_hcd queue-depth hangs under heavy write/swap load.
+    "usb-storage.quirks=0bda:9210:u"
+  ];
+
   fileSystems."/" = {
     device = "/dev/disk/by-label/NIXOS_SD";
     fsType = "ext4";
@@ -42,6 +48,13 @@
       done
     '';
   };
+
+  # Migrated from Debian 13 /etc/udev/rules.d/99-usb-storage-no-autosuspend.rules:
+  # keep the Pi 4 VIA VL805 hub and Sabrent RTL9210 enclosure from autosuspending.
+  services.udev.extraRules = ''
+    ACTION=="add|change", SUBSYSTEM=="usb", ATTR{idVendor}=="2109", ATTR{idProduct}=="3431", TEST=="power/control", ATTR{power/control}="on"
+    ACTION=="add|change", SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="9210", TEST=="power/control", ATTR{power/control}="on"
+  '';
 
   networking = {
     hostName = "pi";

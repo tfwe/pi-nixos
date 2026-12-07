@@ -229,4 +229,26 @@ if ! awk '/sops\.templates\."wake-pc\.env" = \{/,/\};/' modules/wol.nix | grep -
   exit 1
 fi
 
+# [ratchet D-16] RTL9210/VIA hub no-autosuspend udev rules, UAS quirk, Hermes->Supermemory ordering, watchdog OnFailure alert
+if ! grep -q 'ATTR{idVendor}=="2109".*ATTR{idProduct}=="3431".*ATTR{power/control}="on"' hosts/pi/configuration.nix; then
+  echo "FAIL (D-16): hosts/pi/configuration.nix missing VIA VL805 hub (2109:3431) no-autosuspend udev rule" >&2
+  exit 1
+fi
+if ! grep -q 'ATTR{idVendor}=="0bda".*ATTR{idProduct}=="9210".*ATTR{power/control}="on"' hosts/pi/configuration.nix; then
+  echo "FAIL (D-16): hosts/pi/configuration.nix missing RTL9210 (0bda:9210) no-autosuspend udev rule" >&2
+  exit 1
+fi
+if ! grep -q 'usb-storage.quirks=0bda:9210:u' hosts/pi/configuration.nix; then
+  echo "FAIL (D-16): hosts/pi/configuration.nix missing usb-storage.quirks=0bda:9210:u in boot.kernelParams" >&2
+  exit 1
+fi
+if [ "$(grep -c 'after = \[ "network-online.target" "hermes-skills-mutable-init.service" "supermemory.service" \];' modules/hermes.nix)" -lt 2 ]; then
+  echo "FAIL (D-16): hermes-gateway and hermes-dashboard must order after supermemory.service" >&2
+  exit 1
+fi
+if ! grep -q 'OnFailure = \[ "watchdog-alert@%n.service" \];' modules/watchdogs.nix || ! grep -q 'systemd.services."watchdog-alert@"' modules/watchdogs.nix; then
+  echo "FAIL (D-16): modules/watchdogs.nix must define watchdog-alert@ and wire OnFailure on hermes-watchdog" >&2
+  exit 1
+fi
+
 echo "ALL CHECKS PASSED."

@@ -68,6 +68,26 @@ let
       echo "OK (\$$SPEND < \$$WARN_USD/mo)"
     fi
   '';
+
+  watchdogAlert = pkgs.writeShellScriptBin "watchdog-alert" ''
+    set -euo pipefail
+
+    FAILED_UNIT="''${1:-unknown.service}"
+    CHAT_ID="$(${pkgs.coreutils}/bin/tr -d '[:space:]' < ${config.sops.secrets.telegram_chat_id.path})"
+
+    if [ -z "''${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "$CHAT_ID" ]; then
+      echo "watchdog-alert: missing TELEGRAM_BOT_TOKEN or telegram_chat_id; skipping Telegram notify for $FAILED_UNIT" >&2
+      exit 0
+    fi
+
+    HOST="$(${pkgs.coreutils}/bin/uname -n 2>/dev/null || echo pi)"
+    LOGS="$(${pkgs.systemd}/bin/journalctl -u "$FAILED_UNIT" -n 12 --no-pager --output=short-iso 2>/dev/null | ${pkgs.coreutils}/bin/tail -c 2500 || true)"
+    MSG="[watchdog-alert] $HOST: $FAILED_UNIT failed
+
+$LOGS"
+
+    ${pkgs.curl}/bin/curl -fsS --max-time 15       -X POST "https://api.telegram.org/bot''${TELEGRAM_BOT_TOKEN}/sendMessage"       --data-urlencode "chat_id=''${CHAT_ID}"       --data-urlencode "text=''${MSG}" >/dev/null
+  '';
 in
 {
   environment.systemPackages = [ spendBreaker ];
@@ -120,6 +140,7 @@ in
   systemd.services.hermes-watchdog = {
     description = "Persistence Law zero-token health watchdog across Pi services and /mnt/ssd";
     after = [ "multi-user.target" ];
+    unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
     serviceConfig = {
       Type = "oneshot";
     };
@@ -181,6 +202,17 @@ in
 
       exit "$FAILED"
     '';
+  };
+
+  systemd.services."watchdog-alert@" = {
+    description = "Zero-token Telegram failure alert for %i";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      EnvironmentFile = [ config.sops.secrets.hermes_env.path ];
+      ExecStart = "${watchdogAlert}/bin/watchdog-alert %i";
+    };
   };
 
   systemd.timers.hermes-watchdog = {

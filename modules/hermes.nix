@@ -262,8 +262,8 @@ in
 
   systemd.services.hermes-gateway = {
     description = "Hermes Agent Gateway - Messaging Platform Integration";
-    after = [ "network-online.target" "hermes-skills-mutable-init.service" ];
-    wants = [ "network-online.target" ];
+    after = [ "network-online.target" "hermes-skills-mutable-init.service" "supermemory.service" ];
+    wants = [ "network-online.target" "supermemory.service" ];
     wantedBy = [ "multi-user.target" ];
     path = [ hermesNixShims ];
     serviceConfig = {
@@ -296,8 +296,8 @@ in
   systemd.services.hermes-dashboard = {
     description = "Hermes Agent Web Dashboard";
     documentation = [ "https://hermes-agent.nousresearch.com/docs/user-guide/features/web-dashboard" ];
-    after = [ "network-online.target" "hermes-skills-mutable-init.service" ];
-    wants = [ "network-online.target" ];
+    after = [ "network-online.target" "hermes-skills-mutable-init.service" "supermemory.service" ];
+    wants = [ "network-online.target" "supermemory.service" ];
     wantedBy = [ "multi-user.target" ];
     path = [ hermesNixShims ];
     serviceConfig = {
