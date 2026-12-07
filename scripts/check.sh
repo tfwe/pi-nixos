@@ -251,4 +251,10 @@ if ! grep -q 'OnFailure = \[ "watchdog-alert@%n.service" \];' modules/watchdogs.
   exit 1
 fi
 
+# [ratchet D-17] Supermemory graceful stop timeout >= 60s to avoid SIGKILL mid-PGlite-flush
+if ! awk '/systemd\.services\.supermemory = \{/,/systemd\.services\.ai-mem-ingest = \{/' modules/memory.nix | grep -q 'TimeoutStopSec = 60;'; then
+  echo "FAIL (D-17): modules/memory.nix must set TimeoutStopSec = 60 on supermemory.service" >&2
+  exit 1
+fi
+
 echo "ALL CHECKS PASSED."

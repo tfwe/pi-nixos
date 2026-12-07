@@ -189,7 +189,7 @@ in
       ExecStart = "/mnt/ssd/supermemory/bin/supermemory-server";
       Restart = "on-failure";
       RestartSec = 15;
-      TimeoutStopSec = 30;
+      TimeoutStopSec = 60;
       MemoryHigh = "1200M";
       MemoryMax = "1600M";
       MemorySwapMax = "1G";
