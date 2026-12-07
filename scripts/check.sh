@@ -215,4 +215,18 @@ if [[ -n "$NET_LEAKS" ]]; then
   exit 1
 fi
 
+# [ratchet D-15] wake-pc read-only --status mode + hermes group access
+if ! grep -q -- '--status' modules/wol.nix; then
+  echo "FAIL (D-15): modules/wol.nix must support read-only wake-pc --status" >&2
+  exit 1
+fi
+if ! awk '/sops\.templates\."wake-pc\.env" = \{/,/\};/' modules/wol.nix | grep -q 'group = "hermes";'; then
+  echo "FAIL (D-15): sops.templates.\"wake-pc.env\" must set group = \"hermes\" so Hermes can run wake-pc under NoNewPrivileges" >&2
+  exit 1
+fi
+if ! awk '/sops\.templates\."wake-pc\.env" = \{/,/\};/' modules/wol.nix | grep -q 'mode = "0440";'; then
+  echo "FAIL (D-15): sops.templates.\"wake-pc.env\" must set mode = \"0440\"" >&2
+  exit 1
+fi
+
 echo "ALL CHECKS PASSED."

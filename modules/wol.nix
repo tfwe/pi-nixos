@@ -21,6 +21,15 @@ let
         timeout 2 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$PC_TAILSCALE_IP" "$PC_SSH_PORT" 2>/dev/null
       }
 
+      if [[ "''${1:-}" == "--status" ]]; then
+        if is_awake; then
+          echo "PC is awake (SSH reachable)."
+          exit 0
+        fi
+        echo "PC is offline (SSH unreachable)."
+        exit 1
+      fi
+
       if is_awake; then
         echo "PC is already awake (SSH reachable)."
         exit 0
@@ -56,7 +65,8 @@ in
 
   sops.templates."wake-pc.env" = {
     owner = "carlo";
-    mode = "0400";
+    group = "hermes";
+    mode = "0440";
     content = ''
       PC_MAC=${config.sops.placeholder.pc_mac}
       PC_BROADCAST=${config.sops.placeholder.pc_broadcast}

@@ -62,7 +62,7 @@ in
       - Never mount or touch the legacy Debian 13 SD card.
   
 ## Wake-on-LAN (PC)
-- Command: `wake-pc` (sends magic packet using SOPS-managed network config and waits for PC WSL2 SSH; pass `--no-wait` to return immediately).
+- Command: `wake-pc --status` (read-only SSH reachability check; never sends a magic packet); `wake-pc` (sends magic packet using SOPS-managed network config and waits for PC WSL2 SSH; pass `--no-wait` to return immediately).
 '';
 
   users.groups.hermes = {};
