@@ -69,6 +69,7 @@ TEXT_MIME_EXTS: dict[str, str] = {
 }
 
 ALLOWED_TEXT_EXTS = {".txt", ".md", ".markdown", ".csv", ".json", ".xml", ".yaml", ".yml"}
+MAX_DOC_BYTES = 2400
 
 
 def parse_args() -> argparse.Namespace:
@@ -182,34 +183,80 @@ def download_and_extract(
     return raw_bytes.decode("utf-8", errors="replace"), sha256_hex
 
 
-def push_to_supermemory(
+def split_content_chunks(
+    content: str,
+    file_name: str,
+    max_bytes: int = MAX_DOC_BYTES,
+) -> list[str]:
+    """Split oversized text into UTF-8 chunks <= max_bytes on paragraph/line boundaries."""
+    if len(content.encode("utf-8")) <= max_bytes:
+        return [content]
+
+    prefix_reserve = len(f"[Part 99/99 of {file_name}]\n\n".encode("utf-8"))
+    body_budget = max(400, max_bytes - prefix_reserve)
+
+    def _hard_split(block: str) -> list[str]:
+        parts: list[str] = []
+        buf = ""
+        for ch in block:
+            if len((buf + ch).encode("utf-8")) > body_budget and buf:
+                parts.append(buf)
+                buf = ch
+            else:
+                buf += ch
+        if buf:
+            parts.append(buf)
+        return parts
+
+    raw_blocks = [b for b in re.split(r"\n{2,}", content.strip()) if b.strip()]
+    units: list[str] = []
+    for block in raw_blocks:
+        if len(block.encode("utf-8")) <= body_budget:
+            units.append(block)
+        else:
+            line_buf = ""
+            for line in block.splitlines():
+                cand = f"{line_buf}\n{line}" if line_buf else line
+                if len(cand.encode("utf-8")) <= body_budget:
+                    line_buf = cand
+                else:
+                    if line_buf:
+                        units.append(line_buf)
+                    if len(line.encode("utf-8")) <= body_budget:
+                        line_buf = line
+                    else:
+                        units.extend(_hard_split(line))
+                        line_buf = ""
+            if line_buf:
+                units.append(line_buf)
+
+    chunks: list[str] = []
+    current = ""
+    for unit in units:
+        cand = f"{current}\n\n{unit}" if current else unit
+        if len(cand.encode("utf-8")) <= body_budget:
+            current = cand
+        else:
+            if current:
+                chunks.append(current)
+            current = unit
+    if current:
+        chunks.append(current)
+
+    total = len(chunks)
+    if total <= 1:
+        return chunks or [content]
+    return [f"[Part {idx}/{total} of {file_name}]\n\n{chunk}" for idx, chunk in enumerate(chunks, 1)]
+
+
+def _post_supermemory_document(
     *,
     sm_cfg: dict[str, str],
-    content: str,
-    drive_file_id: str,
-    file_name: str,
-    mime_type: str,
-    modified_time: str,
-    processed_month: str,
-    sha256_hex: str,
+    payload: dict[str, Any],
+    fallback_id: str,
 ) -> str:
-    """POST document to Supermemory /v3/documents with 1 retry on 5xx/timeout."""
+    """POST one document payload to Supermemory /v3/documents with 1 retry on 5xx/timeout."""
     url = f"{sm_cfg['SUPERMEMORY_BASE_URL']}/v3/documents"
-    payload = {
-        "content": content,
-        "customId": f"drive:{drive_file_id}",
-        "containerTag": sm_cfg["SUPERMEMORY_CONTAINER_TAG"],
-        "metadata": {
-            "source": "google-drive",
-            "drive_file_id": drive_file_id,
-            "file_name": file_name,
-            "mime_type": mime_type,
-            "modified_time": modified_time,
-            "processed_month": processed_month,
-            "sha256": sha256_hex,
-            "drive_url": f"https://drive.google.com/file/d/{drive_file_id}/view",
-        },
-    }
     body = json.dumps(payload).encode("utf-8")
     headers = {
         "Authorization": f"Bearer {sm_cfg['SUPERMEMORY_API_KEY']}",
@@ -223,7 +270,7 @@ def push_to_supermemory(
             with urllib.request.urlopen(req, timeout=30) as resp:
                 resp_data = json.loads(resp.read().decode("utf-8"))
             doc_id = resp_data.get("id") if isinstance(resp_data, dict) else None
-            return str(doc_id) if doc_id else f"drive:{drive_file_id}"
+            return str(doc_id) if doc_id else fallback_id
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")[:300]
             last_err = RuntimeError(f"Supermemory HTTP {exc.code}: {err_body}")
@@ -237,6 +284,93 @@ def push_to_supermemory(
             raise last_err from exc
 
     raise last_err or RuntimeError("Supermemory push failed")
+
+
+def push_to_supermemory(
+    *,
+    sm_cfg: dict[str, str],
+    content: str,
+    drive_file_id: str,
+    file_name: str,
+    mime_type: str,
+    modified_time: str,
+    processed_month: str,
+    sha256_hex: str,
+) -> str:
+    """POST document (auto-chunked to <= MAX_DOC_BYTES) to Supermemory /v3/documents."""
+    chunks = split_content_chunks(content, file_name)
+    total_parts = len(chunks)
+    doc_ids: list[str] = []
+
+    for part_idx, chunk_text in enumerate(chunks, 1):
+        custom_id = f"drive:{drive_file_id}" if total_parts == 1 else f"drive:{drive_file_id}:p{part_idx}"
+        meta: dict[str, Any] = {
+            "source": "google-drive",
+            "drive_file_id": drive_file_id,
+            "file_name": file_name,
+            "mime_type": mime_type,
+            "modified_time": modified_time,
+            "processed_month": processed_month,
+            "sha256": sha256_hex,
+            "drive_url": f"https://drive.google.com/file/d/{drive_file_id}/view",
+        }
+        if total_parts > 1:
+            meta["part_index"] = part_idx
+            meta["part_total"] = total_parts
+        payload = {
+            "content": chunk_text,
+            "customId": custom_id,
+            "containerTag": sm_cfg["SUPERMEMORY_CONTAINER_TAG"],
+            "metadata": meta,
+        }
+        doc_ids.append(
+            _post_supermemory_document(
+                sm_cfg=sm_cfg,
+                payload=payload,
+                fallback_id=custom_id,
+            )
+        )
+
+    return ",".join(doc_ids)
+
+
+def check_failed_supermemory_docs(sm_cfg: dict[str, str]) -> int:
+    """Detect and log any Supermemory documents stuck in status='failed'."""
+    url = f"{sm_cfg['SUPERMEMORY_BASE_URL']}/v3/documents/list"
+    payload = {
+        "containerTags": [sm_cfg["SUPERMEMORY_CONTAINER_TAG"]],
+        "limit": 50,
+        "page": 1,
+        "includeContent": False,
+    }
+    headers = {
+        "Authorization": f"Bearer {sm_cfg['SUPERMEMORY_API_KEY']}",
+        "Content-Type": "application/json",
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        print(f"{utc_now_iso()} WARN failed_doc_check error={exc}", flush=True)
+        return 0
+
+    docs = data.get("memories") or data.get("documents") or data.get("results") or []
+    failed = [d for d in docs if isinstance(d, dict) and d.get("status") == "failed"]
+    for doc in failed:
+        doc_id = doc.get("id") or "-"
+        custom_id = doc.get("customId") or "-"
+        title = sanitize_log_name(str(doc.get("title") or "(untitled)"))
+        print(
+            f'{utc_now_iso()} WARN supermemory_failed_doc id={doc_id} custom_id={custom_id} title="{title}"',
+            flush=True,
+        )
+    return len(failed)
 
 
 def ensure_processed_month_folder(
@@ -607,9 +741,10 @@ def run_ingest() -> tuple[int, int]:
     finally:
         conn.close()
 
+    failed_docs = check_failed_supermemory_docs(sm_cfg)
     print(
         f"{utc_now_iso()} ingest summary total={len(inbox_entries)} "
-        f"ingested={ingested_count} skipped={skipped_count} errors={error_count}",
+        f"ingested={ingested_count} skipped={skipped_count} errors={error_count} failed_docs={failed_docs}",
         flush=True,
     )
     return ingested_count, error_count

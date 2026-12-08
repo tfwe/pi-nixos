@@ -28,29 +28,48 @@ headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 
 args = sys.argv[1:]
 if not args or args[0] in ("-h", "--help"):
-    print("Usage: sm-search [--list] <query>", file=sys.stderr)
+    print("Usage: sm-search [--list | --chunks] <query>", file=sys.stderr)
     sys.exit(2)
 
-if args[0] == "--list":
-    url = f"{base}/v3/documents/list"
-    payload = {"containerTags": [tag], "limit": 20, "page": 1, "includeContent": False}
-else:
-    url = f"{base}/v4/search"
-    payload = {"q": " ".join(args), "containerTag": tag, "limit": 8}
-
-req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers=headers, method="POST")
-try:
+def post_json(path, payload):
+    req = urllib.request.Request(f"{base}{path}", data=json.dumps(payload).encode(), headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode())
+        return json.loads(resp.read().decode())
+
+mode_note = ""
+try:
+    if args[0] == "--list":
+        data = post_json("/v3/documents/list", {"containerTags": [tag], "limit": 20, "page": 1, "includeContent": False})
+        items = data.get("results") or data.get("memories") or []
+    elif args[0] == "--chunks":
+        query = " ".join(args[1:]).strip()
+        if not query:
+            print("Usage: sm-search --chunks <query>", file=sys.stderr)
+            sys.exit(2)
+        data = post_json("/v3/search", {"q": query, "containerTags": [tag], "limit": 8})
+        items = data.get("results") or []
+        mode_note = " (chunks /v3/search)"
+    else:
+        query = " ".join(args)
+        data = post_json("/v4/search", {"q": query, "containerTag": tag, "limit": 8})
+        items = data.get("results") or data.get("memories") or []
+        if not items:
+            chunk_data = post_json("/v3/search", {"q": query, "containerTags": [tag], "limit": 8})
+            items = chunk_data.get("results") or []
+            if items:
+                mode_note = " (fallback: /v3/search chunks)"
 except urllib.error.URLError as e:
     print(f"Supermemory error: {e}", file=sys.stderr)
     sys.exit(1)
 
-items = data.get("results") or data.get("memories") or []
-print(f"Found {len(items)} item(s) in container '{tag}':")
+print(f"Found {len(items)} item(s) in container '{tag}'{mode_note}:")
 for i, item in enumerate(items, 1):
-    title = item.get("title") or item.get("customId") or item.get("id") or "(untitled)"
+    title = item.get("title") or item.get("customId") or item.get("documentId") or item.get("id") or "(untitled)"
     snippet = item.get("memory") or item.get("chunk") or item.get("summary") or item.get("content") or ""
+    if not snippet and isinstance(item.get("chunks"), list) and item["chunks"]:
+        first_chunk = item["chunks"][0]
+        if isinstance(first_chunk, dict):
+            snippet = first_chunk.get("content") or first_chunk.get("text") or ""
     snippet = " ".join(str(snippet).split())[:240]
     print(f"{i}. [{title}] {snippet}")
 PYEOF

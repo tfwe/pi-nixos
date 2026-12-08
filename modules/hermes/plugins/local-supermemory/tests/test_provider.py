@@ -232,12 +232,12 @@ def test_handle_tool_call_always_returns_a_string():
 
 
 def test_env_overrides_reach_request(monkeypatch):
-    captured = {}
+    captured = {"urls": []}
 
     def fake_urlopen(request, timeout=None):
-        captured["url"] = request.full_url
+        captured["urls"].append(request.full_url)
         captured["headers"] = dict(request.headers)
-        return _FakeResponse({"results": []})
+        return _FakeResponse({"results": [{"content": "hit"}]})
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setenv("SUPERMEMORY_BASE_URL", "http://127.0.0.1:9999/")
@@ -245,9 +245,45 @@ def test_env_overrides_reach_request(monkeypatch):
     monkeypatch.setenv("SUPERMEMORY_API_KEY", "sekret")
     provider = LocalSupermemoryProvider()
     provider.handle_tool_call(TOOL_SEARCH, {"query": "x"})
-    assert captured["url"] == "http://127.0.0.1:9999/v4/search"
+    assert captured["urls"] == ["http://127.0.0.1:9999/v4/search"]
     assert captured["headers"]["Authorization"] == "Bearer sekret"
     assert captured["headers"]["Content-type"] == "application/json"
+
+
+def test_search_tool_falls_back_to_v3_chunks_when_v4_empty(monkeypatch):
+    calls = []
+
+    def fake_urlopen(request, timeout=None):
+        body = json.loads(request.data.decode("utf-8"))
+        calls.append((request.full_url, body))
+        if request.full_url.endswith("/v4/search"):
+            return _FakeResponse({"results": []})
+        return _FakeResponse(
+            {"results": [{"documentId": "doc1", "chunks": [{"content": "NCA-LoRA chunk"}]}]}
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    provider = LocalSupermemoryProvider()
+    out = json.loads(provider.handle_tool_call(TOOL_SEARCH, {"query": "NCA", "limit": 3}))
+    assert out == {"ok": True, "count": 1, "results": ["NCA-LoRA chunk"]}
+    assert [u for u, _ in calls] == [DEFAULT_BASE_URL + "/v4/search", DEFAULT_BASE_URL + "/v3/search"]
+    assert calls[1][1] == {"q": "NCA", "containerTags": [DEFAULT_CONTAINER_TAG], "limit": 3}
+
+
+def test_prefetch_falls_back_to_v3_chunks_when_v4_empty(monkeypatch):
+    def fake_urlopen(request, timeout=None):
+        if request.full_url.endswith("/v4/search"):
+            return _FakeResponse({"results": []})
+        return _FakeResponse(
+            {"results": [{"documentId": "doc2", "chunks": [{"content": "Mini-AdaNCA summary"}]}]}
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    provider = LocalSupermemoryProvider()
+    block = provider.prefetch("what are my NCA research projects?")
+    assert "- Mini-AdaNCA summary" in block
+    status = provider.recall_status()
+    assert status is not None and status.count == 1
 
 
 def test_config_schema_is_env_only():

@@ -269,4 +269,14 @@ if ! awk '/systemd\.services\.supermemory = \{/,/systemd\.services\.ai-mem-inges
   exit 1
 fi
 
+# [ratchet D-18] Supermemory /v3/search chunk fallback + ai-mem-ingest 2.4KB chunking & failed-doc detection
+if ! grep -q '/v3/search' modules/hermes/plugins/local-supermemory/provider.py || ! grep -q '/v3/search' modules/memory.nix; then
+  echo "FAIL (D-18): local-supermemory/provider.py and modules/memory.nix (sm-search) must support /v3/search chunk fallback" >&2
+  exit 1
+fi
+if ! grep -q 'MAX_DOC_BYTES' modules/ai-mem/ai-mem-ingest.py || ! grep -q 'check_failed_supermemory_docs' modules/ai-mem/ai-mem-ingest.py; then
+  echo "FAIL (D-18): modules/ai-mem/ai-mem-ingest.py must enforce MAX_DOC_BYTES chunking and check_failed_supermemory_docs" >&2
+  exit 1
+fi
+
 echo "ALL CHECKS PASSED."

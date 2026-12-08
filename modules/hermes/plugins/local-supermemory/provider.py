@@ -37,7 +37,7 @@ SEARCH_TIMEOUT_S = 3.0
 TOOL_TIMEOUT_S = 5.0
 MAX_LIMIT = 20
 PREFETCH_LIMIT = 5
-_RESULT_KEYS = ("content", "text", "memory", "chunk_text")
+_RESULT_KEYS = ("content", "text", "memory", "chunk_text", "chunk")
 
 # Errors that mean "the server is unreachable or unhappy", never a crash.
 _TRANSPORT_ERRORS = (urllib.error.URLError, OSError, ValueError)
@@ -140,7 +140,7 @@ class LocalSupermemoryProvider(MemoryProvider):
 
     @staticmethod
     def _result_texts(data: Any) -> list[str]:
-        """Defensive extraction of memory texts from a /v4/search response."""
+        """Defensive extraction of memory or chunk texts from /v4/search or /v3/search."""
         results = data.get("results") if isinstance(data, dict) else None
         if not isinstance(results, list):
             return []
@@ -150,12 +150,47 @@ class LocalSupermemoryProvider(MemoryProvider):
                 if item.strip():
                     texts.append(item.strip())
             elif isinstance(item, dict):
+                matched = False
                 for key in _RESULT_KEYS:
                     value = item.get(key)
                     if isinstance(value, str) and value.strip():
                         texts.append(value.strip())
+                        matched = True
                         break
+                if not matched and isinstance(item.get("chunks"), list):
+                    for chunk in item["chunks"]:
+                        if isinstance(chunk, dict):
+                            for ckey in ("content", "text", "chunk_text"):
+                                cval = chunk.get(ckey)
+                                if isinstance(cval, str) and cval.strip():
+                                    texts.append(cval.strip())
+                                    matched = True
+                                    break
+                        if matched:
+                            break
         return texts
+
+    def _search_with_fallback(self, query: str, limit: int, timeout: float) -> list[str]:
+        """Query /v4/search (extracted memories); fall back to /v3/search (chunks) on 0 hits."""
+        tag = self._container_tag()
+        data = self._post(
+            "/v4/search",
+            {"q": query, "containerTag": tag, "limit": limit},
+            timeout,
+        )
+        texts = self._result_texts(data)
+        if texts:
+            return texts
+        try:
+            chunk_data = self._post(
+                "/v3/search",
+                {"q": query, "containerTags": [tag], "limit": limit},
+                timeout,
+            )
+        except _TRANSPORT_ERRORS as exc:
+            logger.warning("supermemory /v3/search fallback failed: %s", exc)
+            return []
+        return self._result_texts(chunk_data)
 
     # -- native tools --------------------------------------------------------------
 
@@ -218,15 +253,10 @@ class LocalSupermemoryProvider(MemoryProvider):
             limit = 5
         limit = max(1, min(limit, MAX_LIMIT))
         try:
-            data = self._post(
-                "/v4/search",
-                {"q": query, "containerTag": self._container_tag(), "limit": limit},
-                TOOL_TIMEOUT_S,
-            )
+            texts = self._search_with_fallback(query, limit, TOOL_TIMEOUT_S)
         except _TRANSPORT_ERRORS as exc:
             logger.warning("supermemory_search failed: %s", exc)
             return json.dumps({"ok": False, "error": f"search failed: {exc}"})
-        texts = self._result_texts(data)
         return json.dumps({"ok": True, "count": len(texts), "results": texts})
 
     def _tool_save(self, args: dict[str, Any]) -> str:
@@ -259,16 +289,11 @@ class LocalSupermemoryProvider(MemoryProvider):
         if trivial:
             return ""
         try:
-            data = self._post(
-                "/v4/search",
-                {"q": query.strip(), "containerTag": self._container_tag(), "limit": PREFETCH_LIMIT},
-                SEARCH_TIMEOUT_S,
-            )
+            texts = self._search_with_fallback(query.strip(), PREFETCH_LIMIT, SEARCH_TIMEOUT_S)
         except _TRANSPORT_ERRORS as exc:
             logger.warning("supermemory prefetch failed: %s", exc)
             self._last_recall = None
             return ""
-        texts = self._result_texts(data)
         if not texts:
             self._last_recall = RecallStatus(provider_label=self.name, count=0)
             return ""
