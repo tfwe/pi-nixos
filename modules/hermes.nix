@@ -51,6 +51,16 @@ let
     exec ${pkgs.python3}/bin/python3 ${./hermes/local-llm-status.py} "$@"
   '';
 
+  # Declarative SSH-to-WSL2 bash runner for Hermes (avoids nested fish/bash quoting).
+  wslBash = pkgs.writeShellScriptBin "wsl-bash" ''
+    set -euo pipefail
+    if [ "$#" -gt 0 ]; then
+      printf '%s\n' "$*" | exec ${pkgs.openssh}/bin/ssh -F ${config.sops.templates."hermes-ssh-config".path} wsl "bash -ls"
+    else
+      exec ${pkgs.openssh}/bin/ssh -F ${config.sops.templates."hermes-ssh-config".path} wsl "bash -ls"
+    fi
+  '';
+
   # Issue #60 (D-24): Kernel-level systemd mount-namespace sandboxing for
   # Hermes runtime daemons. Everything except /var/lib/hermes (and PrivateTmp)
   # is read-only; /home, /root, and /run/user are completely hidden.
@@ -67,7 +77,7 @@ let
 
 in
 {
-  environment.systemPackages = [ hermesPkg localLlmStatus ];
+  environment.systemPackages = [ hermesPkg localLlmStatus wslBash ];
 
   nix.registry.nixpkgs.flake = inputs.nixpkgs;
 
@@ -94,6 +104,9 @@ in
 
 ## Local PC Inference
 - Command: `local-llm-status` (zero-token, read-only check of `wake-pc --status` + `GET /v1/models` on `strata-qwen4` `:8081` and `lmstudio-local` `:1234`; classifies `ok`, `pc_offline`, `port_refused`, `models_empty`, `chat_stalled`). Pass `--probe-chat` only when diagnosing a suspected stream stall.
+
+## WSL2 PC Build Host SSH
+- Command: `wsl-bash '<command>'` (or `wsl-bash << 'EOF' ... EOF`) runs bash commands directly on the x86_64 WSL2 PC build host over SOPS-managed SSH (`Host wsl`, pinned host key, dedicated `hermes@pi-wsl` key). Plain `ssh wsl` also uses `/var/lib/hermes/.ssh/config`.
 '';
 
   users.groups.hermes = {};
@@ -119,6 +132,42 @@ in
   sops.secrets.telegram_display_name = {};
   sops.secrets.strata_arbiter_tailscale_ip = {};
   sops.secrets.lmstudio_tailscale_ip = {};
+  sops.secrets.pc_wsl_host_pubkey = {};
+  sops.secrets.hermes_wsl_ssh_key = {
+    owner = "hermes";
+    group = "hermes";
+    mode = "0400";
+  };
+
+  sops.templates."hermes-ssh-known-hosts" = {
+    owner = "hermes";
+    group = "hermes";
+    mode = "0644";
+    content = ''
+      [${config.sops.placeholder.pc_tailscale_ip}]:${config.sops.placeholder.pc_ssh_port} ${config.sops.placeholder.pc_wsl_host_pubkey}
+    '';
+  };
+
+  sops.templates."hermes-ssh-config" = {
+    owner = "hermes";
+    group = "hermes";
+    mode = "0600";
+    path = "/var/lib/hermes/.ssh/config";
+    content = ''
+      Host wsl
+        HostName ${config.sops.placeholder.pc_tailscale_ip}
+        Port ${config.sops.placeholder.pc_ssh_port}
+        User carlo
+        IdentityFile ${config.sops.secrets.hermes_wsl_ssh_key.path}
+        IdentitiesOnly yes
+        BatchMode yes
+        ConnectTimeout 10
+        ServerAliveInterval 30
+        ServerAliveCountMax 3
+        StrictHostKeyChecking yes
+        UserKnownHostsFile ${config.sops.templates."hermes-ssh-known-hosts".path}
+    '';
+  };
 
   sops.templates."hermes-lm.env" = {
     owner = "hermes";
@@ -181,12 +230,12 @@ in
         api_key: "strata-local"
         transport: chat_completions
         request_timeout_seconds: 120
-        default_model: qwen4-35b-a3b-balanced
+        default_model: qwen4-35b-a3b-gsq-rco-iq3_xxs
         models:
-          qwen4-35b-a3b-balanced:
+          qwen4-35b-a3b-gsq-rco-iq3_xxs:
             context_length: 131072
         extra_body:
-          temperature: 1.0
+          temperature: 0.6
           top_p: 0.95
           top_k: 20
           min_p: 0.0
@@ -194,7 +243,7 @@ in
           parallel_tool_calls: true
           chat_template_kwargs:
             preserve_thinking: true
-            reasoning_effort: "high"
+            reasoning_effort: "low"
 
     auxiliary:
       compression:
@@ -281,6 +330,8 @@ in
         - "*rg */nix/store*"
         - "*find /nix/store*"
         - "*fd */nix/store*"
+        - "*/run/secrets*"
+        - "*/proc/*/environ*"
         - "sudo mount *"
 
     platforms:
@@ -296,6 +347,8 @@ in
 
   systemd.tmpfiles.rules = [
     "d /var/lib/hermes 0750 hermes hermes -"
+    "d /var/lib/hermes/.ssh 0700 hermes hermes -"
+    "z /var/lib/hermes/.ssh 0700 hermes hermes -"
     "d /var/lib/hermes/skills-mutable 0750 hermes hermes -"
     "d /var/lib/hermes/state 0750 hermes hermes -"
     "d /var/lib/hermes/state/tasks 0750 hermes hermes 14d"
