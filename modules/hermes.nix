@@ -235,6 +235,11 @@ in
     "d /var/lib/hermes 0750 hermes hermes -"
     "d /var/lib/hermes/skills-mutable 0750 hermes hermes -"
     "d /var/lib/hermes/state 0750 hermes hermes -"
+    "z /var/lib/hermes 0750 hermes hermes -"
+    "z /var/lib/hermes/skills-mutable 0750 hermes hermes -"
+    "d /var/lib/hermes-shared 0750 carlo hermes -"
+    "d /var/lib/hermes-shared/resume 0750 carlo hermes -"
+    "d /var/lib/hermes-shared/bin 0750 carlo hermes -"
     "Z /var/lib/hermes - hermes hermes -"
     "L+ /var/lib/hermes/SOUL.md - - - - ${hermesSoul}"
     "L+ /var/lib/hermes/skills-core - - - - ${hermesSkillsCore}"
@@ -254,6 +259,7 @@ in
       RemainAfterExit = true;
       User = "hermes";
       Group = "hermes";
+      UMask = "0027";
     };
     script = ''
       set -euo pipefail
@@ -279,7 +285,11 @@ in
       Type = "simple";
       User = "hermes";
       Group = "hermes";
+      UMask = "0027";
       WorkingDirectory = "/var/lib/hermes";
+      ExecStartPre = [
+        "${pkgs.coreutils}/bin/chmod 0750 /var/lib/hermes /var/lib/hermes/skills-mutable"
+      ];
       Environment = [
         "HERMES_HOME=/var/lib/hermes"
         "LM_BASE_URL=http://<TAILSCALE_IP_2>:1234/v1" # allow-net-id (TODO: move to sops-nix)
@@ -313,7 +323,11 @@ in
       Type = "simple";
       User = "hermes";
       Group = "hermes";
+      UMask = "0027";
       WorkingDirectory = "/var/lib/hermes";
+      ExecStartPre = [
+        "${pkgs.coreutils}/bin/chmod 0750 /var/lib/hermes /var/lib/hermes/skills-mutable"
+      ];
       Environment = [
         "HERMES_HOME=/var/lib/hermes"
         "LM_BASE_URL=http://<TAILSCALE_IP_2>:1234/v1" # allow-net-id (TODO: move to sops-nix)

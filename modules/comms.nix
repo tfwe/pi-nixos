@@ -144,4 +144,36 @@ in
       Unit = "resume-drive-sync.service";
     };
   };
+
+  systemd.services.hermes-shared-sync = {
+    description = "Sync approved read-only carlo assets into /var/lib/hermes-shared for hermes";
+    wantedBy = [ "multi-user.target" ];
+    before = [ "hermes-gateway.service" "hermes-dashboard.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "carlo";
+      Group = "hermes";
+      UMask = "0027";
+    };
+    script = ''
+      set -euo pipefail
+      if [ -r /home/carlo/resume/facts.yaml ]; then
+        ${pkgs.coreutils}/bin/install -m 0440 /home/carlo/resume/facts.yaml /var/lib/hermes-shared/resume/.facts.yaml.tmp
+        ${pkgs.coreutils}/bin/mv -f /var/lib/hermes-shared/resume/.facts.yaml.tmp /var/lib/hermes-shared/resume/facts.yaml
+      fi
+      if [ -r /home/carlo/bin/agy-run ]; then
+        ${pkgs.coreutils}/bin/install -m 0550 /home/carlo/bin/agy-run /var/lib/hermes-shared/bin/.agy-run.tmp
+        ${pkgs.coreutils}/bin/mv -f /var/lib/hermes-shared/bin/.agy-run.tmp /var/lib/hermes-shared/bin/agy-run
+      fi
+    '';
+  };
+
+  systemd.paths.hermes-shared-sync = {
+    description = "Watch approved carlo assets for /var/lib/hermes-shared sync";
+    wantedBy = [ "multi-user.target" ];
+    pathConfig.PathChanged = [
+      "/home/carlo/resume/facts.yaml"
+      "/home/carlo/bin/agy-run"
+    ];
+  };
 }

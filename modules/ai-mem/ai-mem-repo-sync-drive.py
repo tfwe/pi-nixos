@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -106,26 +107,48 @@ def is_excluded(rel_path: Path) -> bool:
     return False
 
 
+def _on_walk_error(err: OSError) -> None:
+    if isinstance(err, PermissionError):
+        raise err
+
+
 def collect_text_files(source_dir: Path) -> list[tuple[Path, str]]:
-    if not source_dir.exists() or not source_dir.is_dir():
+    try:
+        st = os.stat(source_dir)
+    except FileNotFoundError:
         return []
+    if not stat.S_ISDIR(st.st_mode):
+        return []
+    # Fail loudly if the root directory itself is unreadable (e.g. 0700 owned by another user).
+    os.listdir(source_dir)
+
     collected: list[tuple[Path, str]] = []
-    for path in sorted(source_dir.rglob("*")):
-        if not path.is_file() or path.is_symlink():
-            continue
-        rel = path.relative_to(source_dir)
-        if is_excluded(rel):
-            continue
-        try:
-            if path.stat().st_size > MAX_FILE_BYTES:
+    for root, dirnames, filenames in os.walk(source_dir, onerror=_on_walk_error):
+        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
+        root_path = Path(root)
+        for name in sorted(filenames):
+            path = root_path / name
+            if path.is_symlink() or not path.is_file():
                 continue
-            raw = path.read_bytes()
+            rel = path.relative_to(source_dir)
+            if is_excluded(rel):
+                continue
+            try:
+                if path.stat().st_size > MAX_FILE_BYTES:
+                    continue
+                raw = path.read_bytes()
+            except PermissionError:
+                raise
+            except OSError:
+                continue
             if b"\x00" in raw:
                 continue
-            text = raw.decode("utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        collected.append((rel, text))
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            collected.append((rel, text))
+    collected.sort(key=lambda item: item[0])
     return collected
 
 
@@ -418,7 +441,11 @@ def main() -> int:
         source_dir = args.source or DEFAULT_PI_NIXOS_CACHE
         if token and not (args.source and (args.source / ".git").exists() and args.dry_run):
             sync_pi_nixos_checkout(source_dir, token)
-        files = collect_text_files(source_dir)
+        try:
+            files = collect_text_files(source_dir)
+        except PermissionError as exc:
+            print(f"ERROR: Permission denied reading {source_dir}: {exc}", file=sys.stderr)
+            return 1
         if not files:
             print(f"[pi-nixos-drive-sync] No eligible files under {source_dir}", file=sys.stderr)
             return 1
@@ -482,7 +509,11 @@ def main() -> int:
         return 0
 
     source_dir = args.source or DEFAULT_SOURCE
-    files = collect_text_files(source_dir)
+    try:
+        files = collect_text_files(source_dir)
+    except PermissionError as exc:
+        print(f"ERROR: Permission denied reading {source_dir}: {exc}", file=sys.stderr)
+        return 1
     if not files:
         print(f"[skills-mutable-drive-sync] No eligible files under {source_dir}; exiting cleanly.")
         if not args.dry_run:

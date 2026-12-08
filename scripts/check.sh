@@ -302,4 +302,20 @@ if ! grep -q 'Connection refused' modules/hermes/SOUL.md \
   exit 1
 fi
 
+# [ratchet D-20] Shared read-only boundary, 0750 /var/lib/hermes mode, no bare ~/ in SOUL.md, loud PermissionError
+if grep -qE '~/' modules/hermes/SOUL.md; then
+  echo "FAIL (D-20): modules/hermes/SOUL.md must not contain bare ~/ paths" >&2
+  exit 1
+fi
+if ! grep -q 'z /var/lib/hermes 0750 hermes hermes' modules/hermes.nix \
+  || ! grep -q 'UMask = "0027";' modules/hermes.nix \
+  || ! grep -q 'systemd\.services\.hermes-shared-sync' modules/comms.nix; then
+  echo "FAIL (D-20): modules/hermes.nix must enforce 0750 mode via tmpfiles z + UMask 0027 and modules/comms.nix must define hermes-shared-sync" >&2
+  exit 1
+fi
+if ! grep -q 'PermissionError' modules/ai-mem/ai-mem-repo-sync-drive.py; then
+  echo "FAIL (D-20): modules/ai-mem/ai-mem-repo-sync-drive.py must fail loudly on PermissionError" >&2
+  exit 1
+fi
+
 echo "ALL CHECKS PASSED."
