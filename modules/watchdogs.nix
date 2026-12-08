@@ -211,6 +211,18 @@ in
     };
   };
 
+  systemd.paths.hermes-state-snapshot = {
+    description = "Watch /var/lib/hermes/skills-mutable for changes to trigger immediate lint and snapshot";
+    after = [ "hermes-skills-mutable-init.service" ];
+    wantedBy = [ "multi-user.target" ];
+    pathConfig = {
+      PathChanged = "/var/lib/hermes/skills-mutable";
+      Unit = "hermes-state-snapshot.service";
+      TriggerLimitIntervalSec = "30s";
+      TriggerLimitBurst = 3;
+    };
+  };
+
   systemd.services.hermes-trace-eval = {
     description = "Zero-token daily Hermes Layer 4 trace grader and scorecard writer";
     after = [ "local-fs.target" "hermes-gateway.service" ];

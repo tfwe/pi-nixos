@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
 import os
 import re
 import subprocess
@@ -393,65 +395,71 @@ def main(argv: Sequence[str] | None = None, *, now: float | None = None) -> int:
         print(f"ERROR: skills-mutable git repository missing at {repo}", file=sys.stderr)
         return 1
 
-    try:
-        dirty_all, lint_candidates = get_changed_files(repo, git_bin=args.git_bin)
-    except subprocess.CalledProcessError as exc:
-        err = exc.stderr.strip() or str(exc)
-        print(f"ERROR: git status failed in {repo}: {err}", file=sys.stderr)
-        return 1
+    with contextlib.ExitStack() as stack:
+        if not args.dry_run:
+            lock_path = repo / ".git" / "hermes-state-snapshot.lock"
+            lock_file = stack.enter_context(lock_path.open("a+", encoding="utf-8"))
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
 
-    to_lint = collect_all_lint_files(repo) if args.lint_all else lint_candidates
-    violations: list[Violation] = []
-    for fpath in to_lint:
-        rel_path = fpath.relative_to(repo).as_posix()
-        violations.extend(
-            lint_file(
-                fpath,
-                rel_path,
-                max_lines=args.max_lines,
-                checkable_prefixes=prefixes,
-                skip_path_check=args.skip_path_check,
+        try:
+            dirty_all, lint_candidates = get_changed_files(repo, git_bin=args.git_bin)
+        except subprocess.CalledProcessError as exc:
+            err = exc.stderr.strip() or str(exc)
+            print(f"ERROR: git status failed in {repo}: {err}", file=sys.stderr)
+            return 1
+
+        to_lint = collect_all_lint_files(repo) if args.lint_all else lint_candidates
+        violations: list[Violation] = []
+        for fpath in to_lint:
+            rel_path = fpath.relative_to(repo).as_posix()
+            violations.extend(
+                lint_file(
+                    fpath,
+                    rel_path,
+                    max_lines=args.max_lines,
+                    checkable_prefixes=prefixes,
+                    skip_path_check=args.skip_path_check,
+                )
             )
-        )
 
-    if violations:
-        for v in violations:
-            print(v.format(), file=sys.stderr)
-        print(
-            f"SKILLS_LINT_FAIL: {len(violations)} violation(s) found; aborting snapshot commit.",
-            file=sys.stderr,
-        )
-        return 1
+        if violations:
+            for v in violations:
+                print(v.format(), file=sys.stderr)
+            print(
+                f"SKILLS_LINT_FAIL: {len(violations)} violation(s) found; aborting snapshot commit.",
+                file=sys.stderr,
+            )
+            return 1
 
-    try:
-        committed = commit_snapshot(
-            repo,
-            dirty_all,
-            now=now_ts,
-            git_bin=args.git_bin,
-            dry_run=args.dry_run,
-        )
-        # Re-read dirty set as empty after commit (or preserve dirty_all on dry-run).
-        remaining_dirty: Sequence[str] = dirty_all if args.dry_run else ()
-        archived = archive_stale_skills(
-            repo,
-            dirty_paths=remaining_dirty,
-            archive_days=args.archive_days,
-            now=now_ts,
-            git_bin=args.git_bin,
-            dry_run=args.dry_run,
-        )
-    except subprocess.CalledProcessError as exc:
-        err = exc.stderr.strip() or str(exc)
-        print(f"ERROR: git operation failed in {repo}: {err}", file=sys.stderr)
-        return 1
+        try:
+            committed = commit_snapshot(
+                repo,
+                dirty_all,
+                now=now_ts,
+                git_bin=args.git_bin,
+                dry_run=args.dry_run,
+            )
+            # Re-read dirty set as empty after commit (or preserve dirty_all on dry-run).
+            remaining_dirty: Sequence[str] = dirty_all if args.dry_run else ()
+            archived = archive_stale_skills(
+                repo,
+                dirty_paths=remaining_dirty,
+                archive_days=args.archive_days,
+                now=now_ts,
+                git_bin=args.git_bin,
+                dry_run=args.dry_run,
+            )
+        except subprocess.CalledProcessError as exc:
+            err = exc.stderr.strip() or str(exc)
+            print(f"ERROR: git operation failed in {repo}: {err}", file=sys.stderr)
+            return 1
 
-    committed_flag = 1 if committed else 0
-    if committed_flag == 0 and not archived:
-        print("SKILLS_SNAPSHOT_OK: no changes")
-    else:
-        print(f"SKILLS_SNAPSHOT_OK: committed={committed_flag} archived={len(archived)}")
-    return 0
+        committed_flag = 1 if committed else 0
+        if committed_flag == 0 and not archived:
+            print("SKILLS_SNAPSHOT_OK: no changes")
+        else:
+            print(f"SKILLS_SNAPSHOT_OK: committed={committed_flag} archived={len(archived)}")
+        return 0
 
 
 if __name__ == "__main__":

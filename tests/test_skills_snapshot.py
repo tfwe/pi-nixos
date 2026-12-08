@@ -453,6 +453,38 @@ class SnapshotWorkflowTests(unittest.TestCase):
             self.assertIn("committed=1 archived=0", out)
             self.assertEqual(_git(repo, "status", "--porcelain").stdout.strip(), "")
 
+    def test_concurrent_runs_serialize_cleanly_without_git_lock_error(self) -> None:
+        import concurrent.futures
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "skills-mutable"
+            _init_repo(repo)
+
+            skill = repo / "ops" / "concurrent" / "SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text("# Concurrent\nClean skill.\n", encoding="utf-8")
+
+            def _run_subprocess() -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [sys.executable, str(SCRIPT_PATH), "--repo", str(repo), "--skip-path-check"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                fut1 = pool.submit(_run_subprocess)
+                fut2 = pool.submit(_run_subprocess)
+                res1 = fut1.result()
+                res2 = fut2.result()
+
+            self.assertEqual(res1.returncode, 0, res1.stderr)
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            outputs = [res1.stdout.strip(), res2.stdout.strip()]
+            self.assertTrue(any("committed=1 archived=0" in o for o in outputs), outputs)
+            self.assertTrue(any("no changes" in o for o in outputs), outputs)
+            self.assertEqual(_git(repo, "status", "--porcelain").stdout.strip(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

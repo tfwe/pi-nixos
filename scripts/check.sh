@@ -293,6 +293,13 @@ else
     snapshotUMask = cfg.systemd.services.hermes-state-snapshot.serviceConfig.UMask;
     snapshotNoNewPrivs = cfg.systemd.services.hermes-state-snapshot.serviceConfig.NoNewPrivileges;
     snapshotOnFailure = cfg.systemd.services.hermes-state-snapshot.unitConfig.OnFailure;
+    snapshotPathWantedBy = cfg.systemd.paths.hermes-state-snapshot.wantedBy;
+    snapshotPathChanged = cfg.systemd.paths.hermes-state-snapshot.pathConfig.PathChanged;
+    snapshotPathUnit = cfg.systemd.paths.hermes-state-snapshot.pathConfig.Unit;
+    snapshotPathTriggerInterval = cfg.systemd.paths.hermes-state-snapshot.pathConfig.TriggerLimitIntervalSec;
+    snapshotPathTriggerBurst = cfg.systemd.paths.hermes-state-snapshot.pathConfig.TriggerLimitBurst;
+    snapshotTimerWantedBy = cfg.systemd.timers.hermes-state-snapshot.wantedBy;
+    snapshotTimerUnit = cfg.systemd.timers.hermes-state-snapshot.timerConfig.Unit;
     spendBreakerUser = cfg.systemd.services.api-spend-breaker.serviceConfig.User;
     spendBreakerGroup = cfg.systemd.services.api-spend-breaker.serviceConfig.Group;
     spendBreakerUMask = cfg.systemd.services.api-spend-breaker.serviceConfig.UMask;
@@ -368,6 +375,13 @@ assert cfg["snapshotGroup"] == "hermes", f"hermes-state-snapshot Group={cfg['sna
 assert cfg["snapshotUMask"] == "0027", f"hermes-state-snapshot UMask={cfg['snapshotUMask']}"
 assert cfg["snapshotNoNewPrivs"] is True, "hermes-state-snapshot NoNewPrivileges must be true"
 assert "watchdog-alert@%n.service" in cfg["snapshotOnFailure"], "hermes-state-snapshot missing OnFailure watchdog-alert"
+assert "multi-user.target" in cfg["snapshotPathWantedBy"], "hermes-state-snapshot.path must be wantedBy multi-user.target"
+assert cfg["snapshotPathChanged"] == "/var/lib/hermes/skills-mutable", f"hermes-state-snapshot.path PathChanged={cfg['snapshotPathChanged']}"
+assert cfg["snapshotPathUnit"] == "hermes-state-snapshot.service", f"hermes-state-snapshot.path Unit={cfg['snapshotPathUnit']}"
+assert cfg["snapshotPathTriggerInterval"] == "30s", f"hermes-state-snapshot.path TriggerLimitIntervalSec={cfg['snapshotPathTriggerInterval']}"
+assert cfg["snapshotPathTriggerBurst"] == 3, f"hermes-state-snapshot.path TriggerLimitBurst={cfg['snapshotPathTriggerBurst']}"
+assert "timers.target" in cfg["snapshotTimerWantedBy"], "hermes-state-snapshot.timer must be wantedBy timers.target"
+assert cfg["snapshotTimerUnit"] == "hermes-state-snapshot.service", f"hermes-state-snapshot.timer Unit={cfg['snapshotTimerUnit']}"
 assert cfg["spendBreakerUser"] == "hermes", f"api-spend-breaker User={cfg['spendBreakerUser']}"
 assert cfg["spendBreakerGroup"] == "hermes", f"api-spend-breaker Group={cfg['spendBreakerGroup']}"
 assert cfg["spendBreakerUMask"] == "0027", f"api-spend-breaker UMask={cfg['spendBreakerUMask']}"
