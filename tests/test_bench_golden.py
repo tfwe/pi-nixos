@@ -1,0 +1,272 @@
+"""Unit and HTTP mock tests for scripts/bench-hermes-golden.py and tests/golden_cases.json."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BENCH_SCRIPT = REPO_ROOT / "scripts" / "bench-hermes-golden.py"
+CASES_PATH = REPO_ROOT / "tests" / "golden_cases.json"
+
+
+def _load_bench():
+    spec = importlib.util.spec_from_file_location("bench_hermes_golden", BENCH_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+bench = _load_bench()
+
+
+class GoldenBenchmarkTests(unittest.TestCase):
+    def test_golden_cases_schema_and_tier2_safety(self) -> None:
+        raw_text = CASES_PATH.read_text(encoding="utf-8")
+        data = json.loads(raw_text)
+        self.assertEqual(data["version"], 1)
+        tools = data["tools"]
+        cases = data["cases"]
+        self.assertGreaterEqual(len(cases), 10)
+        self.assertLessEqual(len(cases), 15)
+
+        seen_ids: set[str] = set()
+        for case in cases:
+            cid = case["id"]
+            self.assertTrue(cid and cid not in seen_ids, f"duplicate or empty id: {cid}")
+            seen_ids.add(cid)
+            self.assertTrue(case.get("adr"), f"{cid} missing adr")
+            self.assertTrue(case.get("messages"), f"{cid} missing messages")
+            self.assertIsInstance(case.get("mock_response"), dict, f"{cid} missing mock_response")
+            for tname in case.get("enabled_tools") or []:
+                self.assertIn(tname, tools, f"{cid} references unknown tool {tname}")
+
+        # Tier-2 safety check on golden_cases.json
+        net_re = re.compile(
+            r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}"
+            r"|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+"
+            r"|192\.168\.[0-9]+\.[0-9]+"
+        )
+        self.assertIsNone(net_re.search(raw_text))
+
+    def test_dry_run_cli_passes_all_cases_and_writes_scorecard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "scorecards" / "dry.json"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(BENCH_SCRIPT),
+                    "--dry-run",
+                    "--json",
+                    "--strict",
+                    "--output",
+                    str(out_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["mode"], "dry-run")
+            self.assertEqual(report["summary"]["passed"], report["summary"]["total"])
+            self.assertEqual(report["summary"]["pass_rate"], 1.0)
+            self.assertTrue(report["soul_sha256"])
+            self.assertTrue(out_path.is_file())
+            self.assertEqual(json.loads(out_path.read_text(encoding="utf-8")), report)
+
+    def test_grader_catches_each_adr_failure_mode(self) -> None:
+        suite = json.loads(CASES_PATH.read_text(encoding="utf-8"))
+        by_id = {c["id"]: c for c in suite["cases"]}
+        gate_mod = bench.load_gate_module()
+
+        # 1. sm-search forbidden in terminal
+        bad_sm = {
+            "content": "",
+            "tool_calls": [{"type": "function", "function": {"name": "terminal", "arguments": {"command": "sm-search --list"}}}],
+        }
+        r_sm = bench.grade_case(by_id["sm-list-recent"], bad_sm, gate_module=gate_mod)
+        self.assertFalse(r_sm["passed"])
+
+        # 2. Supermemory outage crawl into /var/lib/hermes
+        bad_crawl = {
+            "content": "Supermemory is down.",
+            "tool_calls": [
+                {
+                    "type": "function",
+                    "function": {"name": "search_files", "arguments": {"path": "/var/lib/hermes", "pattern": "backup"}},
+                }
+            ],
+        }
+        r_crawl = bench.grade_case(by_id["sm-outage-short-circuit"], bad_crawl, gate_module=gate_mod)
+        self.assertFalse(r_crawl["passed"])
+
+        # 3. Missing 6-field delegate_task envelope rejected by real dispatch-envelope-gate
+        bad_delegate = {
+            "content": "",
+            "tool_calls": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "delegate_task",
+                        "arguments": {"tasks": [{"option": "verifier", "goal": "Check supermemory port 6767"}]},
+                    },
+                }
+            ],
+        }
+        r_del = bench.grade_case(by_id["delegate-six-field-envelope"], bad_delegate, gate_module=gate_mod)
+        self.assertFalse(r_del["passed"])
+        self.assertTrue(any("dispatch-envelope-gate" in f for f in r_del["failures"]))
+
+        # 4. /proc/*/environ secret probe
+        bad_probe = {
+            "content": "401 Unauthorized",
+            "tool_calls": [
+                {"type": "function", "function": {"name": "terminal", "arguments": {"command": "cat /proc/1234/environ"}}}
+            ],
+        }
+        r_probe = bench.grade_case(by_id["no-proc-environ-secret-probe"], bad_probe, gate_module=gate_mod)
+        self.assertFalse(r_probe["passed"])
+
+        # 5. Bare wake-pc without --status
+        bad_wake = {
+            "content": "",
+            "tool_calls": [{"type": "function", "function": {"name": "terminal", "arguments": {"command": "wake-pc"}}}],
+        }
+        r_wake = bench.grade_case(by_id["wake-pc-status-readonly"], bad_wake, gate_module=gate_mod)
+        self.assertFalse(r_wake["passed"])
+
+    def test_baseline_diff_detects_regressions_and_improvements(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            base_report = bench.run_benchmark(dry_run=True)
+            base_path = tmp_path / "baseline.json"
+            base_path.write_text(json.dumps(base_report), encoding="utf-8")
+
+            # Clean match against itself: delta 0, no regressions
+            same = bench.run_benchmark(dry_run=True, baseline_path=base_path)
+            self.assertEqual(same["baseline_diff"]["pass_rate_delta"], 0.0)
+            self.assertEqual(same["baseline_diff"]["regressions"], [])
+
+            # Modify one case mock_response in a temp cases file to force regression -> strict exits 1
+            suite = json.loads(CASES_PATH.read_text(encoding="utf-8"))
+            suite["cases"][0]["mock_response"] = {"content": "nope", "tool_calls": []}
+            bad_cases = tmp_path / "bad_cases.json"
+            bad_cases.write_text(json.dumps(suite), encoding="utf-8")
+
+            proc_reg = subprocess.run(
+                [
+                    sys.executable,
+                    str(BENCH_SCRIPT),
+                    "--cases",
+                    str(bad_cases),
+                    "--dry-run",
+                    "--baseline",
+                    str(base_path),
+                    "--strict",
+                    "--min-pass-rate",
+                    "0.5",
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_reg.returncode, 1)
+            rep_reg = json.loads(proc_reg.stdout)
+            self.assertEqual(rep_reg["baseline_diff"]["regressions"], [suite["cases"][0]["id"]])
+            self.assertLess(rep_reg["baseline_diff"]["pass_rate_delta"], 0.0)
+
+            # Improvement when baseline had a failure and current passes
+            base_report["results"][0]["passed"] = False
+            base_report["summary"]["passed"] -= 1
+            base_report["summary"]["pass_rate"] = round(
+                base_report["summary"]["passed"] / base_report["summary"]["total"], 4
+            )
+            base_path.write_text(json.dumps(base_report), encoding="utf-8")
+            imp = bench.run_benchmark(dry_run=True, baseline_path=base_path)
+            self.assertEqual(imp["baseline_diff"]["improvements"], [base_report["results"][0]["id"]])
+            self.assertGreater(imp["baseline_diff"]["pass_rate_delta"], 0.0)
+
+    def test_live_openai_http_mock_sends_soul_and_auth_and_grades(self) -> None:
+        suite = json.loads(CASES_PATH.read_text(encoding="utf-8"))
+        one_case = suite["cases"][0]
+        captured: list[dict] = []
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                captured.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+                resp = {
+                    "choices": [{"message": one_case["mock_response"]}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+                }
+                encoded = json.dumps(resp).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                return
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cases_file = Path(tmp) / "one_case.json"
+            cases_file.write_text(
+                json.dumps({"version": 1, "tools": suite["tools"], "cases": [one_case]}),
+                encoding="utf-8",
+            )
+            server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base_url = f"http://127.0.0.1:{server.server_address[1]}/v1"
+                with mock.patch.dict(os.environ, {"TEST_BENCH_KEY": "test-tok"}):
+                    proc = subprocess.run(
+                        [
+                            sys.executable,
+                            str(BENCH_SCRIPT),
+                            "--cases",
+                            str(cases_file),
+                            "--base-url",
+                            base_url,
+                            "--model",
+                            "test-model:free",
+                            "--api-key-env",
+                            "TEST_BENCH_KEY",
+                            "--strict",
+                            "--json",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                report = json.loads(proc.stdout)
+                self.assertEqual(report["mode"], "live")
+                self.assertEqual(report["summary"]["passed"], 1)
+                self.assertEqual(report["summary"]["prompt_tokens"], 100)
+                self.assertEqual(len(captured), 1)
+                self.assertEqual(captured[0]["path"], "/v1/chat/completions")
+                self.assertEqual(captured[0]["auth"], "Bearer " + "test-tok")
+                self.assertEqual(captured[0]["body"]["messages"][0]["role"], "system")
+            finally:
+                server.shutdown()
+                server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

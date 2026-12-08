@@ -579,4 +579,16 @@ if ! grep -q 'scripts/review-diff.sh' .github/workflows/ci.yml; then
 fi
 ./scripts/review-diff.sh --base HEAD >/dev/null
 
+# [ratchet D-27] Golden behavioral replay benchmark schema & offline dry-run gate
+for req in \
+  tests/golden_cases.json \
+  scripts/bench-hermes-golden.py \
+  tests/test_bench_golden.py; do
+  if [ ! -f "$req" ]; then
+    echo "FAIL (D-27): Missing required golden benchmark artifact: $req" >&2
+    exit 1
+  fi
+done
+python3 scripts/bench-hermes-golden.py --dry-run --strict >/dev/null
+
 echo "ALL CHECKS PASSED."

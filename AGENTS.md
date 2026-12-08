@@ -13,6 +13,7 @@
 | Edit Pi 4 OS, networking, swap, or mounts | `hosts/pi/configuration.nix` |
 | Edit flake inputs, outputs, or WSL2 devShell | `flake.nix` |
 | Run offline trace grader or Layer 4 behavioral evals | `scripts/eval-hermes-traces.py`, `tests/` |
+| Run golden behavioral replay benchmark for model swaps / `SOUL.md` edits | `scripts/bench-hermes-golden.py`, `tests/golden_cases.json` |
 
 ## Hard Blast-Radius Rules
 
@@ -35,6 +36,10 @@
 # Pre-PR cross-file diff review + decoupled fresh-context prompt
 ./scripts/review-diff.sh --base origin/main
 ./scripts/review-diff.sh --base origin/main --print-review-prompt
+
+# Golden behavioral replay benchmark (offline dry-run + live model swap delta)
+python3 scripts/bench-hermes-golden.py --dry-run --strict
+python3 scripts/bench-hermes-golden.py --base-url https://openrouter.ai/api/v1 --model upstage/solar-mini4:free --baseline /tmp/baseline.json --output /tmp/candidate.json --strict
 
 # Deploy to Pi over Tailscale (only when explicitly approved)
 nix develop --command nixos-rebuild switch \
