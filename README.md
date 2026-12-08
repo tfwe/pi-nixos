@@ -25,7 +25,7 @@ Project-specific coding rules, skills, and `check.sh` gates live inside each pro
 | Active Services | `supermemory` (`:6767`), `samba-smbd` (tailnet-only), `hermes-gateway` (Telegram connected), `hermes-dashboard` (`0.0.0.0:9119`, tailnet-only + basic auth), `photoprism` (`0.0.0.0:2342`, `/mnt/ssd/photos`), **0 failed units** |
 | Active Timers | `api-spend-breaker`, `hermes-watchdog`, `hermes-state-snapshot`, `hermes-trace-eval`, `ai-mem-ingest`, `ai-mem-publish`, `supermemory-backup`, `resume-drive-sync` |
 | Gated Units (`ConditionPathExists`) | `antigravity-cli-daemon`, `whatsapp-spike-listener`, `digest-board`, `jobsearch-serve`, `resume-drive-sync` (awaiting user-home script migration) |
-| Control Plane / Build Host | Laptop (WSL2, 3.7 GiB, git/`gh` auth) + PC (16 cores / 23 GiB RAM, Determinate Nix + `qemu-user-binfmt` for `aarch64-linux` builds/deploys) |
+| Control Plane / Build Host | PC (WSL2, 16 cores / 23 GiB RAM, `x86_64`, git/`gh` auth, `sops`/`age`, Determinate Nix + `qemu-user-binfmt` for `aarch64-linux` builds/deploys) |
 
 ## 4-Stage Rollout Plan
 

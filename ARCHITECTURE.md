@@ -14,7 +14,7 @@ Core principle: **immutable OS/core vs. reversible self-improvement.** NixOS own
 ## 2. Topology & Custody Boundaries
 
 ```text
-Ubuntu WSL2 Laptop (3.7 GiB, x86_64) + PC Build Host (16c / 23 GiB RAM)
+Ubuntu WSL2 PC (pc, 16c / 23 GiB RAM, x86_64)
   ├── Control plane: Determinate Nix + qemu-user-binfmt + gh auth + sops/age operator key
   ├── Git remote: private GitHub repo (pi-nixos)
   └── Remote deploy from pc (nixos-rebuild --target-host --sudo over Tailscale)

@@ -13,7 +13,7 @@
 
   outputs = { self, nixpkgs, nixos-hardware, sops-nix, hermes-agent, ... }@inputs:
     let
-      adminPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ4Ogz7/iVKUtkXBEdxzdBdz/hyHx2ERoVY8f2aTllf8 carlo@wsl";
+      adminPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHNx18NSj3eSyULkt6szSC8a7Binsdon+SbCf9rOZRc2 carlo@pc";
     in {
       nixosConfigurations.pi-bootstrap = nixpkgs.lib.nixosSystem {
         system = "aarch64-linux";
