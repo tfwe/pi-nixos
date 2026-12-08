@@ -289,4 +289,17 @@ if ! grep -q 'MAX_DOC_BYTES' modules/ai-mem/ai-mem-ingest.py || ! grep -q 'check
   exit 1
 fi
 
+# [ratchet D-19] Exclude/purge Hermes cache & logs from search_files and short-circuit Supermemory outages
+if ! grep -q 'L+ /var/lib/hermes/\.ignore' modules/hermes.nix \
+  || ! grep -q 'e /var/lib/hermes/cache/pruned' modules/hermes.nix \
+  || ! grep -q 'e /var/lib/hermes/cache/terminal-output' modules/hermes.nix; then
+  echo "FAIL (D-19): modules/hermes.nix must declare /var/lib/hermes/.ignore and tmpfiles age-out rules for cache/pruned and cache/terminal-output" >&2
+  exit 1
+fi
+if ! grep -q 'Connection refused' modules/hermes/SOUL.md \
+  || ! grep -q 'Connection refused' skills-core/supermemory/SKILL.md; then
+  echo "FAIL (D-19): SOUL.md and skills-core/supermemory/SKILL.md must document the Supermemory Connection refused short-circuit rule" >&2
+  exit 1
+fi
+
 echo "ALL CHECKS PASSED."

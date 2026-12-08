@@ -36,6 +36,12 @@ let
   hermesSoul = ./hermes/SOUL.md;
   hermesSkillsCore = ../skills-core;
   hermesPlugins = ./hermes/plugins;
+  hermesIgnore = pkgs.writeText "hermes-ignore" ''
+    logs/
+    cache/
+    .env
+    .env.*
+  '';
 
 in
 {
@@ -233,6 +239,9 @@ in
     "L+ /var/lib/hermes/SOUL.md - - - - ${hermesSoul}"
     "L+ /var/lib/hermes/skills-core - - - - ${hermesSkillsCore}"
     "L+ /var/lib/hermes/plugins - - - - ${hermesPlugins}"
+    "L+ /var/lib/hermes/.ignore - - - - ${hermesIgnore}"
+    "e /var/lib/hermes/cache/pruned 0750 hermes hermes 2d"
+    "e /var/lib/hermes/cache/terminal-output 0750 hermes hermes 2d"
     "L+ /home/carlo/.hermes - - - - /var/lib/hermes"
   ];
 
