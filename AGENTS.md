@@ -9,7 +9,7 @@
 | Understand *why* a choice was made or what was rejected | `ARCHITECTURE.md` |
 | Deploy, rollback, or edit encrypted secrets | `README.md` |
 | Verify any change before commit or deploy | `./scripts/check.sh` |
-| Run automated PR diff review or generate fresh-context review prompt | `./scripts/review-diff.sh` (`--print-review-prompt`) |
+| Run automated PR diff review, prompt generator, or semantic reviewer | `./scripts/review-diff.sh` (`--print-review-prompt` / `--semantic`) |
 | Edit Pi 4 OS, networking, swap, or mounts | `hosts/pi/configuration.nix` |
 | Edit flake inputs, outputs, or WSL2 devShell | `flake.nix` |
 | Run offline trace grader or Layer 4 behavioral evals | `scripts/eval-hermes-traces.py`, `tests/` |
@@ -33,9 +33,10 @@
 # Required pre-commit & pre-deploy gate
 ./scripts/check.sh
 
-# Pre-PR cross-file diff review + decoupled fresh-context prompt
+# Pre-PR cross-file diff review + decoupled fresh-context prompt / semantic reviewer
 ./scripts/review-diff.sh --base origin/main
 ./scripts/review-diff.sh --base origin/main --print-review-prompt
+./scripts/review-diff.sh --base origin/main --semantic
 
 # Golden behavioral replay benchmark (offline dry-run + live model swap delta)
 python3 scripts/bench-hermes-golden.py --dry-run --strict

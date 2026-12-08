@@ -37,6 +37,12 @@ jobs:
         if: github.event_name == 'pull_request'
         run: ./scripts/review-diff.sh --base "origin/${{ github.base_ref }}"
 
+      - name: Fresh-context semantic PR diff review (opt-in when OPENROUTER_API_KEY is set)
+        if: github.event_name == 'pull_request'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: ./scripts/review-diff.sh --base "origin/${{ github.base_ref }}" --semantic --allow-missing-credentials
+
       - name: Gitleaks (no plaintext secrets in history or working tree)
         run: |
           set -euo pipefail

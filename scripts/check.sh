@@ -639,4 +639,16 @@ for tool in ruff shellcheck statix; do
   fi
 done
 
+# [ratchet D-30] Automated read-only fresh-context semantic PR diff review
+for pat in '--semantic' '--allow-missing-credentials' 'CHANGES_REQUESTED'; do
+  if ! grep -q -- "$pat" scripts/review-diff.sh; then
+    echo "FAIL (D-30): scripts/review-diff.sh missing required semantic review feature: $pat" >&2
+    exit 1
+  fi
+done
+if ! grep -q -- '--semantic --allow-missing-credentials' .github/workflows/ci.yml; then
+  echo "FAIL (D-30): .github/workflows/ci.yml must wire scripts/review-diff.sh --semantic --allow-missing-credentials on pull_request" >&2
+  exit 1
+fi
+
 echo "ALL CHECKS PASSED."

@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REVIEW_SCRIPT = REPO_ROOT / "scripts" / "review-diff.sh"
@@ -41,12 +46,22 @@ def _init_temp_repo(root: Path) -> None:
 
 
 class ReviewDiffTests(unittest.TestCase):
-    def _run_review(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def _run_review(
+        self, *args: str, env_overrides: dict[str, str | None] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        if env_overrides:
+            for k, v in env_overrides.items():
+                if v is None:
+                    env.pop(k, None)
+                else:
+                    env[k] = v
         return subprocess.run(
             [str(REVIEW_SCRIPT), *args],
             capture_output=True,
             text=True,
             check=False,
+            env=env,
         )
 
     def test_clean_diff_passes(self) -> None:
@@ -200,6 +215,168 @@ class ReviewDiffTests(unittest.TestCase):
             self.assertIn("Fresh-Context Read-Only Semantic Diff Review", proc.stdout)
             self.assertIn("Cross-file consistency", proc.stdout)
             self.assertIn("README.md", proc.stdout)
+
+    def test_semantic_missing_credentials_fail_closed_and_opt_in_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "README.md").write_text("Semantic cred check\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "docs")
+
+            proc_fail = self._run_review(
+                "--repo",
+                str(repo),
+                "--base",
+                "main",
+                "--head",
+                "HEAD",
+                "--semantic",
+                env_overrides={"OPENROUTER_API_KEY": None},
+            )
+            self.assertEqual(proc_fail.returncode, 1)
+            self.assertIn("FAIL semantic: missing credential env var OPENROUTER_API_KEY", proc_fail.stderr)
+
+            proc_skip = self._run_review(
+                "--repo",
+                str(repo),
+                "--base",
+                "main",
+                "--head",
+                "HEAD",
+                "--semantic",
+                "--allow-missing-credentials",
+                env_overrides={"OPENROUTER_API_KEY": None},
+            )
+            self.assertEqual(proc_skip.returncode, 0, proc_skip.stderr)
+            self.assertIn("SKIP semantic: missing credential env var OPENROUTER_API_KEY", proc_skip.stdout)
+
+    def _run_with_mock_server(
+        self,
+        repo: Path,
+        response_content: str,
+        *,
+        extra_args: tuple[str, ...] = (),
+    ) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]]]:
+        captured: list[dict[str, Any]] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length).decode("utf-8")
+                captured.append(json.loads(body))
+                payload = json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": response_content,
+                                }
+                            }
+                        ]
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            proc = self._run_review(
+                "--repo",
+                str(repo),
+                "--base",
+                "main",
+                "--head",
+                "HEAD",
+                "--semantic",
+                "--base-url",
+                f"http://127.0.0.1:{port}/v1",
+                "--model",
+                "mock/reviewer",
+                *extra_args,
+                env_overrides={"OPENROUTER_API_KEY": "test-mock-key"},
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+        return proc, captured
+
+    def test_semantic_pass_prompt_assembly_and_read_only_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "README.md").write_text("Clean change\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "clean docs")
+
+            mock_json = json.dumps(
+                {
+                    "verdict": "PASS",
+                    "summary": "All 5 checklist items satisfied.",
+                    "findings": [],
+                }
+            )
+            proc, captured = self._run_with_mock_server(repo, f"```json\n{mock_json}\n```")
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("semantic PASS: All 5 checklist items satisfied.", proc.stdout)
+            self.assertEqual(len(captured), 1)
+            req = captured[0]
+            self.assertNotIn("tools", req)
+            self.assertEqual(req["model"], "mock/reviewer")
+            user_prompt = req["messages"][1]["content"]
+            self.assertIn("Fresh-Context Read-Only Semantic Diff Review", user_prompt)
+            self.assertIn("Cross-file consistency", user_prompt)
+            self.assertIn("README.md", user_prompt)
+
+    def test_semantic_changes_requested_emits_file_line_findings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "modules" / "demo.nix").write_text("{ }: {}\n", encoding="utf-8")
+            _git(repo, "add", "modules/demo.nix")
+            _git(repo, "commit", "-m", "add demo")
+
+            mock_json = json.dumps(
+                {
+                    "verdict": "CHANGES_REQUESTED",
+                    "summary": "Missing check.sh ratchet.",
+                    "findings": [
+                        {
+                            "file": "modules/demo.nix",
+                            "line": 1,
+                            "severity": "error",
+                            "message": "New module lacks check.sh assertion",
+                        }
+                    ],
+                }
+            )
+            proc, _ = self._run_with_mock_server(repo, mock_json)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("semantic CHANGES_REQUESTED: Missing check.sh ratchet.", proc.stdout)
+            self.assertIn("modules/demo.nix:1: [error] New module lacks check.sh assertion", proc.stdout)
+
+    def test_semantic_malformed_response_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "README.md").write_text("Bad model output\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "docs")
+
+            proc, _ = self._run_with_mock_server(repo, "not valid json")
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAIL semantic:", proc.stderr)
 
     def test_smoke_on_live_repo_head(self) -> None:
         proc = self._run_review("--repo", str(REPO_ROOT), "--base", "HEAD", "--head", "HEAD")

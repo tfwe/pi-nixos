@@ -5,11 +5,37 @@ exec python3 - "$@" <<'PY'
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
+from typing import Any
+
+DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_MODEL = "upstage/solar-mini4:free"
+DEFAULT_API_KEY_ENV = "OPENROUTER_API_KEY"
+
+SEMANTIC_SYSTEM_PROMPT = """You are a strict, read-only fresh-context code reviewer for pi-nixos.
+You have no write tools and no access to decrypted secrets.
+Evaluate ONLY the provided git diff against the 5-point Review Checklist.
+Respond with a single JSON object (no surrounding prose) with this exact schema:
+{
+  "verdict": "PASS" | "CHANGES_REQUESTED",
+  "summary": "1-2 sentence summary of the review",
+  "findings": [
+    {
+      "file": "relative/path/to/file",
+      "line": 42,
+      "severity": "error" | "warning",
+      "message": "concise actionable finding"
+    }
+  ]
+}
+Use "CHANGES_REQUESTED" if any error-level cross-file inconsistency, systemd/security boundary issue, Tier 1 leak, missing ADR/ratchet, or missing test coverage is found; otherwise use "PASS" with an empty findings list (or warning-only notes)."""
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -63,7 +89,7 @@ def _changed_files(repo: Path, base: str, head: str, diff_filter: str | None = N
     return [line.strip() for line in out if line.strip()]
 
 
-def _print_review_prompt(repo: Path, base: str, head: str) -> int:
+def _build_review_prompt(repo: Path, base: str, head: str) -> str:
     changed = _changed_files(repo, base, head)
     stat = _git(repo, "diff", "--stat", f"{base}...{head}").stdout.strip()
     diff = _git(repo, "diff", f"{base}...{head}").stdout
@@ -76,23 +102,196 @@ def _print_review_prompt(repo: Path, base: str, head: str) -> int:
         "5. Test coverage: unit/eval tests cover both pass and failure modes without weakening assertions.",
     ]
 
-    print("# Fresh-Context Read-Only Semantic Diff Review")
-    print(f"Repo: {repo}")
-    print(f"Range: {base}...{head}")
-    print("\n## Review Checklist")
-    for item in checklist:
-        print(item)
-    print("\n## Changed Files")
+    lines = [
+        "# Fresh-Context Read-Only Semantic Diff Review",
+        f"Repo: {repo}",
+        f"Range: {base}...{head}",
+        "",
+        "## Review Checklist",
+        *checklist,
+        "",
+        "## Changed Files",
+    ]
     if changed:
-        for path in changed:
-            print(f"- {path}")
+        lines.extend(f"- {path}" for path in changed)
     else:
-        print("(none)")
-    print("\n## Diff Stat")
-    print(stat or "(empty diff)")
-    print("\n## Full Diff")
-    print(diff.rstrip() if diff.strip() else "(empty diff)")
+        lines.append("(none)")
+    lines.extend(
+        [
+            "",
+            "## Diff Stat",
+            stat or "(empty diff)",
+            "",
+            "## Full Diff",
+            diff.rstrip() if diff.strip() else "(empty diff)",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _print_review_prompt(repo: Path, base: str, head: str) -> int:
+    print(_build_review_prompt(repo, base, head))
     return 0
+
+
+def _strip_json_fences(raw: str) -> str:
+    text = raw.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*\n?", "", text)
+        text = re.sub(r"\n?```\s*$", "", text)
+    return text.strip()
+
+
+def _format_finding(item: Any) -> str:
+    if isinstance(item, dict):
+        fpath = str(item.get("file") or "<unknown>").strip()
+        line = item.get("line")
+        loc = f"{fpath}:{line}" if line is not None and str(line).strip() != "" else fpath
+        sev = str(item.get("severity") or "error").strip().lower()
+        msg = str(item.get("message") or "").strip()
+        return f"{loc}: [{sev}] {msg}".strip()
+    return str(item).strip()
+
+
+def _parse_semantic_verdict(raw_content: str) -> dict[str, Any]:
+    cleaned = _strip_json_fences(raw_content)
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Reviewer returned non-JSON response: {exc}") from exc
+
+    if not isinstance(parsed, dict):
+        raise RuntimeError("Reviewer JSON response must be an object")
+
+    verdict = str(parsed.get("verdict") or "").strip().upper()
+    if verdict not in {"PASS", "CHANGES_REQUESTED"}:
+        raise RuntimeError(f"Invalid reviewer verdict {verdict!r}; expected PASS or CHANGES_REQUESTED")
+
+    summary = str(parsed.get("summary") or "").strip()
+    raw_findings = parsed.get("findings")
+    if raw_findings is None:
+        raw_findings = []
+    if not isinstance(raw_findings, list):
+        raise RuntimeError("Reviewer JSON 'findings' must be a list")
+
+    findings = [_format_finding(item) for item in raw_findings if str(item).strip()]
+    return {
+        "verdict": verdict,
+        "summary": summary,
+        "findings": findings,
+    }
+
+
+def _call_semantic_reviewer(
+    prompt: str,
+    *,
+    base_url: str,
+    model: str,
+    api_key: str,
+    timeout: float,
+) -> dict[str, Any]:
+    endpoint = f"{base_url.rstrip('/')}/chat/completions"
+    payload = {
+        "model": model,
+        "temperature": 0.0,
+        "messages": [
+            {"role": "system", "content": SEMANTIC_SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ],
+    }
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "pi-nixos-review-diff/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {exc.code} from {endpoint}: {err_body[:300]}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Network error calling {endpoint}: {exc.reason}") from exc
+
+    try:
+        data = json.loads(body)
+        content = data["choices"][0]["message"]["content"]
+    except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError(f"Malformed chat/completions payload: {exc}") from exc
+
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError("Reviewer returned empty message content")
+
+    return _parse_semantic_verdict(content)
+
+
+def _run_semantic_review(
+    repo: Path,
+    base: str,
+    head: str,
+    *,
+    base_url: str,
+    model: str,
+    api_key_env: str,
+    timeout: float,
+    allow_missing_credentials: bool,
+    as_json: bool,
+) -> int:
+    api_key = os.environ.get(api_key_env, "").strip()
+    if not api_key:
+        msg = f"missing credential env var {api_key_env}"
+        if allow_missing_credentials:
+            if as_json:
+                print(json.dumps({"verdict": "SKIP", "reason": msg, "findings": []}, indent=2))
+            else:
+                print(f"[review-diff] SKIP semantic: {msg}")
+            return 0
+        if as_json:
+            print(json.dumps({"verdict": "ERROR", "reason": msg, "findings": []}, indent=2))
+        else:
+            print(f"[review-diff] FAIL semantic: {msg}", file=sys.stderr)
+        return 1
+
+    changed = _changed_files(repo, base, head)
+    diff_text = _git(repo, "diff", f"{base}...{head}").stdout
+    if not changed and not diff_text.strip():
+        result = {
+            "verdict": "PASS",
+            "summary": "Empty diff; nothing to review.",
+            "findings": [],
+        }
+    else:
+        prompt = _build_review_prompt(repo, base, head)
+        try:
+            result = _call_semantic_reviewer(
+                prompt,
+                base_url=base_url,
+                model=model,
+                api_key=api_key,
+                timeout=timeout,
+            )
+        except Exception as exc:
+            if as_json:
+                print(json.dumps({"verdict": "ERROR", "reason": str(exc), "findings": []}, indent=2))
+            else:
+                print(f"[review-diff] FAIL semantic: {exc}", file=sys.stderr)
+            return 1
+
+    if as_json:
+        print(json.dumps(result, indent=2))
+    else:
+        verdict = result["verdict"]
+        summary = result["summary"] or "(no summary)"
+        print(f"[review-diff] semantic {verdict}: {summary}")
+        for finding in result["findings"]:
+            print(f"  - {finding}")
+
+    return 0 if result["verdict"] == "PASS" else 1
 
 
 def _check_adr_numbering(repo: Path) -> tuple[bool, str]:
@@ -300,6 +499,44 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Print decoupled fresh-context semantic review prompt + diff and exit 0.",
     )
+    parser.add_argument(
+        "--semantic",
+        action="store_true",
+        help="Run read-only fresh-context semantic diff review via OpenAI-compatible chat/completions.",
+    )
+    parser.add_argument(
+        "--base-url",
+        default=os.environ.get("REVIEW_BASE_URL", DEFAULT_BASE_URL),
+        help=f"OpenAI-compatible API base URL (default: {DEFAULT_BASE_URL}).",
+    )
+    parser.add_argument(
+        "--model",
+        default=os.environ.get("REVIEW_MODEL", DEFAULT_MODEL),
+        help=f"Reviewer model identifier (default: {DEFAULT_MODEL}).",
+    )
+    parser.add_argument(
+        "--api-key-env",
+        default=DEFAULT_API_KEY_ENV,
+        help=f"Env var holding Bearer API key (default: {DEFAULT_API_KEY_ENV}).",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=60.0,
+        help="HTTP timeout in seconds for --semantic (default: 60.0).",
+    )
+    parser.add_argument(
+        "--allow-missing-credentials",
+        action="store_true",
+        default=os.environ.get("REVIEW_ALLOW_MISSING_CREDENTIALS", "") == "1",
+        help="Skip --semantic with exit 0 instead of failing closed when credentials are absent.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit JSON output for --semantic.",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -313,6 +550,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.print_review_prompt:
         return _print_review_prompt(repo, base, args.head)
+
+    if args.semantic:
+        return _run_semantic_review(
+            repo,
+            base,
+            args.head,
+            base_url=args.base_url,
+            model=args.model,
+            api_key_env=args.api_key_env,
+            timeout=args.timeout,
+            allow_missing_credentials=args.allow_missing_credentials,
+            as_json=args.as_json,
+        )
 
     changed = _changed_files(repo, base, args.head)
     checks = [
