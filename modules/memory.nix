@@ -364,11 +364,11 @@ in
   };
 
   systemd.timers.pi-nixos-drive-sync = {
-    description = "Run pi-nixos git & GitHub state mirror to Google Drive every 6 hours";
+    description = "Run pi-nixos git & GitHub state mirror to Google Drive every 30 minutes";
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnBootSec = "20min";
-      OnUnitActiveSec = "6h";
+      OnUnitActiveSec = "30min";
       AccuracySec = "1min";
       Persistent = true;
       Unit = "pi-nixos-drive-sync.service";
