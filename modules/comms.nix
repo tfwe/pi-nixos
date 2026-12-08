@@ -23,6 +23,17 @@ in
     "d /var/lib/hermes/skills/productivity 0750 carlo users -"
   ];
 
+  sops.secrets.pi_tailscale_ip = { };
+
+  sops.templates."digest-board.env" = {
+    owner = "carlo";
+    group = "users";
+    mode = "0400";
+    content = ''
+      DIGEST_BOARD_HOST=${config.sops.placeholder.pi_tailscale_ip}
+    '';
+  };
+
   systemd.services.whatsapp-spike-listener = {
     description = "Structurally read-only WhatsApp spike listener (armReadOnlyGuard)";
     after = [ "network-online.target" ];
@@ -58,9 +69,11 @@ in
       User = "carlo";
       Group = "users";
       WorkingDirectory = "/home/carlo/comms/digest-board";
+      EnvironmentFile = [
+        config.sops.templates."digest-board.env".path
+      ];
       Environment = [
         "GMAIL_MODE=draft-only"
-        "DIGEST_BOARD_HOST=<TAILSCALE_IP_1>" # allow-net-id (TODO: move to sops-nix)
         "WHATSAPP_READ_ONLY=1"
         "WHATSAPP_SPIKE=/home/carlo/comms/whatsapp-spike"
         "HERMES_HOME=/var/lib/hermes"

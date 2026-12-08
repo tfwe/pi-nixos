@@ -93,6 +93,17 @@ in
   sops.secrets.telegram_chat_id = {};
   sops.secrets.telegram_user_id = {};
   sops.secrets.telegram_display_name = {};
+  sops.secrets.strata_arbiter_tailscale_ip = {};
+  sops.secrets.lmstudio_tailscale_ip = {};
+
+  sops.templates."hermes-lm.env" = {
+    owner = "hermes";
+    group = "hermes";
+    mode = "0400";
+    content = ''
+      LM_BASE_URL=http://${config.sops.placeholder.lmstudio_tailscale_ip}:1234/v1
+    '';
+  };
 
   sops.templates."hermes-config.yaml" = {
     owner = "hermes";
@@ -119,7 +130,7 @@ in
 
     providers:
       strata-qwen4:
-        api: http://<TAILSCALE_IP_3>:8081/v1 # allow-net-id (TODO: move to sops-nix)
+        api: http://${config.sops.placeholder.strata_arbiter_tailscale_ip}:8081/v1
         api_key: "strata-local"
         transport: chat_completions
         request_timeout_seconds: 3600
@@ -196,7 +207,7 @@ in
               limits: "Local inference only; no internet required; all models run on Windows PC GPU"
               provider: openai
               model: ternary-bonsai-2-9b
-              base_url: http://<TAILSCALE_IP_2>:1234/v1 # allow-net-id (TODO: move to sops-nix)
+              base_url: http://${config.sops.placeholder.lmstudio_tailscale_ip}:1234/v1
               api_key: "not-needed"
 
     file_read_max_chars: 20000
@@ -316,13 +327,13 @@ in
         "HERMES_MANAGED=nixos"
         "HERMES_HOME_MODE=0750"
         "HERMES_SKIP_CHMOD=1"
-        "LM_BASE_URL=http://<TAILSCALE_IP_2>:1234/v1" # allow-net-id (TODO: move to sops-nix)
         "LM_API_KEY=lm-studio"
         "HERMES_SUPERVISED_CHILD=1"
       ];
       EnvironmentFile = [
         config.sops.secrets.hermes_env.path
         config.sops.templates."supermemory-client.env".path
+        config.sops.templates."hermes-lm.env".path
       ];
       NoNewPrivileges = true;
       ExecStart = "${hermesPkg}/bin/hermes gateway run";
@@ -357,12 +368,12 @@ in
         "HERMES_MANAGED=nixos"
         "HERMES_HOME_MODE=0750"
         "HERMES_SKIP_CHMOD=1"
-        "LM_BASE_URL=http://<TAILSCALE_IP_2>:1234/v1" # allow-net-id (TODO: move to sops-nix)
         "LM_API_KEY=lm-studio"
       ];
       EnvironmentFile = [
         config.sops.secrets.hermes_env.path
         config.sops.templates."supermemory-client.env".path
+        config.sops.templates."hermes-lm.env".path
       ];
       NoNewPrivileges = true;
       ExecStart = "${hermesPkg}/bin/hermes dashboard --host 0.0.0.0 --port 9119 --no-open";
