@@ -244,6 +244,21 @@ else
     hermesDashboardNoNewPrivs = cfg.systemd.services.hermes-dashboard.serviceConfig.NoNewPrivileges;
     hermesGatewayUMask = cfg.systemd.services.hermes-gateway.serviceConfig.UMask;
     hermesDashboardUMask = cfg.systemd.services.hermes-dashboard.serviceConfig.UMask;
+    hermesGatewayProtectSystem = cfg.systemd.services.hermes-gateway.serviceConfig.ProtectSystem;
+    hermesDashboardProtectSystem = cfg.systemd.services.hermes-dashboard.serviceConfig.ProtectSystem;
+    hermesGatewayProtectHome = cfg.systemd.services.hermes-gateway.serviceConfig.ProtectHome;
+    hermesDashboardProtectHome = cfg.systemd.services.hermes-dashboard.serviceConfig.ProtectHome;
+    hermesGatewayPrivateTmp = cfg.systemd.services.hermes-gateway.serviceConfig.PrivateTmp;
+    hermesDashboardPrivateTmp = cfg.systemd.services.hermes-dashboard.serviceConfig.PrivateTmp;
+    hermesGatewayReadWritePaths = cfg.systemd.services.hermes-gateway.serviceConfig.ReadWritePaths;
+    hermesDashboardReadWritePaths = cfg.systemd.services.hermes-dashboard.serviceConfig.ReadWritePaths;
+    hermesGatewayReadOnlyPaths = cfg.systemd.services.hermes-gateway.serviceConfig.ReadOnlyPaths;
+    hermesDashboardReadOnlyPaths = cfg.systemd.services.hermes-dashboard.serviceConfig.ReadOnlyPaths;
+    hermesGatewayEnvFiles = cfg.systemd.services.hermes-gateway.serviceConfig.EnvironmentFile;
+    hermesDashboardEnvFiles = cfg.systemd.services.hermes-dashboard.serviceConfig.EnvironmentFile;
+    hermesSupermemoryEnvOwner = cfg.sops.templates."hermes-supermemory.env".owner;
+    hermesSupermemoryEnvGroup = cfg.sops.templates."hermes-supermemory.env".group;
+    hermesSupermemoryEnvMode = cfg.sops.templates."hermes-supermemory.env".mode;
     hermesGatewayAfter = cfg.systemd.services.hermes-gateway.after;
     hermesDashboardAfter = cfg.systemd.services.hermes-dashboard.after;
     watchdogOnFailure = cfg.systemd.services.hermes-watchdog.unitConfig.OnFailure;
@@ -284,6 +299,29 @@ assert cfg["hermesGatewayNoNewPrivs"] is True, "hermes-gateway NoNewPrivileges m
 assert cfg["hermesDashboardNoNewPrivs"] is True, "hermes-dashboard NoNewPrivileges must be true"
 assert cfg["hermesGatewayUMask"] == "0027", f"hermes-gateway UMask={cfg['hermesGatewayUMask']}"
 assert cfg["hermesDashboardUMask"] == "0027", f"hermes-dashboard UMask={cfg['hermesDashboardUMask']}"
+# D-24: kernel-level systemd mount-namespace sandboxing & non-/home EnvironmentFile
+for svc in ("Gateway", "Dashboard"):
+    assert cfg[f"hermes{svc}ProtectSystem"] == "strict", f"hermes-{svc.lower()} ProtectSystem must be strict"
+    assert cfg[f"hermes{svc}ProtectHome"] is True, f"hermes-{svc.lower()} ProtectHome must be true"
+    assert cfg[f"hermes{svc}PrivateTmp"] is True, f"hermes-{svc.lower()} PrivateTmp must be true"
+    assert cfg[f"hermes{svc}ReadWritePaths"] == ["/var/lib/hermes"], (
+        f"hermes-{svc.lower()} ReadWritePaths={cfg[f'hermes{svc}ReadWritePaths']}"
+    )
+    assert cfg[f"hermes{svc}ReadOnlyPaths"] == [
+        "/var/lib/hermes-shared",
+        "/etc/host-manifest.md",
+    ], f"hermes-{svc.lower()} ReadOnlyPaths={cfg[f'hermes{svc}ReadOnlyPaths']}"
+    assert not any(p.lstrip("-").startswith("/home/") for p in cfg[f"hermes{svc}EnvFiles"]), (
+        f"hermes-{svc.lower()} EnvironmentFile must not reference /home/: {cfg[f'hermes{svc}EnvFiles']}"
+    )
+assert (
+    cfg["hermesSupermemoryEnvOwner"] == "root"
+    and cfg["hermesSupermemoryEnvGroup"] == "root"
+    and cfg["hermesSupermemoryEnvMode"] == "0400"
+), (
+    f"hermes-supermemory.env owner/group/mode="
+    f"{cfg['hermesSupermemoryEnvOwner']}:{cfg['hermesSupermemoryEnvGroup']} {cfg['hermesSupermemoryEnvMode']}"
+)
 assert "supermemory.service" in cfg["hermesGatewayAfter"], "hermes-gateway must order after supermemory.service"
 assert "supermemory.service" in cfg["hermesDashboardAfter"], "hermes-dashboard must order after supermemory.service"
 assert "watchdog-alert@%n.service" in cfg["watchdogOnFailure"], "hermes-watchdog missing OnFailure watchdog-alert"

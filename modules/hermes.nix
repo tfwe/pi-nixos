@@ -44,6 +44,20 @@ let
   '';
   hermesManaged = pkgs.writeText "hermes-managed" "nixos\n";
 
+  # Issue #60 (D-24): Kernel-level systemd mount-namespace sandboxing for
+  # Hermes runtime daemons. Everything except /var/lib/hermes (and PrivateTmp)
+  # is read-only; /home, /root, and /run/user are completely hidden.
+  hermesSandboxConfig = {
+    ProtectSystem = "strict";
+    ProtectHome = true;
+    PrivateTmp = true;
+    ReadWritePaths = [ "/var/lib/hermes" ];
+    ReadOnlyPaths = [
+      "/var/lib/hermes-shared"
+      "/etc/host-manifest.md"
+    ];
+  };
+
 in
 {
   environment.systemPackages = [ hermesPkg ];
@@ -102,6 +116,17 @@ in
     mode = "0400";
     content = ''
       LM_BASE_URL=http://${config.sops.placeholder.lmstudio_tailscale_ip}:1234/v1
+    '';
+  };
+
+  sops.templates."hermes-supermemory.env" = {
+    owner = "root";
+    group = "root";
+    mode = "0400";
+    content = ''
+      SUPERMEMORY_BASE_URL=http://127.0.0.1:6767
+      SUPERMEMORY_CONTAINER_TAG=drive-ai-memory
+      SUPERMEMORY_API_KEY=${config.sops.placeholder.supermemory_api_key}
     '';
   };
 
@@ -314,7 +339,7 @@ in
     wants = [ "network-online.target" "supermemory.service" ];
     wantedBy = [ "multi-user.target" ];
     path = [ hermesNixShims ];
-    serviceConfig = {
+    serviceConfig = hermesSandboxConfig // {
       Type = "simple";
       User = "hermes";
       Group = "hermes";
@@ -333,7 +358,7 @@ in
       ];
       EnvironmentFile = [
         config.sops.secrets.hermes_env.path
-        config.sops.templates."supermemory-client.env".path
+        config.sops.templates."hermes-supermemory.env".path
         config.sops.templates."hermes-lm.env".path
       ];
       NoNewPrivileges = true;
@@ -355,7 +380,7 @@ in
     wants = [ "network-online.target" "supermemory.service" ];
     wantedBy = [ "multi-user.target" ];
     path = [ hermesNixShims ];
-    serviceConfig = {
+    serviceConfig = hermesSandboxConfig // {
       Type = "simple";
       User = "hermes";
       Group = "hermes";
@@ -373,7 +398,7 @@ in
       ];
       EnvironmentFile = [
         config.sops.secrets.hermes_env.path
-        config.sops.templates."supermemory-client.env".path
+        config.sops.templates."hermes-supermemory.env".path
         config.sops.templates."hermes-lm.env".path
       ];
       NoNewPrivileges = true;
