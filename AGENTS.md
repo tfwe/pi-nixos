@@ -14,6 +14,7 @@
 | Edit flake inputs, outputs, or WSL2 devShell | `flake.nix` |
 | Run offline trace grader or Layer 4 behavioral evals | `scripts/eval-hermes-traces.py`, `tests/` |
 | Run golden behavioral replay benchmark for model swaps / `SOUL.md` edits | `scripts/bench-hermes-golden.py`, `tests/golden_cases.json` |
+| Run WSL2/PC headless-browser smoke & screenshot checks for Pi web UIs | `scripts/verify-pi-ui.py`, `tests/test_verify_pi_ui.py` |
 
 ## Hard Blast-Radius Rules
 
@@ -41,6 +42,9 @@
 # Golden behavioral replay benchmark (offline dry-run + live model swap delta)
 python3 scripts/bench-hermes-golden.py --dry-run --strict
 python3 scripts/bench-hermes-golden.py --base-url https://openrouter.ai/api/v1 --model upstage/solar-mini4:free --baseline /tmp/baseline.json --output /tmp/candidate.json --strict
+
+# Pi web UI headless-browser smoke & screenshot check (WSL2/PC only, runtime env vars)
+PI_UI_HOST=<pi-tailnet-host> PI_UI_HERMES_USER=<user> PI_UI_HERMES_PASS=<pass> python3 scripts/verify-pi-ui.py
 
 # Deploy to Pi over Tailscale (only when explicitly approved)
 nix develop --command nixos-rebuild switch \

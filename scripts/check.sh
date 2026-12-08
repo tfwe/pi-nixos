@@ -651,4 +651,15 @@ if ! grep -q -- '--semantic --allow-missing-credentials' .github/workflows/ci.ym
   exit 1
 fi
 
+# [ratchet Issue #63] WSL2/PC Pi web UI smoke script & dry-run check (zero browser pkgs in Pi NixOS closure)
+if [ ! -f scripts/verify-pi-ui.py ] || [ ! -f tests/test_verify_pi_ui.py ]; then
+  echo "FAIL (Issue #63): scripts/verify-pi-ui.py and tests/test_verify_pi_ui.py are required" >&2
+  exit 1
+fi
+if git grep -qE 'playwright|chromium|google-chrome|puppeteer' -- hosts/pi/configuration.nix modules/; then
+  echo "FAIL (Issue #63): Browser binaries/automation packages must not be added to Pi NixOS modules (D-01)" >&2
+  exit 1
+fi
+PI_UI_HOST=pi.example.invalid python3 scripts/verify-pi-ui.py --dry-run >/dev/null
+
 echo "ALL CHECKS PASSED."

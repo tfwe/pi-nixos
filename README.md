@@ -53,7 +53,8 @@ Project-specific coding rules, skills, and `check.sh` gates live inside each pro
 ├── skills-core/               # Immutable NixOS-managed core skills
 ├── scripts/
 │   ├── check.sh               # Pre-commit & pre-deploy invariant + nix eval gate
-│   └── eval-hermes-traces.py  # Zero-token offline Layer 4 trace grader
+│   ├── eval-hermes-traces.py  # Zero-token offline Layer 4 trace grader
+│   └── verify-pi-ui.py        # WSL2/PC headless-browser smoke & screenshot check for Pi web UIs
 ├── tests/                     # Unit & Layer 4 behavioral/contract eval suites
 ├── README.md                  # Human overview & operations
 ├── ARCHITECTURE.md            # Topology & binding ADRs (D-01..D-25)
@@ -82,6 +83,9 @@ nix develop --command sops secrets/pi.yaml
 
 # Re-encrypt after changing keys in .sops.yaml
 nix develop --command sops updatekeys secrets/pi.yaml
+
+# Headless-browser smoke & screenshot check for Pi web UIs (WSL2/PC only; requires local playwright + chromium)
+PI_UI_HOST=<pi-tailnet-host> PI_UI_HERMES_USER=<user> PI_UI_HERMES_PASS=<pass> python3 scripts/verify-pi-ui.py
 ```
 
 ## Rollback & Key-Backup Rules
