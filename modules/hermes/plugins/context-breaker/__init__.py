@@ -88,7 +88,8 @@ def block_message(tokens: int, limit: int, model: str) -> str:
         "Context breaker: this conversation is carrying about %s tokens, over the %s "
         "limit, so the turn was stopped before any model call. A prompt this large is "
         "billed in full on every turn and compression has already failed to shrink it "
-        "once. Run /compress to compact the session, or start a new session and let a "
+        "once. Run /compress to compact the session, or write/resume a task checkpoint "
+        "in /var/lib/hermes/state/tasks/<slug>.md, start a new session, and let a "
         "child read the files it needs. Raise the limit in ~/.hermes/state/"
         "context-breaker.json only if the work genuinely needs it."
         % (f"{tokens:,}", f"{limit:,}")

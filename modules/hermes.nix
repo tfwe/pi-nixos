@@ -247,6 +247,7 @@ in
     "d /var/lib/hermes 0750 hermes hermes -"
     "d /var/lib/hermes/skills-mutable 0750 hermes hermes -"
     "d /var/lib/hermes/state 0750 hermes hermes -"
+    "d /var/lib/hermes/state/tasks 0750 hermes hermes 14d"
     "z /var/lib/hermes 0750 hermes hermes -"
     "z /var/lib/hermes/skills-mutable 0750 hermes hermes -"
     "d /var/lib/hermes-shared 0750 carlo hermes -"

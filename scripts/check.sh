@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-echo "[1/11] Checking for untracked .nix files (flakes ignore untracked files)..."
+echo "[1/13] Checking for untracked .nix files (flakes ignore untracked files)..."
 UNTRACKED_NIX="$(git ls-files --others --exclude-standard -- '*.nix')"
 if [ -n "$UNTRACKED_NIX" ]; then
   echo "FAIL: Untracked .nix files found. Run 'git add' before evaluating:"
@@ -11,7 +11,7 @@ if [ -n "$UNTRACKED_NIX" ]; then
   exit 1
 fi
 
-echo "[2/11] Checking secrets/pi.yaml is SOPS-encrypted and no plaintext keys are tracked (D-03)..."
+echo "[2/13] Checking secrets/pi.yaml is SOPS-encrypted and no plaintext keys are tracked (D-03)..."
 if ! grep -q "^sops:" secrets/pi.yaml; then
   echo "FAIL (D-03): secrets/pi.yaml is missing SOPS metadata and may be plaintext!"
   exit 1
@@ -44,19 +44,19 @@ if ! awk '/sops\.secrets\.supermemory_legacy_machine_id = \{/,/\};/' modules/mem
   exit 1
 fi
 
-echo "[3/11] Checking nix.settings.trusted-users is preserved (D-01)..."
+echo "[3/13] Checking nix.settings.trusted-users is preserved (D-01)..."
 if ! grep -q 'trusted-users.*@wheel' hosts/pi/configuration.nix; then
   echo "FAIL (D-01): hosts/pi/configuration.nix must keep trusted-users = [ \"root\" \"@wheel\" ];"
   exit 1
 fi
 
-echo "[4/11] Checking nixos-hardware raspberry-pi-4 module is not imported (D-02)..."
+echo "[4/13] Checking nixos-hardware raspberry-pi-4 module is not imported (D-02)..."
 if grep -q 'nixos-hardware\.nixosModules\.raspberry-pi-4' flake.nix hosts/pi/configuration.nix; then
   echo "FAIL (D-02): Do not import nixos-hardware.nixosModules.raspberry-pi-4 (triggers QEMU kernel compile)."
   exit 1
 fi
 
-echo "[5/11] Checking no destructive autoFormat/mkfs targets /mnt/ssd (D-09)..."
+echo "[5/13] Checking no destructive autoFormat/mkfs targets /mnt/ssd (D-09)..."
 if git grep -qE 'autoFormat\s*=\s*true' -- '*.nix'; then
   echo "FAIL (D-09): autoFormat = true is forbidden in Nix configs (protects /mnt/ssd)."
   exit 1
@@ -66,13 +66,13 @@ if ! grep -q 'DefaultDependencies = false;' hosts/pi/configuration.nix; then
   exit 1
 fi
 
-echo "[6/11] Checking Samba stays tailnet-only without bind interfaces only (D-10)..."
+echo "[6/13] Checking Samba stays tailnet-only without bind interfaces only (D-10)..."
 if grep -qE 'openFirewall\s*=\s*true|"bind interfaces only"\s*=\s*"yes"' hosts/pi/configuration.nix; then
   echo "FAIL (D-10): Samba must keep openFirewall = false and omit bind interfaces only = yes."
   exit 1
 fi
 
-echo "[7/11] Checking Supermemory module invariants (D-08, D-11, D-12)..."
+echo "[7/13] Checking Supermemory module invariants (D-08, D-11, D-12)..."
 if ! grep -q 'programs\.nix-ld\.enable = true;' modules/memory.nix; then
   echo "FAIL (D-11): modules/memory.nix must enable programs.nix-ld.enable = true for supermemory-server."
   exit 1
@@ -90,7 +90,7 @@ if grep -q 'install\.sh' modules/memory.nix; then
   exit 1
 fi
 
-echo "[8/11] Checking Hermes Managed Mode invariants (D-04, D-05)..."
+echo "[8/13] Checking Hermes Managed Mode invariants (D-04, D-05)..."
 # Issue #8: Hermes services must run as dedicated unprivileged hermes user
 if ! grep -q 'users.users.hermes =' modules/hermes.nix; then
   echo "FAIL (Issue #8): Dedicated unprivileged hermes user missing in modules/hermes.nix"
@@ -121,7 +121,7 @@ if [ "$PLUGINS_FOUND" != "advanced-delegation context-breaker dispatch-envelope-
   exit 1
 fi
 
-echo "[9/11] Checking Drive repo mirror service do not use rclone or target AI-Memory..."
+echo "[9/13] Checking Drive repo mirror service do not use rclone or target AI-Memory..."
 # Check only the new service definitions, not the whole file
 if awk '/systemd\.services\.skills-mutable-drive-sync/,/^  };/' modules/memory.nix | grep -q 'rclone'; then
   echo "FAIL: rclone detected in new drive mirror services (forbidden)"
@@ -166,7 +166,7 @@ if ! python3 modules/ai-mem/ai-mem-repo-sync-drive.py --repo pi-nixos --source .
   exit 1
 fi
 
-echo "[10/11] Checking agy coding lanes, spend breaker, & Persistence Law watchdogs (D-05)..."
+echo "[10/13] Checking agy coding lanes, spend breaker, & Persistence Law watchdogs (D-05)..."
 for pat in 'antigravity-cli-daemon' 'WARN_USD=7' 'HARD_USD=10' 'free-only-openrouter' 'hermes-watchdog' 'hermes-state-snapshot'; do
   if ! grep -q "$pat" modules/watchdogs.nix; then
     echo "FAIL (D-05): modules/watchdogs.nix is missing required setting/unit: $pat"
@@ -178,7 +178,7 @@ if grep -qE 'claude-opus-5-5-medium|openai-main/gpt-6-luna' modules/watchdogs.ni
   exit 1
 fi
 
-echo "[11/11] Checking read-only comms & PhotoPrism invariants (D-06)..."
+echo "[11/13] Checking read-only comms & PhotoPrism invariants (D-06)..."
 for pat in 'whatsapp-spike-listener' 'ARM_READ_ONLY_GUARD=1' 'GMAIL_MODE=draft-only' 'digest-board' 'jobsearch-serve' 'services\.photoprism' 'resume-drive-sync'; do
   if ! grep -qE "$pat" modules/comms.nix; then
     echo "FAIL (D-06): modules/comms.nix is missing required setting/service: $pat"
@@ -190,11 +190,77 @@ if grep -qE 'WHATSAPP_READ_ONLY=0|GMAIL_MODE=send' modules/comms.nix; then
   exit 1
 fi
 
-echo "[12/12] Evaluating aarch64-linux Pi configuration..."
+echo "[12/13] Running unit & harness eval suites (unittest)..."
+python3 -m unittest discover -s modules/hermes/plugins/context-breaker/tests -p 'test_*.py' -q
+python3 -m unittest discover -s tests -p 'test_*.py' -q
+
+echo "[13/13] Evaluating aarch64-linux Pi configuration and NixOS invariants..."
 if [ "${SKIP_NIX_EVAL:-0}" = "1" ]; then
   echo "SKIP: nix eval skipped via SKIP_NIX_EVAL=1"
 else
-  nix eval .#nixosConfigurations.pi.config.system.build.toplevel.drvPath >/dev/null
+  NIX_EVAL_JSON="$(nix eval --json .#nixosConfigurations.pi.config --apply 'cfg: {
+    toplevel = cfg.system.build.toplevel.drvPath;
+    trustedUsers = cfg.nix.settings.trusted-users;
+    nixLd = cfg.programs.nix-ld.enable;
+    sambaOpenFirewall = cfg.services.samba.openFirewall;
+    kernelParams = cfg.boot.kernelParams;
+    supermemoryTimeoutStop = cfg.systemd.services.supermemory.serviceConfig.TimeoutStopSec;
+    rtlDefaultDeps = cfg.systemd.services.rtl9210-usb-reset.unitConfig.DefaultDependencies;
+    hermesUser = cfg.users.users.hermes.isSystemUser;
+    hermesGatewayUser = cfg.systemd.services.hermes-gateway.serviceConfig.User;
+    hermesDashboardUser = cfg.systemd.services.hermes-dashboard.serviceConfig.User;
+    hermesGatewayNoNewPrivs = cfg.systemd.services.hermes-gateway.serviceConfig.NoNewPrivileges;
+    hermesDashboardNoNewPrivs = cfg.systemd.services.hermes-dashboard.serviceConfig.NoNewPrivileges;
+    hermesGatewayUMask = cfg.systemd.services.hermes-gateway.serviceConfig.UMask;
+    hermesDashboardUMask = cfg.systemd.services.hermes-dashboard.serviceConfig.UMask;
+    hermesGatewayAfter = cfg.systemd.services.hermes-gateway.after;
+    hermesDashboardAfter = cfg.systemd.services.hermes-dashboard.after;
+    watchdogOnFailure = cfg.systemd.services.hermes-watchdog.unitConfig.OnFailure;
+    smMachineIdOwner = cfg.sops.secrets.supermemory_legacy_machine_id.owner;
+    wakePcGroup = cfg.sops.templates."wake-pc.env".group;
+    wakePcMode = cfg.sops.templates."wake-pc.env".mode;
+    hermesHomePermsPath = cfg.systemd.paths.hermes-home-perms.pathConfig.PathChanged;
+    hasHermesSharedSync = cfg.systemd.services ? hermes-shared-sync;
+    tmpfilesRules = cfg.systemd.tmpfiles.rules;
+  }')"
+  python3 - "$NIX_EVAL_JSON" <<'PY'
+import json
+import sys
+
+cfg = json.loads(sys.argv[1])
+assert isinstance(cfg["toplevel"], str) and cfg["toplevel"].startswith("/nix/store/"), "invalid toplevel drvPath"
+assert "root" in cfg["trustedUsers"] and "@wheel" in cfg["trustedUsers"], f"trustedUsers={cfg['trustedUsers']}"
+assert cfg["nixLd"] is True, "programs.nix-ld.enable must be true"
+assert cfg["sambaOpenFirewall"] is False, "services.samba.openFirewall must be false"
+assert "usb-storage.quirks=0bda:9210:u" in cfg["kernelParams"], "missing RTL9210 UAS quirk"
+assert cfg["supermemoryTimeoutStop"] == 60, f"supermemory TimeoutStopSec={cfg['supermemoryTimeoutStop']}"
+assert cfg["rtlDefaultDeps"] is False, "rtl9210-usb-reset DefaultDependencies must be false"
+assert cfg["hermesUser"] is True, "users.users.hermes must be a system user"
+assert cfg["hermesGatewayUser"] == "hermes", f"hermes-gateway User={cfg['hermesGatewayUser']}"
+assert cfg["hermesDashboardUser"] == "hermes", f"hermes-dashboard User={cfg['hermesDashboardUser']}"
+assert cfg["hermesGatewayNoNewPrivs"] is True, "hermes-gateway NoNewPrivileges must be true"
+assert cfg["hermesDashboardNoNewPrivs"] is True, "hermes-dashboard NoNewPrivileges must be true"
+assert cfg["hermesGatewayUMask"] == "0027", f"hermes-gateway UMask={cfg['hermesGatewayUMask']}"
+assert cfg["hermesDashboardUMask"] == "0027", f"hermes-dashboard UMask={cfg['hermesDashboardUMask']}"
+assert "supermemory.service" in cfg["hermesGatewayAfter"], "hermes-gateway must order after supermemory.service"
+assert "supermemory.service" in cfg["hermesDashboardAfter"], "hermes-dashboard must order after supermemory.service"
+assert "watchdog-alert@%n.service" in cfg["watchdogOnFailure"], "hermes-watchdog missing OnFailure watchdog-alert"
+assert cfg["smMachineIdOwner"] == "carlo", f"smMachineIdOwner={cfg['smMachineIdOwner']}"
+assert cfg["wakePcGroup"] == "hermes" and cfg["wakePcMode"] == "0440", "wake-pc.env must be group hermes mode 0440"
+assert cfg["hermesHomePermsPath"] == "/var/lib/hermes", "hermes-home-perms must watch /var/lib/hermes"
+assert cfg["hasHermesSharedSync"] is True, "hermes-shared-sync service missing"
+
+rules = cfg["tmpfilesRules"]
+for exact in (
+    "d /var/lib/hermes/state/tasks 0750 hermes hermes 14d",
+    "z /var/lib/hermes 0750 hermes hermes -",
+    "e /var/lib/hermes/cache/pruned 0750 hermes hermes 2d",
+    "e /var/lib/hermes/cache/terminal-output 0750 hermes hermes 2d",
+):
+    assert exact in rules, f"missing tmpfiles rule: {exact}"
+for prefix in ("L+ /var/lib/hermes/.ignore ", "L+ /var/lib/hermes/.managed "):
+    assert any(r.startswith(prefix) for r in rules), f"missing tmpfiles rule prefix: {prefix}"
+PY
 fi
 
 # sops-recipient-parity: ensure secrets/pi.yaml retains every age recipient declared in .sops.yaml
@@ -319,6 +385,22 @@ if ! grep -q 'z /var/lib/hermes 0750 hermes hermes' modules/hermes.nix \
 fi
 if ! grep -q 'PermissionError' modules/ai-mem/ai-mem-repo-sync-drive.py; then
   echo "FAIL (D-20): modules/ai-mem/ai-mem-repo-sync-drive.py must fail loudly on PermissionError" >&2
+  exit 1
+fi
+
+# [ratchet D-21] Layer 1-4 harness evals, context-breaker + ai-mem tests, and task checkpoints
+for req in \
+  scripts/eval-hermes-traces.py \
+  modules/hermes/plugins/context-breaker/tests/test_context_breaker.py \
+  tests/test_ai_mem.py \
+  tests/test_harness_evals.py; do
+  if [ ! -f "$req" ]; then
+    echo "FAIL (D-21): Missing required harness artifact: $req" >&2
+    exit 1
+  fi
+done
+if ! grep -q '/var/lib/hermes/state/tasks/' modules/hermes/SOUL.md; then
+  echo "FAIL (D-21): modules/hermes/SOUL.md must document /var/lib/hermes/state/tasks/ checkpoints" >&2
   exit 1
 fi
 

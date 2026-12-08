@@ -1,8 +1,8 @@
 name: CI
 
 # PR-only workflow: the gate runs on pushes to the default branch and on every
-# pull request. check.sh is the source of truth for repo invariants (D-01..D-13);
-# CI executes it on a fresh x86_64 runner plus pytest for the Hermes plugins.
+# pull request. check.sh is the source of truth for repo invariants (D-01..D-21);
+# CI executes it on a fresh x86_64 runner plus pytest for plugins and harness evals.
 on:
   push:
     branches: [main] # matches the default branch (git symbolic-ref refs/remotes/origin/HEAD)
@@ -47,7 +47,7 @@ jobs:
           tar -xzf "$f" gitleaks
           ./gitleaks git --redact --verbose
 
-      - name: Full repo checks (incl. aarch64-linux nix eval, [1/11]-[11/11])
+      - name: Full repo checks (incl. aarch64-linux nix eval invariants, [1/13]-[13/13])
         run: ./scripts/check.sh
 
       - name: Set up Python 3.14 (hermes-agent core requires >=3.11,<3.15)
@@ -55,7 +55,7 @@ jobs:
         with:
           python-version: '3.14'
 
-      - name: Plugin tests (pytest on dispatch-envelope-gate + advanced-delegation + local-supermemory)
+      - name: Plugin & harness eval tests (pytest on plugins + tests/)
         run: |
           set -euo pipefail
           # Test the plugins against the exact hermes-agent revision the flake pins,
@@ -71,3 +71,5 @@ jobs:
           /tmp/hermes-agent/.venv/bin/python -m pytest modules/hermes/plugins/dispatch-envelope-gate -q
           /tmp/hermes-agent/.venv/bin/python -m pytest modules/hermes/plugins/advanced-delegation -q
           /tmp/hermes-agent/.venv/bin/python -m pytest modules/hermes/plugins/local-supermemory -q
+          /tmp/hermes-agent/.venv/bin/python -m pytest modules/hermes/plugins/context-breaker -q
+          /tmp/hermes-agent/.venv/bin/python -m pytest tests -q

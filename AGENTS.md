@@ -11,6 +11,7 @@
 | Verify any change before commit or deploy | `./scripts/check.sh` |
 | Edit Pi 4 OS, networking, swap, or mounts | `hosts/pi/configuration.nix` |
 | Edit flake inputs, outputs, or WSL2 devShell | `flake.nix` |
+| Run offline trace grader or Layer 4 behavioral evals | `scripts/eval-hermes-traces.py`, `tests/` |
 
 ## Hard Blast-Radius Rules
 
@@ -47,6 +48,7 @@ nix develop --command nixos-rebuild switch \
 - **Test risky changes first:** Use `nixos-rebuild test` before `switch` for anything touching mounts, firewall, Tailscale, or SSH.
 - **Ratchet every gotcha:** When you hit a real failure mode, add 1 row to `ARCHITECTURE.md` (ADRs) and 1 assertion to `scripts/check.sh` in the same commit.
 - **PR verification task lists:** Include a GitHub Markdown task list (`- [x]` / `- [ ]`) under `## Verification` in every PR body (and under `## Acceptance Criteria` in tracking issues) so GitHub tracks task completion natively.
+- **Fresh-context semantic review:** Before opening or merging a PR, run an independent fresh-context review of `git diff main` (cross-file consistency, systemd ordering/tmpfiles, SOPS Tier 1 hygiene, ADR parity, and test coverage) rather than relying solely on the author turn.
 
 ## WSL2 Build Host & Secret-Handling Guardrails
 
