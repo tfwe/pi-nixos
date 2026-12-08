@@ -31,7 +31,7 @@ Project-specific coding rules, skills, and `check.sh` gates live inside each pro
 
 - **Stage 0 — Base OS & Deploy Pipeline (Complete):** NixOS 26.11 on 58G SD card, SSH, Tailscale, `zramSwap`, `sops-nix`, remote deploy. Legacy Debian 13 (trixie) SD card kept untouched as physical rollback.
 - **Stage 1 — SSD, SMB & Memory Hub (Complete):** `/mnt/ssd` mounted (`nofail` + `rtl9210-usb-reset`), tailnet-only `samba-smbd`, local `supermemory` (`:6767`), and `ai-mem-ingest` / `ai-mem-publish` / `supermemory-backup` timers live.
-- **Stage 2 — Hermes Managed Mode & Guardrails (Complete):** `hermes-gateway` (Telegram connected), `hermes-dashboard` (`0.0.0.0:9119`, tailnet-only + basic auth), `SOUL.md` (33 lines, `<= 100`), read-only `skills-core/`, Git-backed `/var/lib/hermes/skills-mutable/`, 3 active plugins (`dispatch-envelope-gate`, `context-breaker`, `advanced-delegation`), `sops-nix` `/var/lib/hermes/.env`, `antigravity-cli-daemon` unit (`ConditionPathExists`-gated), and `$7/mo` warn / `$10/mo` hard `api-spend-breaker` live.
+- **Stage 2 — Hermes Managed Mode & Guardrails (Complete):** `hermes-gateway` (Telegram connected), `hermes-dashboard` (`0.0.0.0:9119`, tailnet-only + basic auth), `SOUL.md` (37 lines, `<= 100`), read-only `skills-core/`, Git-backed `/var/lib/hermes/skills-mutable/`, 4 active plugins (`dispatch-envelope-gate`, `context-breaker`, `advanced-delegation`, `local-supermemory`), `sops-nix` `/var/lib/hermes/.env`, `antigravity-cli-daemon` unit (`ConditionPathExists`-gated), and `$7/mo` warn / `$10/mo` hard `api-spend-breaker` live.
 - **Stage 3 — Comms, Watchdogs & Cutover (In Progress — 3.1 + watchdogs live):** `photoprism` live on `/mnt/ssd/photos`; `whatsapp-spike-listener` (`WHATSAPP_READ_ONLY=1`, `ARM_READ_ONLY_GUARD=1`), `digest-board` (`GMAIL_MODE=draft-only`), `jobsearch-serve`, and `resume-drive-sync` declared (`ConditionPathExists`-gated); `hermes-watchdog` & `hermes-state-snapshot` live. Remaining for `#7`: stage user-home scripts, verify clean cold reboot + 48h burn-in under `$10/mo`, and retire Debian 13 SD card.
 
 ## Repository Layout
@@ -45,15 +45,18 @@ Project-specific coding rules, skills, and `check.sh` gates live inside each pro
 ├── hosts/pi/configuration.nix # Pi 4B base, extlinux, /mnt/ssd, zramSwap, Samba, Tailscale, sops-nix
 ├── modules/
 │   ├── ai-mem/                # Python ingest/publish/backup scripts for Supermemory
-│   ├── hermes/                # Lean SOUL.md (33 lines) & 3 active plugins
+│   ├── hermes/                # Lean SOUL.md (37 lines) & 4 active plugins
 │   ├── memory.nix             # Supermemory (:6767) + ai-mem & backup timers
 │   ├── hermes.nix             # Hermes Managed Mode (gateway, dashboard, skills-core, skills-mutable)
 │   ├── watchdogs.nix          # agy daemon, $7/$10 api-spend-breaker, hermes-watchdog, state-snapshot
 │   └── comms.nix              # Read-only WhatsApp, digest-board, jobsearch-serve, PhotoPrism, resume sync
 ├── skills-core/               # Immutable NixOS-managed core skills
-├── scripts/check.sh           # Pre-commit & pre-deploy invariant + nix eval gate
+├── scripts/
+│   ├── check.sh               # Pre-commit & pre-deploy invariant + nix eval gate
+│   └── eval-hermes-traces.py  # Zero-token offline Layer 4 trace grader
+├── tests/                     # Unit & Layer 4 behavioral/contract eval suites
 ├── README.md                  # Human overview & operations
-├── ARCHITECTURE.md            # Topology & binding ADRs (D-01..D-13)
+├── ARCHITECTURE.md            # Topology & binding ADRs (D-01..D-21)
 └── AGENTS.md                  # Strict machine-facing rules for coding agents
 ```
 
