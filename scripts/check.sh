@@ -227,6 +227,16 @@ if [[ -n "$NET_LEAKS" ]]; then
   exit 1
 fi
 
+# [ratchet D-14] local-supermemory native list tool + no stale sm-search in Hermes prompts
+if ! grep -q 'TOOL_LIST = "supermemory_list"' modules/hermes/plugins/local-supermemory/provider.py; then
+  echo "FAIL (D-14): modules/hermes/plugins/local-supermemory/provider.py must expose supermemory_list" >&2
+  exit 1
+fi
+if grep -q 'sm-search' modules/hermes/SOUL.md skills-core/supermemory/SKILL.md; then
+  echo "FAIL (D-14): Remove stale sm-search CLI references from SOUL.md and skills-core/supermemory/SKILL.md (use native plugin tools)" >&2
+  exit 1
+fi
+
 # [ratchet D-15] wake-pc read-only --status mode + hermes group access
 if ! grep -q -- '--status' modules/wol.nix; then
   echo "FAIL (D-15): modules/wol.nix must support read-only wake-pc --status" >&2

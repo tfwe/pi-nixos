@@ -1,7 +1,7 @@
 """Local Supermemory memory provider: stdlib-only HTTP client for a self-hosted
 supermemory server (the ``drive-ai-memory`` container).
 
-Exposes two native tools -- ``supermemory_search`` / ``supermemory_save`` -- plus
+Exposes three native tools -- ``supermemory_search`` / ``supermemory_list`` / ``supermemory_save`` -- plus
 pre-turn recall via ``prefetch()``. Deliberately zero-dependency: ``urllib`` +
 ``json`` only. No cloud API, no pip SDK, no embeddings, no reranking, no SQLite
 session store, and no noisy per-turn auto-capture (``sync_turn`` is a no-op).
@@ -32,7 +32,9 @@ PROVIDER_NAME = "local-supermemory"
 DEFAULT_BASE_URL = "http://127.0.0.1:6767"
 DEFAULT_CONTAINER_TAG = "drive-ai-memory"
 TOOL_SEARCH = "supermemory_search"
+TOOL_LIST = "supermemory_list"
 TOOL_SAVE = "supermemory_save"
+LIST_SNIPPET_CHARS = 240
 SEARCH_TIMEOUT_S = 3.0
 TOOL_TIMEOUT_S = 5.0
 MAX_LIMIT = 20
@@ -217,6 +219,34 @@ class LocalSupermemoryProvider(MemoryProvider):
                 },
             },
             {
+                "name": TOOL_LIST,
+                "description": (
+                    "List stored memories in the local memory server ordered newest-first "
+                    "by createdAt. Use this for recency or inventory questions "
+                    "(e.g. 'what is the most recent thing in your memory?')."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum items to return (1-20, default 10).",
+                            "minimum": 1,
+                            "maximum": MAX_LIMIT,
+                        },
+                        "page": {
+                            "type": "integer",
+                            "description": "1-based page number (default 1).",
+                            "minimum": 1,
+                        },
+                        "include_content": {
+                            "type": "boolean",
+                            "description": "Include a short text snippet for each entry (default false).",
+                        },
+                    },
+                },
+            },
+            {
                 "name": TOOL_SAVE,
                 "description": (
                     "Save a durable, user-relevant fact to the local memory server. "
@@ -239,6 +269,8 @@ class LocalSupermemoryProvider(MemoryProvider):
     def handle_tool_call(self, tool_name: str, args: dict[str, Any], **kwargs) -> str:
         if tool_name == TOOL_SEARCH:
             return self._tool_search(args or {})
+        if tool_name == TOOL_LIST:
+            return self._tool_list(args or {})
         if tool_name == TOOL_SAVE:
             return self._tool_save(args or {})
         return json.dumps({"ok": False, "error": f"unknown tool: {tool_name}"})
@@ -258,6 +290,61 @@ class LocalSupermemoryProvider(MemoryProvider):
             logger.warning("supermemory_search failed: %s", exc)
             return json.dumps({"ok": False, "error": f"search failed: {exc}"})
         return json.dumps({"ok": True, "count": len(texts), "results": texts})
+
+    def _tool_list(self, args: dict[str, Any]) -> str:
+        try:
+            limit = int(args.get("limit") or 10)
+        except (TypeError, ValueError):
+            limit = 10
+        limit = max(1, min(limit, MAX_LIMIT))
+        try:
+            page = int(args.get("page") or 1)
+        except (TypeError, ValueError):
+            page = 1
+        page = max(1, page)
+        include_content = bool(args.get("include_content", False))
+        try:
+            data = self._post(
+                "/v3/documents/list",
+                {
+                    "containerTags": [self._container_tag()],
+                    "limit": limit,
+                    "page": page,
+                    "includeContent": include_content,
+                },
+                TOOL_TIMEOUT_S,
+            )
+        except _TRANSPORT_ERRORS as exc:
+            logger.warning("supermemory_list failed: %s", exc)
+            return json.dumps({"ok": False, "error": f"list failed: {exc}"})
+        raw_items = data.get("memories") if isinstance(data, dict) else None
+        if not isinstance(raw_items, list):
+            raw_items = []
+        raw_items = sorted(
+            (m for m in raw_items if isinstance(m, dict)),
+            key=lambda m: str(m.get("createdAt") or ""),
+            reverse=True,
+        )
+        items: list[dict[str, Any]] = []
+        for m in raw_items[:limit]:
+            meta = m.get("metadata") if isinstance(m.get("metadata"), dict) else {}
+            entry: dict[str, Any] = {
+                "createdAt": m.get("createdAt"),
+                "file_name": meta.get("file_name"),
+                "customId": m.get("customId"),
+            }
+            if include_content:
+                raw_txt = ""
+                for key in _RESULT_KEYS:
+                    val = m.get(key)
+                    if isinstance(val, str) and val.strip():
+                        raw_txt = val.strip()
+                        break
+                if len(raw_txt) > LIST_SNIPPET_CHARS:
+                    raw_txt = raw_txt[:LIST_SNIPPET_CHARS].rstrip() + "..."
+                entry["snippet"] = raw_txt
+            items.append(entry)
+        return json.dumps({"ok": True, "count": len(items), "page": page, "items": items})
 
     def _tool_save(self, args: dict[str, Any]) -> str:
         context = self._agent_context
@@ -320,8 +407,7 @@ class LocalSupermemoryProvider(MemoryProvider):
 
     def system_prompt_block(self) -> str:
         return (
-            "You have a local memory server via supermemory_search and supermemory_save. "
-            "Use supermemory_search to recall durable facts about the user or past work "
-            "before answering from memory, and supermemory_save to store durable, "
-            "user-relevant facts (never secrets or ephemeral chatter)."
+            "You have a local memory server via supermemory_search, supermemory_list, and supermemory_save. "
+            "Use supermemory_search for topic recall, supermemory_list for recency/inventory questions, "
+            "and supermemory_save to store durable, user-relevant facts (never secrets or ephemeral chatter)."
         )

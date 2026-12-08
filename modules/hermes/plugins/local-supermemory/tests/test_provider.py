@@ -22,6 +22,7 @@ from local_supermemory_plugin.provider import (
     DEFAULT_BASE_URL,
     DEFAULT_CONTAINER_TAG,
     LocalSupermemoryProvider,
+    TOOL_LIST,
     TOOL_SAVE,
     TOOL_SEARCH,
 )
@@ -104,12 +105,12 @@ def test_initialize_records_agent_context():
 
 def test_tool_schemas():
     schemas = LocalSupermemoryProvider().get_tool_schemas()
-    assert [s["name"] for s in schemas] == [TOOL_SEARCH, TOOL_SAVE]
+    assert [s["name"] for s in schemas] == [TOOL_SEARCH, TOOL_LIST, TOOL_SAVE]
     for schema in schemas:
         assert schema["parameters"]["type"] == "object"
         assert schema["description"]
     assert schemas[0]["parameters"]["required"] == ["query"]
-    assert schemas[1]["parameters"]["required"] == ["content"]
+    assert schemas[2]["parameters"]["required"] == ["content"]
 
 
 # -- supermemory_search ---------------------------------------------------------------
@@ -353,7 +354,7 @@ def test_sync_turn_is_a_noop(monkeypatch):
 
 def test_system_prompt_block_mentions_both_tools():
     block = LocalSupermemoryProvider().system_prompt_block()
-    assert TOOL_SEARCH in block and TOOL_SAVE in block
+    assert TOOL_SEARCH in block and TOOL_LIST in block and TOOL_SAVE in block
 
 
 def test_shutdown_clears_recall_state():
@@ -361,3 +362,78 @@ def test_shutdown_clears_recall_state():
     provider._last_recall = RecallStatus(provider_label="local-supermemory", count=1)
     provider.shutdown()
     assert provider.recall_status() is None
+# -- supermemory_list -----------------------------------------------------------------------
+
+
+def test_list_tool_sorts_newest_first_and_extracts_metadata(monkeypatch):
+    captured = {}
+
+    def fake_urlopen(request, timeout=None):
+        captured["url"] = request.full_url
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        return _FakeResponse({
+            "memories": [
+                {
+                    "createdAt": "2026-12-05T10:00:00Z",
+                    "customId": "drive:old",
+                    "metadata": {"file_name": "older.md"},
+                    "content": "old body",
+                },
+                {
+                    "createdAt": "2026-12-07T06:14:14Z",
+                    "customId": "drive:new",
+                    "metadata": {"file_name": "newest.md"},
+                    "content": "newest body",
+                },
+            ]
+        })
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    provider = LocalSupermemoryProvider()
+    res = json.loads(provider.handle_tool_call(TOOL_LIST, {"limit": 5, "page": 1}))
+    assert res["ok"] is True
+    assert res["count"] == 2
+    assert captured["url"] == f"{DEFAULT_BASE_URL}/v3/documents/list"
+    assert captured["body"] == {
+        "containerTags": [DEFAULT_CONTAINER_TAG],
+        "limit": 5,
+        "page": 1,
+        "includeContent": False,
+    }
+    assert [i["file_name"] for i in res["items"]] == ["newest.md", "older.md"]
+    assert "snippet" not in res["items"][0]
+
+
+def test_list_tool_include_content_truncates_snippet(monkeypatch):
+    long_text = "x" * 400
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=None: _FakeResponse({
+            "memories": [
+                {"createdAt": "2026-12-07T06:14:14Z", "customId": "doc:1", "content": long_text}
+            ]
+        }),
+    )
+    provider = LocalSupermemoryProvider()
+    res = json.loads(provider.handle_tool_call(TOOL_LIST, {"include_content": True}))
+    assert res["ok"] is True
+    assert res["items"][0]["snippet"].endswith("...")
+    assert len(res["items"][0]["snippet"]) <= 243
+
+
+def test_list_tool_handles_empty_and_transport_error(monkeypatch):
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda req, timeout=None: _FakeResponse({"memories": []})
+    )
+    provider = LocalSupermemoryProvider()
+    empty = json.loads(provider.handle_tool_call(TOOL_LIST, {}))
+    assert empty == {"ok": True, "count": 0, "page": 1, "items": []}
+
+    def boom(request, timeout=None):
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    err = json.loads(provider.handle_tool_call(TOOL_LIST, {}))
+    assert err["ok"] is False
+    assert "list failed" in err["error"]
