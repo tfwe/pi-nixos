@@ -15,3 +15,7 @@ description: How to inspect services, ports, storage, packages, and custody boun
    - Service secrets are decrypted at boot by `sops-nix` into `/run/secrets/` with `0400` permissions. Never dump or extract plaintext credentials, and never search `/nix/store/` for passwords.
    - `pi-nixos` and `gh` authentication intentionally live on WSL2, not on the Pi.
    - Never mount, read, or modify the legacy Debian 13 SD card (physical rollback).
+5. **Local PC inference self-triage:**
+   - On `strata-qwen4` or `lmstudio-local` connection errors, empty models, or stream stalls, run `local-llm-status` (zero-token, read-only) immediately instead of guessing IPs or probing `/run/secrets/`.
+   - Pass `local-llm-status --probe-chat` only when `/v1/models` returns loaded models but chat completions appear stalled.
+   - Report the returned classification (`ok`, `pc_offline`, `port_refused`, `models_empty`, `chat_stalled`) and fall back to cloud/OpenRouter.

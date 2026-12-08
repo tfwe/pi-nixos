@@ -676,4 +676,20 @@ if git grep -qE 'playwright|chromium|google-chrome|puppeteer' -- hosts/pi/config
 fi
 PI_UI_HOST=pi.example.invalid python3 scripts/verify-pi-ui.py --dry-run >/dev/null
 
+# [ratchet Issue #79] Zero-token local-llm-status self-triage CLI, fail-fast timeouts, & docs/golden coverage
+for req in \
+  modules/hermes/local-llm-status.py \
+  tests/test_local_llm_status.py; do
+  if [ ! -f "$req" ]; then
+    echo "FAIL (Issue #79): Missing required local-llm-status artifact: $req" >&2
+    exit 1
+  fi
+done
+if ! grep -q 'local-llm-status' modules/hermes.nix \
+  || ! grep -q 'local-llm-status' skills-core/pi-nixos-host/SKILL.md \
+  || ! grep -q 'local-llm-self-triage' tests/golden_cases.json; then
+  echo "FAIL (Issue #79): local-llm-status must be wired in modules/hermes.nix, skills-core/pi-nixos-host/SKILL.md, and tests/golden_cases.json" >&2
+  exit 1
+fi
+
 echo "ALL CHECKS PASSED."

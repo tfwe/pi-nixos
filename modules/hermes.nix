@@ -44,6 +44,13 @@ let
   '';
   hermesManaged = pkgs.writeText "hermes-managed" "nixos\n";
 
+  # Issue #79: Zero-token, read-only local PC LLM self-triage CLI.
+  localLlmStatus = pkgs.writeShellScriptBin "local-llm-status" ''
+    set -euo pipefail
+    export LOCAL_LLM_STATUS_ENV="''${LOCAL_LLM_STATUS_ENV:-${config.sops.templates."local-llm-status.env".path}}"
+    exec ${pkgs.python3}/bin/python3 ${./hermes/local-llm-status.py} "$@"
+  '';
+
   # Issue #60 (D-24): Kernel-level systemd mount-namespace sandboxing for
   # Hermes runtime daemons. Everything except /var/lib/hermes (and PrivateTmp)
   # is read-only; /home, /root, and /run/user are completely hidden.
@@ -60,7 +67,7 @@ let
 
 in
 {
-  environment.systemPackages = [ hermesPkg ];
+  environment.systemPackages = [ hermesPkg localLlmStatus ];
 
   nix.registry.nixpkgs.flake = inputs.nixpkgs;
 
@@ -84,6 +91,9 @@ in
   
 ## Wake-on-LAN (PC)
 - Command: `wake-pc --status` (read-only SSH reachability check; never sends a magic packet); `wake-pc` (sends magic packet using SOPS-managed network config and waits for PC WSL2 SSH; pass `--no-wait` to return immediately).
+
+## Local PC Inference
+- Command: `local-llm-status` (zero-token, read-only check of `wake-pc --status` + `GET /v1/models` on `strata-qwen4` `:8081` and `lmstudio-local` `:1234`; classifies `ok`, `pc_offline`, `port_refused`, `models_empty`, `chat_stalled`). Pass `--probe-chat` only when diagnosing a suspected stream stall.
 '';
 
   users.groups.hermes = {};
@@ -116,6 +126,18 @@ in
     mode = "0400";
     content = ''
       LM_BASE_URL=http://${config.sops.placeholder.lmstudio_tailscale_ip}:1234/v1
+    '';
+  };
+
+  sops.templates."local-llm-status.env" = {
+    owner = "carlo";
+    group = "hermes";
+    mode = "0440";
+    content = ''
+      STRATA_ARBITER_URL=http://${config.sops.placeholder.strata_arbiter_tailscale_ip}:8081/v1
+      LMSTUDIO_URL=http://${config.sops.placeholder.lmstudio_tailscale_ip}:1234/v1
+      PC_TAILSCALE_IP=${config.sops.placeholder.pc_tailscale_ip}
+      PC_SSH_PORT=${config.sops.placeholder.pc_ssh_port}
     '';
   };
 
@@ -158,7 +180,7 @@ in
         api: http://${config.sops.placeholder.strata_arbiter_tailscale_ip}:8081/v1
         api_key: "strata-local"
         transport: chat_completions
-        request_timeout_seconds: 3600
+        request_timeout_seconds: 120
         default_model: qwen4-35b-a3b-balanced
         models:
           qwen4-35b-a3b-balanced:
@@ -228,12 +250,16 @@ in
                   model: z-ai/glm-5.3
 
             - name: lmstudio-local
-              description: "Local LM Studio on Windows PC via Tailscale (no API costs, private). Models: ternary-bonsai-2-9b, ornith-1.5-35b-a3b-apex-i-nanoplus, swift-1.5-qwen3.8-27b-uncensored-mtp-val-apex-i-nanoplus-v3, ornith-1.5-9b-uncensored, text-embedding-nomic-embed-text-v1.5"
-              limits: "Local inference only; no internet required; all models run on Windows PC GPU"
+              description: "Local LM Studio on Windows PC via llm-arbiter (:8081, no API costs, private). Models: ternary-bonsai-2-9b, ornith-1.5-35b-a3b-apex-i-nanoplus, swift-1.5-qwen3.8-27b-uncensored-mtp-val-apex-i-nanoplus-v3, ornith-1.5-9b-uncensored, text-embedding-nomic-embed-text-v1.5"
+              limits: "Local inference only via llm-arbiter; falls back to free OpenRouter on outage or stall"
               provider: openai
               model: ternary-bonsai-2-9b
-              base_url: http://${config.sops.placeholder.lmstudio_tailscale_ip}:1234/v1
-              api_key: "not-needed"
+              base_url: http://${config.sops.placeholder.strata_arbiter_tailscale_ip}:8081/v1
+              api_key: "strata-local"
+              request_timeout_seconds: 120
+              fallback_providers:
+                - provider: openrouter
+                  model: nvidia/nemotron-3-ultra-550b-a55b:free
 
     file_read_max_chars: 20000
 
