@@ -252,6 +252,12 @@ else
     snapshotUMask = cfg.systemd.services.hermes-state-snapshot.serviceConfig.UMask;
     snapshotNoNewPrivs = cfg.systemd.services.hermes-state-snapshot.serviceConfig.NoNewPrivileges;
     snapshotOnFailure = cfg.systemd.services.hermes-state-snapshot.unitConfig.OnFailure;
+    spendBreakerUser = cfg.systemd.services.api-spend-breaker.serviceConfig.User;
+    spendBreakerGroup = cfg.systemd.services.api-spend-breaker.serviceConfig.Group;
+    spendBreakerUMask = cfg.systemd.services.api-spend-breaker.serviceConfig.UMask;
+    spendBreakerNoNewPrivs = cfg.systemd.services.api-spend-breaker.serviceConfig.NoNewPrivileges;
+    spendBreakerOnFailure = cfg.systemd.services.api-spend-breaker.unitConfig.OnFailure;
+    spendBreakerCreds = cfg.systemd.services.api-spend-breaker.serviceConfig.LoadCredential;
     smMachineIdOwner = cfg.sops.secrets.supermemory_legacy_machine_id.owner;
     wakePcGroup = cfg.sops.templates."wake-pc.env".group;
     wakePcMode = cfg.sops.templates."wake-pc.env".mode;
@@ -286,6 +292,13 @@ assert cfg["snapshotGroup"] == "hermes", f"hermes-state-snapshot Group={cfg['sna
 assert cfg["snapshotUMask"] == "0027", f"hermes-state-snapshot UMask={cfg['snapshotUMask']}"
 assert cfg["snapshotNoNewPrivs"] is True, "hermes-state-snapshot NoNewPrivileges must be true"
 assert "watchdog-alert@%n.service" in cfg["snapshotOnFailure"], "hermes-state-snapshot missing OnFailure watchdog-alert"
+assert cfg["spendBreakerUser"] == "hermes", f"api-spend-breaker User={cfg['spendBreakerUser']}"
+assert cfg["spendBreakerGroup"] == "hermes", f"api-spend-breaker Group={cfg['spendBreakerGroup']}"
+assert cfg["spendBreakerUMask"] == "0027", f"api-spend-breaker UMask={cfg['spendBreakerUMask']}"
+assert cfg["spendBreakerNoNewPrivs"] is True, "api-spend-breaker NoNewPrivileges must be true"
+assert "watchdog-alert@%n.service" in cfg["spendBreakerOnFailure"], "api-spend-breaker missing OnFailure watchdog-alert"
+assert any(c.startswith("telegram_chat_id:") for c in cfg["spendBreakerCreds"]), "api-spend-breaker missing telegram_chat_id LoadCredential"
+assert any(c.startswith("supermemory_openai_api_key:") for c in cfg["spendBreakerCreds"]), "api-spend-breaker missing supermemory_openai_api_key LoadCredential"
 assert cfg["smMachineIdOwner"] == "carlo", f"smMachineIdOwner={cfg['smMachineIdOwner']}"
 assert cfg["wakePcGroup"] == "hermes" and cfg["wakePcMode"] == "0440", "wake-pc.env must be group hermes mode 0440"
 assert cfg["hermesHomePermsPath"] == "/var/lib/hermes", "hermes-home-perms must watch /var/lib/hermes"
@@ -456,6 +469,25 @@ for req in \
 done
 if ! grep -q 'hermes-state-snapshot.py' modules/watchdogs.nix; then
   echo "FAIL (D-22): modules/watchdogs.nix must run hermes-state-snapshot.py" >&2
+  exit 1
+fi
+
+# [ratchet D-23] api-spend-breaker closed loop (hermes perms, ingestion, alerts, runtime enforcement)
+for req in \
+  modules/watchdogs/api-spend-breaker.py \
+  tests/test_spend_breaker.py; do
+  if [ ! -f "$req" ]; then
+    echo "FAIL (D-23): Missing required spend-breaker artifact: $req" >&2
+    exit 1
+  fi
+done
+if ! grep -q 'api-spend-breaker.py' modules/watchdogs.nix; then
+  echo "FAIL (D-23): modules/watchdogs.nix must run api-spend-breaker.py" >&2
+  exit 1
+fi
+if ! grep -q 'spend-breaker-mode' modules/hermes/plugins/context-breaker/__init__.py \
+  || ! grep -q 'spend-breaker-mode' modules/hermes/plugins/dispatch-envelope-gate/gate.py; then
+  echo "FAIL (D-23): context-breaker and dispatch-envelope-gate must enforce spend-breaker-mode" >&2
   exit 1
 fi
 

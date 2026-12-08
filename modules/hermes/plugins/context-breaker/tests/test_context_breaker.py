@@ -124,6 +124,85 @@ class ContextBreakerTests(unittest.TestCase):
             res = cb._hook(session_id="sess-err", conversation_history=[])
         self.assertIsNone(res)
 
+    def test_spend_breaker_blocks_paid_and_allows_free_and_local_models(self) -> None:
+        (self.hermes_home / "config.yaml").write_text(
+            "\n".join(
+                [
+                    "providers:",
+                    "  strata-qwen4:",
+                    "    api: http://127.0.0.1:8081/v1",
+                    '    api_key: "strata-local"',
+                    "    default_model: qwen4-35b-a3b-balanced",
+                    "    models:",
+                    "      qwen4-35b-a3b-balanced:",
+                    "        context_length: 131072",
+                    "delegation:",
+                    "  backends:",
+                    "    model_map:",
+                    "      options:",
+                    "        - name: lmstudio-local",
+                    "          provider: openai",
+                    "          model: ternary-bonsai-2-9b",
+                    "          base_url: http://localhost:1234/v1",
+                    '          api_key: "not-needed"',
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        mode_file = self.hermes_home / "state" / "spend-breaker-mode"
+        mode_file.write_text("free-only-openrouter\n", encoding="utf-8")
+
+        # Paid model is blocked before any LLM call and logged.
+        res_paid = cb._hook(
+            session_id="sess-paid",
+            conversation_history=[{"role": "user", "content": "hi"}],
+            model="z-ai/glm-5.3",
+        )
+        self.assertIsInstance(res_paid, dict)
+        self.assertEqual(res_paid["action"], "block")
+        self.assertIn("free-only-openrouter", res_paid["message"])
+        spend_log = self.hermes_home / "logs" / "spend-breaker.jsonl"
+        self.assertTrue(spend_log.exists())
+
+        # :free and local models are allowed.
+        for allowed in (
+            "upstage/solar-mini4:free",
+            "google/gemma-4-31b-it:free",
+            "qwen4-35b-a3b-balanced",
+            "ternary-bonsai-2-9b",
+        ):
+            self.assertIsNone(
+                cb._hook(
+                    session_id="sess-free",
+                    conversation_history=[{"role": "user", "content": "hi"}],
+                    model=allowed,
+                ),
+                f"Expected {allowed} to be allowed under spend-breaker-mode",
+            )
+
+        # Dry-run lets paid model through while logging would_block.
+        dry_file = self.hermes_home / "state" / "spend-breaker-dry-run"
+        dry_file.touch()
+        self.assertIsNone(
+            cb._hook(
+                session_id="sess-dry-spend",
+                conversation_history=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-oss-20b",
+            )
+        )
+        dry_file.unlink()
+
+        # Removing mode file immediately re-allows paid model.
+        mode_file.unlink()
+        self.assertIsNone(
+            cb._hook(
+                session_id="sess-cleared",
+                conversation_history=[{"role": "user", "content": "hi"}],
+                model="z-ai/glm-5.3",
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

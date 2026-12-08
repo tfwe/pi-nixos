@@ -11,11 +11,13 @@ exception and fails open.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
 from pathlib import Path
 from typing import Any
+import urllib.parse
 
 # coder and coder-haiku retired 2026-12-02: code work briefs to agy on hydrogen
 # (gemini-4-hydrogen-medium) instead of a delegate route. Must never be hardcoded back;
@@ -42,6 +44,9 @@ _ROUTES_CACHE: frozenset[str] | None = None
 _MODEL_MAP_KEY = re.compile(r"^(\s*)model_map:\s*$")
 _OPTION_NAME = re.compile(r"^-\s*name:\s*[\"']?([A-Za-z0-9._-]+)")
 _PROVIDER_LINE = re.compile(r"^provider:\s*[\"']?([A-Za-z0-9._/-]+)")
+_SPEND_MODE_FREE_ONLY = "free-only-openrouter"
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_LOCAL_API_KEYS = frozenset({"not-needed", "strata-local"})
 
 # Tool-free routes: a child that returns prose alone has no filesystem and no shell,
 # so a brief that names local files is answered from prose alone. Historically resolved
@@ -140,6 +145,79 @@ def _route_providers(text: str) -> dict[str, str]:
         if value:
             providers[current] = value.group(1)
     return providers
+
+
+def _is_local_url(url: str) -> bool:
+    try:
+        host = (urllib.parse.urlparse(url.strip()).hostname or "").strip().lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".local"):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return addr.is_loopback or addr.is_private or (addr in _CGNAT_NET)
+
+
+def _spend_breaker_mode() -> str:
+    try:
+        with open(os.path.join(_hermes_home(), "state", "spend-breaker-mode"), encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def _route_models_and_local(text: str) -> dict[str, tuple[str, bool]]:
+    """Map each model_map option name to (primary_model, is_local)."""
+    info: dict[str, list[Any]] = {}
+    current: str | None = None
+    in_fallbacks = False
+    for stripped in _model_map_block(text):
+        option = _OPTION_NAME.match(stripped)
+        if option:
+            current = option.group(1)
+            info[current] = ["", False]
+            in_fallbacks = False
+            continue
+        if current is None:
+            continue
+        if stripped == "fallback_providers:":
+            in_fallbacks = True
+            continue
+        if in_fallbacks:
+            continue
+        match = re.match(r"^(model|base_url|api_key)\s*:\s*(.+)$", stripped)
+        if not match:
+            continue
+        key, val = match.group(1), match.group(2).strip().strip("\"'").strip()
+        if key == "model" and val:
+            info[current][0] = val
+        elif key == "base_url" and _is_local_url(val):
+            info[current][1] = True
+        elif key == "api_key" and val in _LOCAL_API_KEYS:
+            info[current][1] = True
+    return {name: (vals[0], bool(vals[1])) for name, vals in info.items()}
+
+
+def _load_route_models_and_local() -> dict[str, tuple[str, bool]]:
+    try:
+        with open(os.path.join(_hermes_home(), "config.yaml"), encoding="utf-8") as handle:
+            return _route_models_and_local(handle.read())
+    except OSError:
+        return {}
+
+
+def _is_free_or_local_route(model: str, is_local: bool = False) -> bool:
+    if is_local:
+        return True
+    cleaned = model.strip()
+    if not cleaned:
+        return True
+    return cleaned.lower().endswith(":free")
 
 
 def tool_free_routes() -> frozenset[str]:
@@ -410,6 +488,13 @@ def validate_dispatch(tool_name: Any, args: Any) -> dict[str, str] | None:
     if tool_free_refusal is not None:
         return _block(tool_free_refusal)
 
+    spend_mode = _spend_breaker_mode()
+    if spend_mode == _SPEND_MODE_FREE_ONLY and os.path.exists(
+        os.path.join(_hermes_home(), "state", "spend-breaker-dry-run")
+    ):
+        spend_mode = ""
+    route_models = _load_route_models_and_local() if spend_mode == _SPEND_MODE_FREE_ONLY else {}
+
     errors: list[tuple[int, str, list[str]]] = []
     first_goals: dict[str, int] = {}
     for index, task in enumerate(tasks, 1):
@@ -442,6 +527,20 @@ def validate_dispatch(tool_name: Any, args: Any) -> dict[str, str] | None:
             if not isinstance(option, str) or option not in allowed_routes():
                 choices = ", ".join(sorted(allowed_routes()))
                 violations.append(f"option: supply exactly one route: {choices}")
+            elif spend_mode == _SPEND_MODE_FREE_ONLY:
+                route_model, is_local = route_models.get(option, ("", False))
+                explicit_model = task.get("model")
+                if isinstance(explicit_model, str) and explicit_model.strip():
+                    if not _is_free_or_local_route(explicit_model, is_local):
+                        violations.append(
+                            f"spend_breaker: mode '{spend_mode}' blocks paid model '{explicit_model.strip()}'; "
+                            "use a :free or local route (researcher, verifier, lmstudio-local)"
+                        )
+                elif route_model and not _is_free_or_local_route(route_model, is_local):
+                    violations.append(
+                        f"spend_breaker: mode '{spend_mode}' blocks paid route '{option}' ({route_model}); "
+                        "use a :free or local route (researcher, verifier, lmstudio-local)"
+                    )
 
             context_value = task.get("context")
             context = context_value if isinstance(context_value, str) else ""

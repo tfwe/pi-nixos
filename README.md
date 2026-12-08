@@ -56,7 +56,7 @@ Project-specific coding rules, skills, and `check.sh` gates live inside each pro
 │   └── eval-hermes-traces.py  # Zero-token offline Layer 4 trace grader
 ├── tests/                     # Unit & Layer 4 behavioral/contract eval suites
 ├── README.md                  # Human overview & operations
-├── ARCHITECTURE.md            # Topology & binding ADRs (D-01..D-22)
+├── ARCHITECTURE.md            # Topology & binding ADRs (D-01..D-23)
 └── AGENTS.md                  # Strict machine-facing rules for coding agents
 ```
 

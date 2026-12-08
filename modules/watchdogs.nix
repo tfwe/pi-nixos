@@ -3,70 +3,10 @@
 let
   spendBreaker = pkgs.writeShellScriptBin "api-spend-breaker" ''
     set -euo pipefail
-
-    WARN_USD=7
-    HARD_USD=10
-    STATE_DIR="/var/lib/hermes/state"
-    SPEND_FILE="$STATE_DIR/monthly-spend-usd.txt"
-    MODE_FILE="$STATE_DIR/spend-breaker-mode"
-
-    DRY_RUN=0
-    QUIET=0
-    SPEND=""
-
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        --dry-run-spend)
-          DRY_RUN=1
-          SPEND="''${2:?--dry-run-spend requires a numeric USD value}"
-          shift 2
-          ;;
-        --quiet)
-          QUIET=1
-          shift
-          ;;
-        *)
-          echo "Usage: api-spend-breaker [--dry-run-spend <usd>] [--quiet]" >&2
-          exit 2
-          ;;
-      esac
-    done
-
-    if [ -z "$SPEND" ]; then
-      if [ -f "$SPEND_FILE" ]; then
-        SPEND="$(tr -d '[:space:]' < "$SPEND_FILE")"
-      else
-        SPEND="0"
-      fi
-    fi
-
-    if ${pkgs.gawk}/bin/awk -v s="$SPEND" -v h="$HARD_USD" 'BEGIN { exit !(s + 0 >= h) }'; then
-      if [ "$DRY_RUN" -eq 0 ]; then
-        mkdir -p "$STATE_DIR"
-        printf 'free-only-openrouter\n' > "$MODE_FILE"
-      fi
-      echo "HARD_BREAKER_TRIPPED (\$$SPEND >= \$$HARD_USD): falling back to free-only-openrouter routes:"
-      echo "  - google/gemma-4-31b-it:free"
-      echo "  - particle-ai/particle-1:free"
-      echo "  - nvidia/nemotron-3-ultra-550b-a55b:free"
-      exit 0
-    fi
-
-    if ${pkgs.gawk}/bin/awk -v s="$SPEND" -v w="$WARN_USD" 'BEGIN { exit !(s + 0 >= w) }'; then
-      if [ "$DRY_RUN" -eq 0 ] && [ -f "$MODE_FILE" ]; then
-        rm -f "$MODE_FILE"
-      fi
-      echo "WARN_THRESHOLD_REACHED (\$$SPEND >= \$$WARN_USD/mo; hard breaker at \$$HARD_USD/mo)"
-      exit 0
-    fi
-
-    if [ "$DRY_RUN" -eq 0 ] && [ -f "$MODE_FILE" ]; then
-      rm -f "$MODE_FILE"
-    fi
-
-    if [ "$QUIET" -eq 0 ]; then
-      echo "OK (\$$SPEND < \$$WARN_USD/mo)"
-    fi
+    export WARN_USD=7
+    export HARD_USD=10
+    export SPEND_BREAKER_MODE_NAME="free-only-openrouter"
+    exec ${pkgs.python3}/bin/python3 ${./watchdogs/api-spend-breaker.py} "$@"
   '';
 
   watchdogAlert = pkgs.writeShellScriptBin "watchdog-alert" ''
@@ -117,11 +57,20 @@ in
 
   systemd.services.api-spend-breaker = {
     description = "Check monthly API spend against $7 warn / $10 hard circuit breaker";
-    after = [ "local-fs.target" ];
+    after = [ "network-online.target" "local-fs.target" ];
+    wants = [ "network-online.target" ];
+    unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
     serviceConfig = {
       Type = "oneshot";
-      User = "carlo";
-      Group = "users";
+      User = "hermes";
+      Group = "hermes";
+      UMask = "0027";
+      NoNewPrivileges = true;
+      EnvironmentFile = [ config.sops.secrets.hermes_env.path ];
+      LoadCredential = [
+        "telegram_chat_id:${config.sops.secrets.telegram_chat_id.path}"
+        "supermemory_openai_api_key:${config.sops.secrets.supermemory_openai_api_key.path}"
+      ];
       ExecStart = "${spendBreaker}/bin/api-spend-breaker --quiet";
     };
   };
