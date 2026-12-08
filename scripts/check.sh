@@ -247,6 +247,11 @@ else
     hermesGatewayAfter = cfg.systemd.services.hermes-gateway.after;
     hermesDashboardAfter = cfg.systemd.services.hermes-dashboard.after;
     watchdogOnFailure = cfg.systemd.services.hermes-watchdog.unitConfig.OnFailure;
+    snapshotUser = cfg.systemd.services.hermes-state-snapshot.serviceConfig.User;
+    snapshotGroup = cfg.systemd.services.hermes-state-snapshot.serviceConfig.Group;
+    snapshotUMask = cfg.systemd.services.hermes-state-snapshot.serviceConfig.UMask;
+    snapshotNoNewPrivs = cfg.systemd.services.hermes-state-snapshot.serviceConfig.NoNewPrivileges;
+    snapshotOnFailure = cfg.systemd.services.hermes-state-snapshot.unitConfig.OnFailure;
     smMachineIdOwner = cfg.sops.secrets.supermemory_legacy_machine_id.owner;
     wakePcGroup = cfg.sops.templates."wake-pc.env".group;
     wakePcMode = cfg.sops.templates."wake-pc.env".mode;
@@ -276,6 +281,11 @@ assert cfg["hermesDashboardUMask"] == "0027", f"hermes-dashboard UMask={cfg['her
 assert "supermemory.service" in cfg["hermesGatewayAfter"], "hermes-gateway must order after supermemory.service"
 assert "supermemory.service" in cfg["hermesDashboardAfter"], "hermes-dashboard must order after supermemory.service"
 assert "watchdog-alert@%n.service" in cfg["watchdogOnFailure"], "hermes-watchdog missing OnFailure watchdog-alert"
+assert cfg["snapshotUser"] == "hermes", f"hermes-state-snapshot User={cfg['snapshotUser']}"
+assert cfg["snapshotGroup"] == "hermes", f"hermes-state-snapshot Group={cfg['snapshotGroup']}"
+assert cfg["snapshotUMask"] == "0027", f"hermes-state-snapshot UMask={cfg['snapshotUMask']}"
+assert cfg["snapshotNoNewPrivs"] is True, "hermes-state-snapshot NoNewPrivileges must be true"
+assert "watchdog-alert@%n.service" in cfg["snapshotOnFailure"], "hermes-state-snapshot missing OnFailure watchdog-alert"
 assert cfg["smMachineIdOwner"] == "carlo", f"smMachineIdOwner={cfg['smMachineIdOwner']}"
 assert cfg["wakePcGroup"] == "hermes" and cfg["wakePcMode"] == "0440", "wake-pc.env must be group hermes mode 0440"
 assert cfg["hermesHomePermsPath"] == "/var/lib/hermes", "hermes-home-perms must watch /var/lib/hermes"
@@ -432,6 +442,20 @@ for req in \
 done
 if ! grep -q '/var/lib/hermes/state/tasks/' modules/hermes/SOUL.md; then
   echo "FAIL (D-21): modules/hermes/SOUL.md must document /var/lib/hermes/state/tasks/ checkpoints" >&2
+  exit 1
+fi
+
+# [ratchet D-22] hermes-state-snapshot hermes ownership, pre-commit skill lint, & 30d archive cap
+for req in \
+  modules/watchdogs/hermes-state-snapshot.py \
+  tests/test_skills_snapshot.py; do
+  if [ ! -f "$req" ]; then
+    echo "FAIL (D-22): Missing required skills-snapshot artifact: $req" >&2
+    exit 1
+  fi
+done
+if ! grep -q 'hermes-state-snapshot.py' modules/watchdogs.nix; then
+  echo "FAIL (D-22): modules/watchdogs.nix must run hermes-state-snapshot.py" >&2
   exit 1
 fi
 

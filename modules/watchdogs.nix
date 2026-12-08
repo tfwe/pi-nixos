@@ -228,21 +228,18 @@ in
   };
 
   systemd.services.hermes-state-snapshot = {
-    description = "Auto-commit dirty /var/lib/hermes/skills-mutable changes with timestamp";
+    description = "Lint, archive stale skills (>30d), and auto-commit /var/lib/hermes/skills-mutable";
     after = [ "hermes-skills-mutable-init.service" ];
+    unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
+    path = [ pkgs.git pkgs.coreutils pkgs.python3 ];
     serviceConfig = {
       Type = "oneshot";
-      User = "carlo";
-      Group = "users";
+      User = "hermes";
+      Group = "hermes";
+      UMask = "0027";
+      NoNewPrivileges = true;
+      ExecStart = "${pkgs.python3}/bin/python3 ${./watchdogs/hermes-state-snapshot.py} --repo /var/lib/hermes/skills-mutable";
     };
-    script = ''
-      set -euo pipefail
-      REPO=/var/lib/hermes/skills-mutable
-      if [ -d "$REPO/.git" ] && [ -n "$(${pkgs.git}/bin/git -C "$REPO" status --porcelain)" ]; then
-        ${pkgs.git}/bin/git -C "$REPO" add -A
-        ${pkgs.git}/bin/git -C "$REPO" commit -m "snapshot: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-      fi
-    '';
   };
 
   systemd.timers.hermes-state-snapshot = {
