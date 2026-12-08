@@ -568,4 +568,15 @@ if ! grep -q 'eval-hermes-traces.py' modules/watchdogs.nix \
   exit 1
 fi
 
+# [ratchet D-26] Automated PR cross-file diff review gate & tests
+if [ ! -x scripts/review-diff.sh ] || [ ! -f tests/test_review_diff.py ]; then
+  echo "FAIL (D-26): scripts/review-diff.sh (executable) and tests/test_review_diff.py are required" >&2
+  exit 1
+fi
+if ! grep -q 'scripts/review-diff.sh' .github/workflows/ci.yml; then
+  echo "FAIL (D-26): .github/workflows/ci.yml must invoke scripts/review-diff.sh on pull_request" >&2
+  exit 1
+fi
+./scripts/review-diff.sh --base HEAD >/dev/null
+
 echo "ALL CHECKS PASSED."

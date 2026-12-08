@@ -33,6 +33,10 @@ jobs:
       - name: Fast repo checks (static greps, no nix eval)
         run: SKIP_NIX_EVAL=1 ./scripts/check.sh
 
+      - name: Automated PR diff review (cross-file invariants)
+        if: github.event_name == 'pull_request'
+        run: ./scripts/review-diff.sh --base "origin/${{ github.base_ref }}"
+
       - name: Gitleaks (no plaintext secrets in history or working tree)
         run: |
           set -euo pipefail

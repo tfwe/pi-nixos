@@ -9,6 +9,7 @@
 | Understand *why* a choice was made or what was rejected | `ARCHITECTURE.md` |
 | Deploy, rollback, or edit encrypted secrets | `README.md` |
 | Verify any change before commit or deploy | `./scripts/check.sh` |
+| Run automated PR diff review or generate fresh-context review prompt | `./scripts/review-diff.sh` (`--print-review-prompt`) |
 | Edit Pi 4 OS, networking, swap, or mounts | `hosts/pi/configuration.nix` |
 | Edit flake inputs, outputs, or WSL2 devShell | `flake.nix` |
 | Run offline trace grader or Layer 4 behavioral evals | `scripts/eval-hermes-traces.py`, `tests/` |
@@ -30,6 +31,10 @@
 ```bash
 # Required pre-commit & pre-deploy gate
 ./scripts/check.sh
+
+# Pre-PR cross-file diff review + decoupled fresh-context prompt
+./scripts/review-diff.sh --base origin/main
+./scripts/review-diff.sh --base origin/main --print-review-prompt
 
 # Deploy to Pi over Tailscale (only when explicitly approved)
 nix develop --command nixos-rebuild switch \
