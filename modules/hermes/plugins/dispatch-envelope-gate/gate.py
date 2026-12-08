@@ -56,7 +56,7 @@ _LOCAL_API_KEYS = frozenset({"not-needed", "strata-local"})
 # only if a gemini-app provider option returns to config.
 _TOOL_FREE_PROVIDER = "gemini-app"
 _TOOL_FREE_FALLBACK = frozenset({"writer", "gemini-app"})
-_SEMANTIC_TOOL_FREE = frozenset()
+_SEMANTIC_TOOL_FREE: frozenset[str] = frozenset()
 _TOOL_FREE_CACHE: frozenset[str] | None = None
 _CONTEXT_PATH_KEY = "CONTEXT_PATH"
 _CONTEXT_FOLDER_KEY = "CONTEXT_FOLDER"
@@ -599,12 +599,12 @@ def validate_dispatch(tool_name: Any, args: Any) -> dict[str, str] | None:
     for index, goal, violations in errors:
         lines.append(f'#{index} goal="{goal}" — ' + "; ".join(violations))
     all_violations = [violation for _, _, violations in errors for violation in violations]
-    key = _defect_kinds(all_violations)
-    count = _REPEAT_COUNTS.get(key, 0) + 1
-    _REPEAT_COUNTS[key] = count
+    defect_key = _defect_kinds(all_violations)
+    count = _REPEAT_COUNTS.get(defect_key, 0) + 1
+    _REPEAT_COUNTS[defect_key] = count
     if len(_REPEAT_COUNTS) > _MAX_REPEAT_KEYS:
         _REPEAT_COUNTS.clear()
-        _REPEAT_COUNTS[key] = count
+        _REPEAT_COUNTS[defect_key] = count
     if count >= 2:
         lines.append(
             f"This is refusal #{count} for the same defect set. Rewording the goal is not a repair: "

@@ -73,7 +73,7 @@
             psutil
           ]);
         in pkgs.mkShell {
-          packages = with pkgs; [ testPython age sops ssh-to-age nixos-rebuild ruff shellcheck statix ];
+          packages = with pkgs; [ testPython age sops ssh-to-age nixos-rebuild ruff shellcheck statix mypy ];
           HERMES_AGENT_SRC = "${hermes-agent}";
         };
     };

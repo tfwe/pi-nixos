@@ -27,6 +27,7 @@ def _load_plugin_package():
         return sys.modules[PACKAGE]
     spec = importlib.util.spec_from_file_location(
         PACKAGE, _ROOT / "__init__.py", submodule_search_locations=[str(_ROOT)])
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[PACKAGE] = module
     spec.loader.exec_module(module)

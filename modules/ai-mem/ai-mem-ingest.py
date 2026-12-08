@@ -473,12 +473,12 @@ def trigger_publish() -> int:
         return 0
 
     publish_script = Path(__file__).resolve().parent / "ai-mem-publish.py"
-    proc = subprocess.run(
+    fallback_proc = subprocess.run(
         [sys.executable, str(publish_script), "--now"],
         stdin=subprocess.DEVNULL,
         check=False,
     )
-    return proc.returncode
+    return fallback_proc.returncode
 
 
 def run_ingest() -> tuple[int, int]:

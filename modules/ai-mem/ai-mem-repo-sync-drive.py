@@ -30,7 +30,7 @@ import urllib.request
 from pathlib import Path
 
 try:
-    import ai_mem_common  # type: ignore
+    import ai_mem_common
 
     GOG_BIN = getattr(ai_mem_common, "GOG_BIN", shutil.which("gog") or "gog")
     STATE_DIR = Path(

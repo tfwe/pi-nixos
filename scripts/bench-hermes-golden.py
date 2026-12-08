@@ -63,7 +63,8 @@ def _extract_tool_calls(response: dict[str, Any]) -> list[tuple[str, Any, str]]:
     for entry in raw_calls:
         if not isinstance(entry, dict):
             continue
-        fn = entry.get("function") if isinstance(entry.get("function"), dict) else entry
+        raw_fn = entry.get("function")
+        fn = raw_fn if isinstance(raw_fn, dict) else entry
         name = str(fn.get("name") or entry.get("name") or "").strip()
         if not name:
             continue

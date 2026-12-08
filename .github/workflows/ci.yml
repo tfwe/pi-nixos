@@ -57,7 +57,7 @@ jobs:
           tar -xzf "$f" gitleaks
           ./gitleaks git --redact --verbose
 
-      - name: Static linters (ruff, shellcheck, statix)
+      - name: Static linters (ruff, shellcheck, statix, mypy)
         run: |
           nix develop --command bash -euo pipefail -c '
             ruff check .
@@ -66,6 +66,15 @@ jobs:
               shellcheck "${sh_files[@]}"
             fi
             statix check .
+            mypy --config-file mypy.ini scripts modules/watchdogs modules/ai-mem
+            repo_root="$(pwd)"
+            for pdir in modules/hermes/plugins/*; do
+              [ -d "$pdir" ] || continue
+              if [ "$(basename "$pdir")" = "advanced-delegation" ]; then
+                continue
+              fi
+              (cd "$pdir" && mypy --config-file "$repo_root/mypy.ini" .)
+            done
           '
 
       - name: Full repo checks (incl. aarch64-linux nix eval invariants, [1/14]-[14/14])

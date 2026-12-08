@@ -302,9 +302,12 @@ def render_domain_file(filename: str, docs: list[dict[str, Any]]) -> str:
 
 def render_profile_file(profile: dict[str, Any]) -> str:
     """Render 01-PROFILE.md deterministically without volatile timestamps."""
-    static_items = profile.get("static") if isinstance(profile.get("static"), list) else []
-    dynamic_items = profile.get("dynamic") if isinstance(profile.get("dynamic"), list) else []
-    buckets = profile.get("buckets") if isinstance(profile.get("buckets"), dict) else {}
+    raw_static = profile.get("static")
+    static_items: list[Any] = raw_static if isinstance(raw_static, list) else []
+    raw_dynamic = profile.get("dynamic")
+    dynamic_items: list[Any] = raw_dynamic if isinstance(raw_dynamic, list) else []
+    raw_buckets = profile.get("buckets")
+    buckets: dict[Any, Any] = raw_buckets if isinstance(raw_buckets, dict) else {}
 
     def _sorted_memories(items: list[Any]) -> list[str]:
         pairs: list[tuple[str, str]] = []

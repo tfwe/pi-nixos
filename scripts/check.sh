@@ -190,7 +190,7 @@ if grep -qE 'WHATSAPP_READ_ONLY=0|GMAIL_MODE=send' modules/comms.nix; then
   exit 1
 fi
 
-echo "[12/14] Running static linters (ruff, shellcheck, statix)..."
+echo "[12/14] Running static linters (ruff, shellcheck, statix, mypy)..."
 run_static_linters() {
   echo "  -> ruff check ."
   ruff check .
@@ -201,14 +201,25 @@ run_static_linters() {
   fi
   echo "  -> statix check ."
   statix check .
+  echo "  -> mypy (scripts, watchdogs, ai-mem, hermes plugins)"
+  mypy --config-file mypy.ini scripts modules/watchdogs modules/ai-mem
+  local repo_root pdir
+  repo_root="$(pwd)"
+  for pdir in modules/hermes/plugins/*; do
+    [ -d "$pdir" ] || continue
+    if [ "$(basename "$pdir")" = "advanced-delegation" ]; then
+      continue
+    fi
+    (cd "$pdir" && mypy --config-file "$repo_root/mypy.ini" .)
+  done
 }
-if command -v ruff >/dev/null 2>&1 && command -v shellcheck >/dev/null 2>&1 && command -v statix >/dev/null 2>&1; then
+if command -v ruff >/dev/null 2>&1 && command -v shellcheck >/dev/null 2>&1 && command -v statix >/dev/null 2>&1 && command -v mypy >/dev/null 2>&1; then
   run_static_linters
 elif [ "${SKIP_NIX_EVAL:-0}" = "1" ]; then
-  echo "SKIP: static linters (ruff, shellcheck, statix) skipped under SKIP_NIX_EVAL=1 (run full ./scripts/check.sh or nix develop --command ./scripts/check.sh)"
+  echo "SKIP: static linters (ruff, shellcheck, statix, mypy) skipped under SKIP_NIX_EVAL=1 (run full ./scripts/check.sh or nix develop --command ./scripts/check.sh)"
 else
   if ! command -v nix >/dev/null 2>&1; then
-    echo "FAIL: ruff/shellcheck/statix not on PATH and nix is unavailable to enter devShell" >&2
+    echo "FAIL: ruff/shellcheck/statix/mypy not on PATH and nix is unavailable to enter devShell" >&2
     exit 1
   fi
   export -f run_static_linters
@@ -639,16 +650,16 @@ if ! grep -q 'TASK_CHECKPOINTS_SECTION_ID' modules/hermes/plugins/context-breake
   exit 1
 fi
 
-# [ratchet D-29] Static linters (ruff, shellcheck, statix) configured and wired into devShell, check.sh, & CI
-for req in ruff.toml statix.toml; do
+# [ratchet D-29 / D-33] Static linters (ruff, shellcheck, statix, mypy) configured and wired into devShell, check.sh, & CI
+for req in ruff.toml statix.toml mypy.ini; do
   if [ ! -f "$req" ]; then
-    echo "FAIL (D-29): Missing required linter config: $req" >&2
+    echo "FAIL (D-29/D-33): Missing required linter config: $req" >&2
     exit 1
   fi
 done
-for tool in ruff shellcheck statix; do
+for tool in ruff shellcheck statix mypy; do
   if ! grep -q "$tool" flake.nix || ! grep -q "$tool" .github/workflows/ci.yml; then
-    echo "FAIL (D-29): $tool must be declared in flake.nix devShell and wired in .github/workflows/ci.yml" >&2
+    echo "FAIL (D-29/D-33): $tool must be declared in flake.nix devShell and wired in .github/workflows/ci.yml" >&2
     exit 1
   fi
 done

@@ -148,8 +148,10 @@ def test_search_tool_transport_error_is_json_not_exception(monkeypatch):
 
 
 def test_search_tool_http_error_is_json_not_exception(monkeypatch):
+    from email.message import Message
+
     def boom(request, timeout=None):
-        raise urllib.error.HTTPError(request.full_url, 500, "boom", {}, None)
+        raise urllib.error.HTTPError(request.full_url, 500, "boom", Message(), None)
 
     monkeypatch.setattr(urllib.request, "urlopen", boom)
     out = json.loads(LocalSupermemoryProvider().handle_tool_call(TOOL_SEARCH, {"query": "x"}))
@@ -231,7 +233,9 @@ def test_handle_tool_call_always_returns_a_string():
 
 
 def test_env_overrides_reach_request(monkeypatch):
-    captured = {"urls": []}
+    from typing import Any
+
+    captured: dict[str, Any] = {"urls": []}
 
     def fake_urlopen(request, timeout=None):
         captured["urls"].append(request.full_url)
