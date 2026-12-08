@@ -192,7 +192,7 @@ def split_content_chunks(
     if len(content.encode("utf-8")) <= max_bytes:
         return [content]
 
-    prefix_reserve = len(f"[Part 99/99 of {file_name}]\n\n".encode("utf-8"))
+    prefix_reserve = len(f"[Part 99/99 of {file_name}]\n\n".encode())
     body_budget = max(400, max_bytes - prefix_reserve)
 
     def _hard_split(block: str) -> list[str]:

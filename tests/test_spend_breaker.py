@@ -6,13 +6,13 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest import mock
 import urllib.error
 import urllib.request
+from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "modules" / "watchdogs" / "api-spend-breaker.py"
@@ -44,7 +44,7 @@ class _FakeHTTPResponse:
     def read(self) -> bytes:
         return self._data
 
-    def __enter__(self) -> "_FakeHTTPResponse":
+    def __enter__(self) -> _FakeHTTPResponse:
         return self
 
     def __exit__(self, *exc) -> bool:

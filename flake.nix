@@ -19,7 +19,7 @@
         system = "aarch64-linux";
         modules = [
           "${nixpkgs}/nixos/modules/installer/sd-card/sd-image-aarch64.nix"
-          ({ ... }: {
+          (_: {
             sdImage.compressImage = false;
             networking.hostName = "pi-bootstrap";
             services.openssh = {
@@ -73,7 +73,7 @@
             psutil
           ]);
         in pkgs.mkShell {
-          packages = with pkgs; [ testPython age sops ssh-to-age nixos-rebuild ];
+          packages = with pkgs; [ testPython age sops ssh-to-age nixos-rebuild ruff shellcheck statix ];
           HERMES_AGENT_SRC = "${hermes-agent}";
         };
     };

@@ -4,18 +4,20 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import http.client
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import time
-from typing import Any, Mapping, Sequence
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
 
 DEFAULT_STATE_DIR = Path("/var/lib/hermes/state")
 DEFAULT_WARN_USD = 7.0
@@ -151,10 +153,8 @@ def _atomic_write(path: Path, content: str) -> None:
         os.replace(tmp_path, path)
     except Exception:
         if tmp_path is not None:
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(tmp_path)
-            except OSError:
-                pass
         raise
 
 
@@ -175,7 +175,7 @@ def classify_spend(spend: float, warn_usd: float, hard_usd: float) -> str:
 
 
 def _month_key(now: float) -> str:
-    return dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).strftime("%Y-%m")
+    return dt.datetime.fromtimestamp(now, tz=dt.UTC).strftime("%Y-%m")
 
 
 def _load_alert_state(path: Path) -> dict[str, Any]:

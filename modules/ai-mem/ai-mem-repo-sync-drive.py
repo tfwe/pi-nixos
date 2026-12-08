@@ -19,7 +19,6 @@ import base64
 import datetime as dt
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import stat
@@ -28,6 +27,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 try:
     import ai_mem_common  # type: ignore
@@ -102,9 +102,7 @@ def is_excluded(rel_path: Path) -> bool:
     name = rel_path.name
     if name == ".env" or name.startswith(".env."):
         return True
-    if rel_path.suffix.lower() in EXCLUDED_SUFFIXES:
-        return True
-    return False
+    return rel_path.suffix.lower() in EXCLUDED_SUFFIXES
 
 
 def _on_walk_error(err: OSError) -> None:
@@ -277,7 +275,7 @@ def write_manifest(
 def _git_auth_env(token: str) -> dict[str, str]:
     env = os.environ.copy()
     if token:
-        basic = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
         env["GIT_CONFIG_COUNT"] = "1"
         env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
         env["GIT_CONFIG_VALUE_0"] = f"Authorization: Basic {basic}"
@@ -431,7 +429,7 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Render & scan only; skip Drive upload")
     args = parser.parse_args()
 
-    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_iso = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     if args.repo == "pi-nixos":
         token = os.environ.get("GITHUB_TOKEN", "").strip()

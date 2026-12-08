@@ -510,7 +510,7 @@ class TraceGraderFixtureEvals(unittest.TestCase):
             log_dir = tmp_path / "logs"
             log_dir.mkdir()
             out_dir = tmp_path / "scorecards"
-            today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+            today = dt.datetime.now(dt.UTC).strftime("%Y-%m-%d")
 
             # FAIL run (--require-traces on empty dir) must still persist scorecard before exit 1
             rc_fail, rep_fail = self._run_grader(log_dir, "--no-state-db", "--require-traces", "--output-dir", str(out_dir))

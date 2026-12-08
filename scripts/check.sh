@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-echo "[1/13] Checking for untracked .nix files (flakes ignore untracked files)..."
+echo "[1/14] Checking for untracked .nix files (flakes ignore untracked files)..."
 UNTRACKED_NIX="$(git ls-files --others --exclude-standard -- '*.nix')"
 if [ -n "$UNTRACKED_NIX" ]; then
   echo "FAIL: Untracked .nix files found. Run 'git add' before evaluating:"
@@ -11,7 +11,7 @@ if [ -n "$UNTRACKED_NIX" ]; then
   exit 1
 fi
 
-echo "[2/13] Checking secrets/pi.yaml is SOPS-encrypted and no plaintext keys are tracked (D-03)..."
+echo "[2/14] Checking secrets/pi.yaml is SOPS-encrypted and no plaintext keys are tracked (D-03)..."
 if ! grep -q "^sops:" secrets/pi.yaml; then
   echo "FAIL (D-03): secrets/pi.yaml is missing SOPS metadata and may be plaintext!"
   exit 1
@@ -44,19 +44,19 @@ if ! awk '/sops\.secrets\.supermemory_legacy_machine_id = \{/,/\};/' modules/mem
   exit 1
 fi
 
-echo "[3/13] Checking nix.settings.trusted-users is preserved (D-01)..."
+echo "[3/14] Checking nix.settings.trusted-users is preserved (D-01)..."
 if ! grep -q 'trusted-users.*@wheel' hosts/pi/configuration.nix; then
   echo "FAIL (D-01): hosts/pi/configuration.nix must keep trusted-users = [ \"root\" \"@wheel\" ];"
   exit 1
 fi
 
-echo "[4/13] Checking nixos-hardware raspberry-pi-4 module is not imported (D-02)..."
+echo "[4/14] Checking nixos-hardware raspberry-pi-4 module is not imported (D-02)..."
 if grep -q 'nixos-hardware\.nixosModules\.raspberry-pi-4' flake.nix hosts/pi/configuration.nix; then
   echo "FAIL (D-02): Do not import nixos-hardware.nixosModules.raspberry-pi-4 (triggers QEMU kernel compile)."
   exit 1
 fi
 
-echo "[5/13] Checking no destructive autoFormat/mkfs targets /mnt/ssd (D-09)..."
+echo "[5/14] Checking no destructive autoFormat/mkfs targets /mnt/ssd (D-09)..."
 if git grep -qE 'autoFormat\s*=\s*true' -- '*.nix'; then
   echo "FAIL (D-09): autoFormat = true is forbidden in Nix configs (protects /mnt/ssd)."
   exit 1
@@ -66,13 +66,13 @@ if ! grep -q 'DefaultDependencies = false;' hosts/pi/configuration.nix; then
   exit 1
 fi
 
-echo "[6/13] Checking Samba stays tailnet-only without bind interfaces only (D-10)..."
+echo "[6/14] Checking Samba stays tailnet-only without bind interfaces only (D-10)..."
 if grep -qE 'openFirewall\s*=\s*true|"bind interfaces only"\s*=\s*"yes"' hosts/pi/configuration.nix; then
   echo "FAIL (D-10): Samba must keep openFirewall = false and omit bind interfaces only = yes."
   exit 1
 fi
 
-echo "[7/13] Checking Supermemory module invariants (D-08, D-11, D-12)..."
+echo "[7/14] Checking Supermemory module invariants (D-08, D-11, D-12)..."
 if ! grep -q 'programs\.nix-ld\.enable = true;' modules/memory.nix; then
   echo "FAIL (D-11): modules/memory.nix must enable programs.nix-ld.enable = true for supermemory-server."
   exit 1
@@ -90,7 +90,7 @@ if grep -q 'install\.sh' modules/memory.nix; then
   exit 1
 fi
 
-echo "[8/13] Checking Hermes Managed Mode invariants (D-04, D-05)..."
+echo "[8/14] Checking Hermes Managed Mode invariants (D-04, D-05)..."
 # Issue #8: Hermes services must run as dedicated unprivileged hermes user
 if ! grep -q 'users.users.hermes =' modules/hermes.nix; then
   echo "FAIL (Issue #8): Dedicated unprivileged hermes user missing in modules/hermes.nix"
@@ -115,13 +115,13 @@ if grep -qE 'writer-route-gate|claim-gate-hook|sync\.sh|openai-main/gpt-6-luna|c
   echo "FAIL (D-04/D-05): Retired plugin, script, or model detected in Hermes config/SOUL."
   exit 1
 fi
-PLUGINS_FOUND="$(ls -1 modules/hermes/plugins | sort | tr '\n' ' ')"
+PLUGINS_FOUND="$(find modules/hermes/plugins -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tr '\n' ' ')"
 if [ "$PLUGINS_FOUND" != "advanced-delegation context-breaker dispatch-envelope-gate local-supermemory " ]; then
   echo "FAIL: Expected only the 4 active plugins in modules/hermes/plugins/, got: $PLUGINS_FOUND"
   exit 1
 fi
 
-echo "[9/13] Checking Drive repo mirror service do not use rclone or target AI-Memory..."
+echo "[9/14] Checking Drive repo mirror service do not use rclone or target AI-Memory..."
 # Check only the new service definitions, not the whole file
 if awk '/systemd\.services\.skills-mutable-drive-sync/,/^  };/' modules/memory.nix | grep -q 'rclone'; then
   echo "FAIL: rclone detected in new drive mirror services (forbidden)"
@@ -166,7 +166,7 @@ if ! python3 modules/ai-mem/ai-mem-repo-sync-drive.py --repo pi-nixos --source .
   exit 1
 fi
 
-echo "[10/13] Checking agy coding lanes, spend breaker, & Persistence Law watchdogs (D-05)..."
+echo "[10/14] Checking agy coding lanes, spend breaker, & Persistence Law watchdogs (D-05)..."
 for pat in 'antigravity-cli-daemon' 'WARN_USD=7' 'HARD_USD=10' 'free-only-openrouter' 'hermes-watchdog' 'hermes-state-snapshot' 'hermes-trace-eval' 'eval-hermes-traces'; do
   if ! grep -q "$pat" modules/watchdogs.nix; then
     echo "FAIL (D-05): modules/watchdogs.nix is missing required setting/unit: $pat"
@@ -178,7 +178,7 @@ if grep -qE 'claude-opus-5-5-medium|openai-main/gpt-6-luna' modules/watchdogs.ni
   exit 1
 fi
 
-echo "[11/13] Checking read-only comms & PhotoPrism invariants (D-06)..."
+echo "[11/14] Checking read-only comms & PhotoPrism invariants (D-06)..."
 for pat in 'whatsapp-spike-listener' 'ARM_READ_ONLY_GUARD=1' 'GMAIL_MODE=draft-only' 'digest-board' 'jobsearch-serve' 'services\.photoprism' 'resume-drive-sync'; do
   if ! grep -qE "$pat" modules/comms.nix; then
     echo "FAIL (D-06): modules/comms.nix is missing required setting/service: $pat"
@@ -190,7 +190,32 @@ if grep -qE 'WHATSAPP_READ_ONLY=0|GMAIL_MODE=send' modules/comms.nix; then
   exit 1
 fi
 
-echo "[12/13] Running unit, plugin, & harness eval suites..."
+echo "[12/14] Running static linters (ruff, shellcheck, statix)..."
+run_static_linters() {
+  echo "  -> ruff check ."
+  ruff check .
+  echo "  -> shellcheck"
+  mapfile -t sh_files < <(git ls-files '*.sh' '.githooks/*')
+  if (( ${#sh_files[@]} > 0 )); then
+    shellcheck "${sh_files[@]}"
+  fi
+  echo "  -> statix check ."
+  statix check .
+}
+if command -v ruff >/dev/null 2>&1 && command -v shellcheck >/dev/null 2>&1 && command -v statix >/dev/null 2>&1; then
+  run_static_linters
+elif [ "${SKIP_NIX_EVAL:-0}" = "1" ]; then
+  echo "SKIP: static linters (ruff, shellcheck, statix) skipped under SKIP_NIX_EVAL=1 (run full ./scripts/check.sh or nix develop --command ./scripts/check.sh)"
+else
+  if ! command -v nix >/dev/null 2>&1; then
+    echo "FAIL: ruff/shellcheck/statix not on PATH and nix is unavailable to enter devShell" >&2
+    exit 1
+  fi
+  export -f run_static_linters
+  nix develop --command bash -euo pipefail -c 'run_static_linters'
+fi
+
+echo "[13/14] Running unit, plugin, & harness eval suites..."
 PYTEST_SUITES=(
   modules/hermes/plugins/dispatch-envelope-gate
   modules/hermes/plugins/advanced-delegation
@@ -219,13 +244,14 @@ else
     exit 1
   fi
   export -f run_pytest_suites
+  # shellcheck disable=SC2016
   nix develop --command bash -euo pipefail -c '
     test -n "${HERMES_AGENT_SRC:-}" && test -d "$HERMES_AGENT_SRC"
     run_pytest_suites "$@"
   ' _ "${PYTEST_SUITES[@]}"
 fi
 
-echo "[13/13] Evaluating aarch64-linux Pi configuration and NixOS invariants..."
+echo "[14/14] Evaluating aarch64-linux Pi configuration and NixOS invariants..."
 if [ "${SKIP_NIX_EVAL:-0}" = "1" ]; then
   echo "SKIP: nix eval skipped via SKIP_NIX_EVAL=1"
 else
@@ -384,12 +410,12 @@ fi
 # sops-recipient-parity: ensure secrets/pi.yaml retains every age recipient declared in .sops.yaml
 if [ -f .sops.yaml ] && [ -f secrets/pi.yaml ]; then
   echo "[ratchet] Checking secrets/pi.yaml retains all .sops.yaml age recipients..."
-  for r in $(grep -oE 'age1[0-9a-z]+' .sops.yaml | sort -u); do
+  while IFS= read -r r; do
     if ! grep -q "$r" secrets/pi.yaml; then
       echo "ERROR: age recipient $r from .sops.yaml is missing from secrets/pi.yaml" >&2
       exit 1
     fi
-  done
+  done < <(grep -oE 'age1[0-9a-z]+' .sops.yaml | sort -u)
 fi
 
 echo "[ratchet] Checking Python syntax (py_compile) across tracked .py files..."
@@ -487,6 +513,7 @@ if ! grep -q 'Connection refused' modules/hermes/SOUL.md \
 fi
 
 # [ratchet D-20] Shared read-only boundary, 0750 /var/lib/hermes mode, no bare ~/ in SOUL.md, loud PermissionError
+# shellcheck disable=SC2088
 if grep -qE '~/' modules/hermes/SOUL.md; then
   echo "FAIL (D-20): modules/hermes/SOUL.md must not contain bare ~/ paths" >&2
   exit 1
@@ -597,5 +624,19 @@ if ! grep -q 'TASK_CHECKPOINTS_SECTION_ID' modules/hermes/plugins/context-breake
   echo "FAIL (D-28): context-breaker must register active-task-checkpoints via register_system_prompt_section" >&2
   exit 1
 fi
+
+# [ratchet D-29] Static linters (ruff, shellcheck, statix) configured and wired into devShell, check.sh, & CI
+for req in ruff.toml statix.toml; do
+  if [ ! -f "$req" ]; then
+    echo "FAIL (D-29): Missing required linter config: $req" >&2
+    exit 1
+  fi
+done
+for tool in ruff shellcheck statix; do
+  if ! grep -q "$tool" flake.nix || ! grep -q "$tool" .github/workflows/ci.yml; then
+    echo "FAIL (D-29): $tool must be declared in flake.nix devShell and wired in .github/workflows/ci.yml" >&2
+    exit 1
+  fi
+done
 
 echo "ALL CHECKS PASSED."

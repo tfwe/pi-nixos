@@ -39,7 +39,7 @@ class _FakeHTTPResponse:
     def read(self) -> bytes:
         return self._data
 
-    def __enter__(self) -> "_FakeHTTPResponse":
+    def __enter__(self) -> _FakeHTTPResponse:
         return self
 
     def __exit__(self, *exc) -> bool:

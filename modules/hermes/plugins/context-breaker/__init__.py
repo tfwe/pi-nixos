@@ -23,8 +23,8 @@ import json
 import os
 import re
 import time
-from typing import Any
 import urllib.parse
+from typing import Any
 
 DEFAULT_MAX_TOKENS = 200_000
 CHARS_PER_TOKEN = 3.6  # conservative for mixed prose + code + JSON
@@ -148,7 +148,7 @@ def summarize_active_task_checkpoints(
                     if not entry.is_file(follow_symlinks=False):
                         continue
                     stat_res = entry.stat(follow_symlinks=False)
-                    with open(entry.path, "r", encoding="utf-8", errors="replace") as fh:
+                    with open(entry.path, encoding="utf-8", errors="replace") as fh:
                         snippet = fh.read(TASK_CHECKPOINTS_READ_BYTES)
                 except OSError:
                     continue
@@ -317,9 +317,7 @@ def _local_models_from_config() -> set[str]:
         if not m_kv:
             continue
         key, val = m_kv.group(1), _strip_yaml_scalar(m_kv.group(2))
-        if key in ("api", "base_url") and _is_local_url(val):
-            prov_local = True
-        elif key == "api_key" and val in _LOCAL_API_KEYS:
+        if key in ("api", "base_url") and _is_local_url(val) or key == "api_key" and val in _LOCAL_API_KEYS:
             prov_local = True
         elif key == "default_model" and val:
             prov_models.add(val)
@@ -367,9 +365,7 @@ def _local_models_from_config() -> set[str]:
         key, val = m_kv.group(1), _strip_yaml_scalar(m_kv.group(2))
         if key == "model" and val:
             opt_model = val
-        elif key == "base_url" and _is_local_url(val):
-            opt_local = True
-        elif key == "api_key" and val in _LOCAL_API_KEYS:
+        elif key == "base_url" and _is_local_url(val) or key == "api_key" and val in _LOCAL_API_KEYS:
             opt_local = True
 
     if in_model_map:
@@ -442,14 +438,13 @@ def _log(record: dict) -> None:
 
 def block_message(tokens: int, limit: int, model: str) -> str:
     return (
-        "Context breaker: this conversation is carrying about %s tokens, over the %s "
+        "Context breaker: this conversation is carrying about {} tokens, over the {} "
         "limit, so the turn was stopped before any model call. A prompt this large is "
         "billed in full on every turn and compression has already failed to shrink it "
         "once. Run /compress to compact the session, or write/resume a task checkpoint "
         "in /var/lib/hermes/state/tasks/<slug>.md, start a new session, and let a "
         "child read the files it needs. Raise the limit in ~/.hermes/state/"
-        "context-breaker.json only if the work genuinely needs it."
-        % (f"{tokens:,}", f"{limit:,}")
+        "context-breaker.json only if the work genuinely needs it.".format(f"{tokens:,}", f"{limit:,}")
     )
 
 

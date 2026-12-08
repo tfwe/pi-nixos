@@ -22,7 +22,7 @@ import logging
 import os
 import urllib.error
 import urllib.request
-from typing import Any, Optional
+from typing import Any
 
 from agent.memory_provider import MemoryProvider, RecallStatus
 
@@ -49,8 +49,8 @@ class LocalSupermemoryProvider(MemoryProvider):
     """Memory provider backed by a local supermemory server (stdlib HTTP only)."""
 
     def __init__(self) -> None:
-        self._agent_context: Optional[str] = None
-        self._last_recall: Optional[RecallStatus] = None
+        self._agent_context: str | None = None
+        self._last_recall: RecallStatus | None = None
 
     # -- identity / activation -------------------------------------------------
 
@@ -388,7 +388,7 @@ class LocalSupermemoryProvider(MemoryProvider):
         self._last_recall = RecallStatus(provider_label=self.name, count=len(texts))
         return block
 
-    def recall_status(self) -> Optional[RecallStatus]:
+    def recall_status(self) -> RecallStatus | None:
         return self._last_recall
 
     # -- turn handling ----------------------------------------------------------------
@@ -399,8 +399,8 @@ class LocalSupermemoryProvider(MemoryProvider):
         assistant_content: str,
         *,
         session_id: str = "",
-        messages: Optional[list[dict[str, Any]]] = None,
-        turn_author: Optional[dict[str, Any]] = None,
+        messages: list[dict[str, Any]] | None = None,
+        turn_author: dict[str, Any] | None = None,
     ) -> None:
         """No-op by design: no noisy per-turn auto-capture (issue #10 non-goal).
         Durable facts reach memory only through an explicit supermemory_save call."""

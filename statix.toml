@@ -1,0 +1,6 @@
+# Statix configuration for pi-nixos (Issue #77)
+# NixOS modules idiomatically group related options with dotted attribute paths
+# (e.g. systemd.services.<name>, sops.secrets.<name>).
+disabled = [
+  "repeated_keys",
+]

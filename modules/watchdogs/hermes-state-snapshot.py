@@ -4,15 +4,15 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
 import datetime as dt
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import time
-from typing import Sequence
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
 
 DEFAULT_REPO = Path("/var/lib/hermes/skills-mutable")
 DEFAULT_MAX_LINES = 200
@@ -101,9 +101,7 @@ def _is_ignored_rel(rel_path: str) -> bool:
         return True
     if parts[0] in (".git", ARCHIVE_DIR_NAME):
         return True
-    if Path(rel_path).name == ".gitkeep":
-        return True
-    return False
+    return Path(rel_path).name == ".gitkeep"
 
 
 def get_changed_files(
@@ -134,11 +132,10 @@ def get_changed_files(
         dirty_all.append(rel)
 
         # Renames/copies emit destination first, then source NUL-terminated.
-        if "R" in xy or "C" in xy:
-            if idx < len(raw_entries):
-                src_rel = raw_entries[idx].decode("utf-8", errors="surrogateescape")
-                dirty_all.append(src_rel)
-                idx += 1
+        if ("R" in xy or "C" in xy) and idx < len(raw_entries):
+            src_rel = raw_entries[idx].decode("utf-8", errors="surrogateescape")
+            dirty_all.append(src_rel)
+            idx += 1
 
         if "D" in xy or _is_ignored_rel(rel):
             continue
@@ -243,7 +240,7 @@ def lint_file(
 
 
 def _format_snapshot_message(dirty_paths: Sequence[str], now: float) -> str:
-    stamp = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stamp = dt.datetime.fromtimestamp(now, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     unique = sorted(set(dirty_paths))
     shown = ", ".join(unique[:3])
     extra = f" (+{len(unique) - 3} more)" if len(unique) > 3 else ""
@@ -303,7 +300,7 @@ def _unique_archive_dest(repo: Path, rel_dir: str, now: float) -> Path:
     base = repo / ARCHIVE_DIR_NAME / rel_dir
     if not base.exists():
         return base
-    date_tag = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).strftime("%Y%m%d")
+    date_tag = dt.datetime.fromtimestamp(now, tz=dt.UTC).strftime("%Y%m%d")
     candidate = base.parent / f"{base.name}-{date_tag}"
     if not candidate.exists():
         return candidate

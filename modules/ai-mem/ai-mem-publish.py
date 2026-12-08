@@ -10,7 +10,6 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from pathlib import Path
 from typing import Any
 
 from ai_mem_common import (

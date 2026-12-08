@@ -9,9 +9,10 @@ import json
 import os
 import subprocess
 import tempfile
-from datetime import datetime, timezone
+from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 BASE_DIR = Path.home() / ".local" / "ai-memory"
 STATE_DIR = BASE_DIR / ".state"
@@ -35,7 +36,7 @@ REQUIRED_FOLDERS = ("root", "inbox", "processed", "published")
 
 def utc_now() -> datetime:
     """Return the current timezone-aware UTC datetime."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def utc_now_iso() -> str:
@@ -47,8 +48,8 @@ def parse_rfc3339_utc(ts: str) -> datetime:
     """Parse an RFC3339 timestamp string into a timezone-aware UTC datetime."""
     dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def build_gog_env() -> dict[str, str]:

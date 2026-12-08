@@ -14,17 +14,15 @@ import sys
 import urllib.error
 import urllib.request
 
-import pytest
-
 import local_supermemory_plugin
 from agent.memory_provider import MemoryProvider, RecallStatus
 from local_supermemory_plugin.provider import (
     DEFAULT_BASE_URL,
     DEFAULT_CONTAINER_TAG,
-    LocalSupermemoryProvider,
     TOOL_LIST,
     TOOL_SAVE,
     TOOL_SEARCH,
+    LocalSupermemoryProvider,
 )
 
 

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import io
@@ -87,16 +88,13 @@ def read_live_snapshot_buffers() -> tuple[dict[str, bytes], str, int, int]:
     fd = os.open(data_path, os.O_RDONLY)
     try:
         st = os.fstat(fd)
-        data_size = int(st.st_size)
         data_mtime = int(st.st_mtime)
         with os.fdopen(fd, "rb") as fh:
             data_bytes = fh.read()
     except Exception:
         # os.fdopen takes ownership once called; if fstat failed, close raw fd.
-        try:
+        with contextlib.suppress(OSError):
             os.close(fd)
-        except OSError:
-            pass
         raise
 
     if len(data_bytes) < MIN_DATA_BYTES:

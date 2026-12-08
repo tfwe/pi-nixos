@@ -10,6 +10,7 @@ emits a machine-readable JSON scorecard, and computes pass-rate deltas vs. a bas
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import importlib.util
@@ -314,7 +315,7 @@ def run_benchmark(
     total = len(results)
     pass_rate = round(passed / total, 4) if total else 0.0
     now_ts = time.time() if now is None else float(now)
-    generated_at = dt.datetime.fromtimestamp(now_ts, tz=dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    generated_at = dt.datetime.fromtimestamp(now_ts, tz=dt.UTC).isoformat().replace("+00:00", "Z")
 
     report: dict[str, Any] = {
         "schema_version": 1,
@@ -363,10 +364,8 @@ def write_scorecard_atomic(report: dict[str, Any], output_path: Path) -> Path:
         os.replace(tmp_path, output_path)
     except Exception:
         if tmp_path is not None and tmp_path.exists():
-            try:
+            with contextlib.suppress(OSError):
                 tmp_path.unlink()
-            except OSError:
-                pass
         raise
     return output_path
 

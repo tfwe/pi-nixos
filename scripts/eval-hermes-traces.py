@@ -10,6 +10,7 @@ outputs a human-readable scorecard or machine-readable JSON.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -194,7 +195,7 @@ def _record_timestamp(record: dict[str, Any]) -> float | None:
                 iso = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
                 parsed = dt.datetime.fromisoformat(iso)
                 if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=dt.timezone.utc)
+                    parsed = parsed.replace(tzinfo=dt.UTC)
                 return parsed.timestamp()
             except ValueError:
                 continue
@@ -512,10 +513,8 @@ def grade_logs(
             )
         finally:
             if conn is not None:
-                try:
+                with contextlib.suppress(sqlite3.Error):
                     conn.close()
-                except sqlite3.Error:
-                    pass
 
     metrics["sessions_seen"] = len(sessions)
 
@@ -556,7 +555,7 @@ def grade_logs(
             warnings.append(empty_msg)
 
     status = "FAIL" if violations else "PASS"
-    generated_at = dt.datetime.fromtimestamp(now_ts, tz=dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    generated_at = dt.datetime.fromtimestamp(now_ts, tz=dt.UTC).isoformat().replace("+00:00", "Z")
     return {
         "status": status,
         "generated_at": generated_at,
@@ -582,7 +581,7 @@ def write_scorecard(
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     now_ts = time.time() if now is None else float(now)
-    utc_date = dt.datetime.fromtimestamp(now_ts, tz=dt.timezone.utc).strftime("%Y-%m-%d")
+    utc_date = dt.datetime.fromtimestamp(now_ts, tz=dt.UTC).strftime("%Y-%m-%d")
     target = output_dir / f"{utc_date}.json"
 
     tmp_path: Path | None = None
@@ -602,10 +601,8 @@ def write_scorecard(
         os.replace(tmp_path, target)
     except Exception:
         if tmp_path is not None and tmp_path.exists():
-            try:
+            with contextlib.suppress(OSError):
                 tmp_path.unlink()
-            except OSError:
-                pass
         raise
     return target
 

@@ -15,9 +15,9 @@ import ipaddress
 import json
 import os
 import re
+import urllib.parse
 from pathlib import Path
 from typing import Any
-import urllib.parse
 
 # coder and coder-haiku retired 2026-12-02: code work briefs to agy on hydrogen
 # (gemini-4-hydrogen-medium) instead of a delegate route. Must never be hardcoded back;
@@ -196,9 +196,7 @@ def _route_models_and_local(text: str) -> dict[str, tuple[str, bool]]:
         key, val = match.group(1), match.group(2).strip().strip("\"'").strip()
         if key == "model" and val:
             info[current][0] = val
-        elif key == "base_url" and _is_local_url(val):
-            info[current][1] = True
-        elif key == "api_key" and val in _LOCAL_API_KEYS:
+        elif key == "base_url" and _is_local_url(val) or key == "api_key" and val in _LOCAL_API_KEYS:
             info[current][1] = True
     return {name: (vals[0], bool(vals[1])) for name, vals in info.items()}
 
@@ -415,7 +413,7 @@ def _waiver(context: str) -> tuple[bool, str | None]:
         if not match:
             continue
         tail = match.group(1).strip()
-        if tail.startswith("—") or tail.startswith("-"):
+        if tail.startswith(("—", "-")):
             reason = tail[1:].strip()
             if len(reason) >= 20:
                 valid = True
@@ -570,9 +568,8 @@ def validate_dispatch(tool_name: Any, args: Any) -> dict[str, str] | None:
                     if key not in values:
                         if not (option == "writer" and key == "FACTS"):
                             violations.append(f"{field}: add a line beginning '{key}:' with its value")
-                    elif not values[key]:
-                        if not (option == "writer" and key == "FACTS"):
-                            violations.append(f"{field}: supply a non-empty value after '{key}:'")
+                    elif not values[key] and not (option == "writer" and key == "FACTS"):
+                        violations.append(f"{field}: supply a non-empty value after '{key}:'")
                 ceiling = values.get("CEILING")
                 if ceiling and not re.search(r"\d", ceiling):
                     violations.append("brief.CEILING: include a numeric max-turn budget")
