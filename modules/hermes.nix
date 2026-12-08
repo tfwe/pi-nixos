@@ -42,6 +42,7 @@ let
     .env
     .env.*
   '';
+  hermesManaged = pkgs.writeText "hermes-managed" "nixos\n";
 
 in
 {
@@ -245,6 +246,7 @@ in
     "L+ /var/lib/hermes/skills-core - - - - ${hermesSkillsCore}"
     "L+ /var/lib/hermes/plugins - - - - ${hermesPlugins}"
     "L+ /var/lib/hermes/.ignore - - - - ${hermesIgnore}"
+    "L+ /var/lib/hermes/.managed - - - - ${hermesManaged}"
     "e /var/lib/hermes/cache/pruned 0750 hermes hermes 2d"
     "e /var/lib/hermes/cache/terminal-output 0750 hermes hermes 2d"
     "L+ /home/carlo/.hermes - - - - /var/lib/hermes"
@@ -292,6 +294,9 @@ in
       ];
       Environment = [
         "HERMES_HOME=/var/lib/hermes"
+        "HERMES_MANAGED=nixos"
+        "HERMES_HOME_MODE=0750"
+        "HERMES_SKIP_CHMOD=1"
         "LM_BASE_URL=http://<TAILSCALE_IP_2>:1234/v1" # allow-net-id (TODO: move to sops-nix)
         "LM_API_KEY=lm-studio"
         "HERMES_SUPERVISED_CHILD=1"
@@ -330,6 +335,9 @@ in
       ];
       Environment = [
         "HERMES_HOME=/var/lib/hermes"
+        "HERMES_MANAGED=nixos"
+        "HERMES_HOME_MODE=0750"
+        "HERMES_SKIP_CHMOD=1"
         "LM_BASE_URL=http://<TAILSCALE_IP_2>:1234/v1" # allow-net-id (TODO: move to sops-nix)
         "LM_API_KEY=lm-studio"
       ];
