@@ -312,8 +312,9 @@ if ! grep -q 'z /var/lib/hermes 0750 hermes hermes' modules/hermes.nix \
   || ! grep -q 'HERMES_MANAGED=nixos' modules/hermes.nix \
   || ! grep -q 'HERMES_HOME_MODE=0750' modules/hermes.nix \
   || ! grep -q 'L+ /var/lib/hermes/\.managed' modules/hermes.nix \
+  || ! grep -q 'systemd\.paths\.hermes-home-perms' modules/hermes.nix \
   || ! grep -q 'systemd\.services\.hermes-shared-sync' modules/comms.nix; then
-  echo "FAIL (D-20): modules/hermes.nix must enforce 0750 mode via tmpfiles z, UMask 0027, HERMES_MANAGED=nixos, HERMES_HOME_MODE=0750, and .managed marker, and modules/comms.nix must define hermes-shared-sync" >&2
+  echo "FAIL (D-20): modules/hermes.nix must enforce 0750 mode via tmpfiles z, UMask 0027, HERMES_MANAGED=nixos, HERMES_HOME_MODE=0750, .managed marker, and hermes-home-perms.path, and modules/comms.nix must define hermes-shared-sync" >&2
   exit 1
 fi
 if ! grep -q 'PermissionError' modules/ai-mem/ai-mem-repo-sync-drive.py; then

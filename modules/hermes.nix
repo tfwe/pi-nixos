@@ -277,6 +277,25 @@ in
     '';
   };
 
+  systemd.services.hermes-home-perms = {
+    description = "Restore 0750 group-traversal mode on /var/lib/hermes after upstream auth.py chmod 0700";
+    wantedBy = [ "multi-user.target" ];
+    unitConfig.StartLimitIntervalSec = 0;
+    serviceConfig = {
+      Type = "oneshot";
+      User = "hermes";
+      Group = "hermes";
+      ExecCondition = ''${pkgs.bash}/bin/bash -c 'test "$(${pkgs.coreutils}/bin/stat -c %a /var/lib/hermes)" != 750' '';
+      ExecStart = "${pkgs.coreutils}/bin/chmod 0750 /var/lib/hermes";
+    };
+  };
+
+  systemd.paths.hermes-home-perms = {
+    description = "Watch /var/lib/hermes mode drift and restore 0750";
+    wantedBy = [ "multi-user.target" ];
+    pathConfig.PathChanged = "/var/lib/hermes";
+  };
+
   systemd.services.hermes-gateway = {
     description = "Hermes Agent Gateway - Messaging Platform Integration";
     after = [ "network-online.target" "hermes-skills-mutable-init.service" "supermemory.service" ];
