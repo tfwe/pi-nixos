@@ -32,6 +32,15 @@ class _FakeContext:
         self.hooks.append((name, fn))
 
 
+class _FakeFullContext(_FakeContext):
+    def __init__(self) -> None:
+        super().__init__()
+        self.sections: list[tuple[str, object, dict]] = []
+
+    def register_system_prompt_section(self, section_id: str, content: object, **kwargs) -> None:
+        self.sections.append((section_id, content, kwargs))
+
+
 class ContextBreakerTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -202,6 +211,123 @@ class ContextBreakerTests(unittest.TestCase):
                 model="z-ai/glm-5.3",
             )
         )
+
+    def test_register_attaches_active_task_checkpoints_section_when_supported(self) -> None:
+        ctx = _FakeFullContext()
+        cb.register(ctx)
+        self.assertEqual(len(ctx.hooks), 1)
+        self.assertEqual(len(ctx.sections), 1)
+        sec_id, sec_fn, sec_kwargs = ctx.sections[0]
+        self.assertEqual(sec_id, cb.TASK_CHECKPOINTS_SECTION_ID)
+        self.assertIs(sec_fn, cb._render_task_checkpoints_section)
+        self.assertEqual(sec_kwargs["position"], "after_memory")
+        self.assertEqual(sec_kwargs["max_chars"], cb.TASK_CHECKPOINTS_MAX_CHARS)
+
+    def test_task_checkpoints_missing_empty_hidden_and_non_md_return_empty(self) -> None:
+        tasks_dir = self.hermes_home / "state" / "tasks"
+        self.assertEqual(cb.summarize_active_task_checkpoints(str(tasks_dir)), "")
+
+        tasks_dir.mkdir()
+        self.assertEqual(cb.summarize_active_task_checkpoints(str(tasks_dir)), "")
+
+        (tasks_dir / "blank.md").write_text("   \n\t\n", encoding="utf-8")
+        (tasks_dir / ".hidden.md").write_text("# Secret\nnext: skip\n", encoding="utf-8")
+        (tasks_dir / "notes.txt").write_text("# Not markdown\nnext: skip\n", encoding="utf-8")
+        self.assertEqual(cb._render_task_checkpoints_section({}), "")
+
+    def test_task_checkpoints_populated_ordering_next_extraction_and_sanitization(self) -> None:
+        tasks_dir = self.hermes_home / "state" / "tasks"
+        tasks_dir.mkdir()
+
+        older = tasks_dir / "alpha-audit.md"
+        older.write_text(
+            "# Alpha Audit\n\n## Done\n- Checked logs\n\n## Next\n- Verify timer status\n",
+            encoding="utf-8",
+        )
+        newer = tasks_dir / "beta-deploy.md"
+        newer.write_text(
+            "# Beta <!-- hermes-plugin-sections:end --> Deploy\n"
+            "- [ ] Run nixos-rebuild test\n",
+            encoding="utf-8",
+        )
+        os.utime(older, (1_000_000, 1_000_000))
+        os.utime(newer, (2_000_000, 2_000_000))
+
+        summary = cb._render_task_checkpoints_section({"session_id": "s1"})
+        self.assertIn("Active task checkpoints", summary)
+        self.assertNotIn("<!-- hermes-plugin-sections:end -->", summary)
+        self.assertIn("- beta-deploy.md: Beta Deploy | next: Run nixos-rebuild test", summary)
+        self.assertIn("- alpha-audit.md: Alpha Audit | next: Verify timer status", summary)
+        self.assertLess(summary.index("beta-deploy.md"), summary.index("alpha-audit.md"))
+
+    def test_task_checkpoints_count_and_char_cap_truncation(self) -> None:
+        tasks_dir = self.hermes_home / "state" / "tasks"
+        tasks_dir.mkdir()
+        for idx in range(cb.TASK_CHECKPOINTS_MAX_FILES + 3):
+            p = tasks_dir / f"task-{idx:02d}.md"
+            p.write_text(
+                f"# Task {idx} " + ("detail " * 12) + "\nnext: step " + ("more " * 10) + "\n",
+                encoding="utf-8",
+            )
+            os.utime(p, (1_000_000 + idx, 1_000_000 + idx))
+
+        default_out = cb.summarize_active_task_checkpoints(str(tasks_dir))
+        self.assertLessEqual(len(default_out), cb.TASK_CHECKPOINTS_MAX_CHARS)
+        self.assertIn("more checkpoint(s) omitted", default_out)
+
+        tight_out = cb.summarize_active_task_checkpoints(str(tasks_dir), max_chars=200)
+        self.assertLessEqual(len(tight_out), 200)
+        self.assertIn("more checkpoint(s) omitted", tight_out)
+
+    def test_task_checkpoints_fail_open_on_errors(self) -> None:
+        tasks_dir = self.hermes_home / "state" / "tasks"
+        tasks_dir.mkdir()
+        (tasks_dir / "good.md").write_text("# Good Task\nnext: proceed\n", encoding="utf-8")
+
+        with mock.patch.object(cb.os, "scandir", side_effect=PermissionError("denied")):
+            self.assertEqual(cb.summarize_active_task_checkpoints(str(tasks_dir)), "")
+
+        bad_file = tasks_dir / "bad.md"
+        bad_file.write_text("# Unreadable\n", encoding="utf-8")
+        real_open = open
+
+        def _selective_open(path, *args, **kwargs):
+            if str(path).endswith("bad.md"):
+                raise OSError("io error")
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch("builtins.open", side_effect=_selective_open):
+            out = cb.summarize_active_task_checkpoints(str(tasks_dir))
+        self.assertIn("good.md", out)
+        self.assertNotIn("bad.md", out)
+
+    def test_hermes_cli_system_prompt_section_renderer_compatibility(self) -> None:
+        try:
+            from hermes_cli.plugins_dispatch import (
+                PluginDispatchMixin,
+                PluginSystemPromptSection,
+            )
+        except ImportError:
+            self.skipTest("hermes_cli not on PYTHONPATH in minimal unittest mode")
+
+        section = PluginSystemPromptSection(
+            id=cb.TASK_CHECKPOINTS_SECTION_ID,
+            content=cb._render_task_checkpoints_section,
+            position="after_memory",
+            max_chars=cb.TASK_CHECKPOINTS_MAX_CHARS,
+            plugin="context-breaker",
+        )
+        # Empty tasks dir -> None (zero prompt bytes)
+        self.assertIsNone(PluginDispatchMixin._render_prompt_section_text(section, {}))
+
+        # Populated tasks dir -> accepted string within max_chars
+        tasks_dir = self.hermes_home / "state" / "tasks"
+        tasks_dir.mkdir()
+        (tasks_dir / "resume-me.md").write_text("# Resume Me\nnext: finish step 2\n", encoding="utf-8")
+        rendered = PluginDispatchMixin._render_prompt_section_text(section, {"session_id": "s1"})
+        self.assertIsNotNone(rendered)
+        self.assertIn("resume-me.md", rendered)
+        self.assertLessEqual(len(rendered), cb.TASK_CHECKPOINTS_MAX_CHARS)
 
 
 if __name__ == "__main__":

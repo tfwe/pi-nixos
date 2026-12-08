@@ -591,4 +591,11 @@ for req in \
 done
 python3 scripts/bench-hermes-golden.py --dry-run --strict >/dev/null
 
+# [ratchet D-28] context-breaker session-start task checkpoint section
+if ! grep -q 'TASK_CHECKPOINTS_SECTION_ID' modules/hermes/plugins/context-breaker/__init__.py \
+  || ! grep -q 'register_system_prompt_section' modules/hermes/plugins/context-breaker/__init__.py; then
+  echo "FAIL (D-28): context-breaker must register active-task-checkpoints via register_system_prompt_section" >&2
+  exit 1
+fi
+
 echo "ALL CHECKS PASSED."

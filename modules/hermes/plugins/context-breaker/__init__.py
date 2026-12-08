@@ -29,6 +29,15 @@ import urllib.parse
 DEFAULT_MAX_TOKENS = 200_000
 CHARS_PER_TOKEN = 3.6  # conservative for mixed prose + code + JSON
 SPEND_MODE_FREE_ONLY = "free-only-openrouter"
+TASK_CHECKPOINTS_SECTION_ID = "active-task-checkpoints"
+TASK_CHECKPOINTS_MAX_FILES = 6
+TASK_CHECKPOINTS_MAX_CHARS = 1000
+TASK_CHECKPOINTS_MAX_SUMMARY_CHARS = 120
+TASK_CHECKPOINTS_READ_BYTES = 4096
+_RESERVED_PROMPT_MARKERS = (
+    "<!-- hermes-plugin-sections:start -->",
+    "<!-- hermes-plugin-sections:end -->",
+)
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 _LOCAL_API_KEYS = frozenset({"not-needed", "strata-local"})
 _FALLBACK_GUIDANCE = (
@@ -44,6 +53,157 @@ def _home() -> str:
 
 def _state(name: str) -> str:
     return os.path.join(_home(), "state", name)
+
+
+def _tasks_dir() -> str:
+    return os.path.join(_home(), "state", "tasks")
+
+
+def _sanitize_checkpoint_text(text: str) -> str:
+    cleaned = text
+    for marker in _RESERVED_PROMPT_MARKERS:
+        cleaned = cleaned.replace(marker, " ")
+    return " ".join(cleaned.split())
+
+
+def _truncate_text(text: str, max_chars: int) -> str:
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 3:
+        return text[:max_chars]
+    return text[: max_chars - 3].rstrip() + "..."
+
+
+def _extract_checkpoint_summary(text: str, max_chars: int = TASK_CHECKPOINTS_MAX_SUMMARY_CHARS) -> str:
+    title = ""
+    next_step = ""
+    in_next_section = False
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if not title:
+            if line.startswith("#"):
+                candidate = line.lstrip("#").strip()
+                if candidate:
+                    title = candidate
+            else:
+                title = line
+
+        if re.match(r"^#{1,6}\s*next\b", line, re.IGNORECASE):
+            in_next_section = True
+            continue
+        if line.startswith("#") and in_next_section:
+            in_next_section = False
+
+        if not next_step:
+            m_next = re.match(r"^(?:[-*]\s*)?next(?:\s+step)?\s*:\s*(.+)$", line, re.IGNORECASE)
+            if m_next:
+                next_step = m_next.group(1).strip()
+            elif re.match(r"^[-*]\s*\[\s\]\s+(.+)$", line):
+                next_step = re.sub(r"^[-*]\s*\[\s\]\s+", "", line).strip()
+            elif in_next_section and re.match(r"^[-*]\s+(.+)$", line):
+                next_step = re.sub(r"^[-*]\s+", "", line).strip()
+
+        if title and next_step:
+            break
+
+    clean_title = _sanitize_checkpoint_text(title)
+    clean_next = _sanitize_checkpoint_text(next_step)
+    if clean_title and clean_next and clean_next.lower() != clean_title.lower():
+        combined = f"{clean_title} | next: {clean_next}"
+    else:
+        combined = clean_title or clean_next
+    return _truncate_text(combined, max_chars)
+
+
+def summarize_active_task_checkpoints(
+    tasks_dir: str | None = None,
+    *,
+    max_files: int = TASK_CHECKPOINTS_MAX_FILES,
+    max_chars: int = TASK_CHECKPOINTS_MAX_CHARS,
+) -> str:
+    """Summarize non-empty markdown checkpoints under tasks_dir within strict caps.
+
+    Fails open on any filesystem/decoding error and returns '' when no active
+    checkpoints exist so callers incur zero overhead and zero prompt-cache churn.
+    """
+    try:
+        if max_files <= 0 or max_chars <= 0:
+            return ""
+        target_dir = tasks_dir or _tasks_dir()
+        if not os.path.isdir(target_dir):
+            return ""
+
+        entries: list[tuple[int, str, str]] = []
+        with os.scandir(target_dir) as it:
+            for entry in it:
+                name = entry.name
+                if name.startswith(".") or not name.lower().endswith(".md"):
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    stat_res = entry.stat(follow_symlinks=False)
+                    with open(entry.path, "r", encoding="utf-8", errors="replace") as fh:
+                        snippet = fh.read(TASK_CHECKPOINTS_READ_BYTES)
+                except OSError:
+                    continue
+                if not snippet or not snippet.strip():
+                    continue
+                summary = _extract_checkpoint_summary(snippet)
+                if not summary:
+                    continue
+                entries.append((int(stat_res.st_mtime_ns), name, summary))
+
+        if not entries:
+            return ""
+
+        entries.sort(key=lambda item: (-item[0], item[1]))
+        total_count = len(entries)
+        header = f"Active task checkpoints in {target_dir} (read to resume):"
+        if len(header) >= max_chars:
+            return _truncate_text(header, max_chars)
+
+        lines: list[str] = [header]
+        used_chars = len(header)
+        included = 0
+
+        for idx, (_mtime_ns, name, summary) in enumerate(entries):
+            if included >= max_files:
+                break
+            remaining_after = total_count - (idx + 1)
+            footer = f"\n... (+{remaining_after} more checkpoint(s) omitted)" if remaining_after > 0 else ""
+            bullet = f"- {name}: {summary}"
+            needed = 1 + len(bullet)
+            if used_chars + needed + len(footer) > max_chars:
+                avail = max_chars - used_chars - len(footer) - 1
+                if included == 0 and avail > 12:
+                    lines.append(_truncate_text(bullet, avail))
+                    used_chars += 1 + len(lines[-1])
+                    included += 1
+                break
+            lines.append(bullet)
+            used_chars += needed
+            included += 1
+
+        omitted = total_count - included
+        if omitted > 0:
+            footer_line = f"... (+{omitted} more checkpoint(s) omitted)"
+            if used_chars + 1 + len(footer_line) <= max_chars:
+                lines.append(footer_line)
+
+        result = "\n".join(lines)
+        return _truncate_text(result, max_chars) if len(result) > max_chars else result
+    except Exception:
+        return ""
+
+
+def _render_task_checkpoints_section(_session_info: Any = None) -> str:
+    return summarize_active_task_checkpoints()
 
 
 def _limit() -> int:
@@ -330,3 +490,11 @@ def _hook(session_id: str = "", conversation_history: Any = None, model: str = "
 
 def register(ctx):
     ctx.register_hook("pre_llm_call", _hook)
+    register_section = getattr(ctx, "register_system_prompt_section", None)
+    if callable(register_section):
+        register_section(
+            TASK_CHECKPOINTS_SECTION_ID,
+            _render_task_checkpoints_section,
+            position="after_memory",
+            max_chars=TASK_CHECKPOINTS_MAX_CHARS,
+        )
