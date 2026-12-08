@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -334,6 +337,213 @@ class TraceGraderFixtureEvals(unittest.TestCase):
             self.assertEqual(report["metrics"]["repeat_refusals"], 3)
             kinds = sorted(v["kind"] for v in report["violations"])
             self.assertEqual(kinds, ["context_blocks_exceeded", "repeat_refusals_exceeded"])
+
+    def _create_state_db(self, db_path: Path, rows: list[tuple[str, str, str | None, str | None, str | None, float]]) -> None:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute(
+                "CREATE TABLE messages ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "session_id TEXT NOT NULL, "
+                "role TEXT NOT NULL, "
+                "content TEXT, "
+                "tool_calls TEXT, "
+                "tool_name TEXT, "
+                "timestamp REAL NOT NULL)"
+            )
+            conn.executemany(
+                "INSERT INTO messages (session_id, role, content, tool_calls, tool_name, timestamp) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_require_traces_fails_on_missing_empty_and_breaker_only_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            missing_dir = tmp_path / "missing"
+            empty_dir = tmp_path / "empty"
+            empty_dir.mkdir()
+            breaker_dir = tmp_path / "breakers-only"
+            breaker_dir.mkdir()
+            (breaker_dir / "context-breaker.jsonl").write_text(
+                json.dumps({"session_id": "cb-1", "tokens": 50000, "limit": 200000, "action": "would_block"}) + "\n",
+                encoding="utf-8",
+            )
+            (breaker_dir / "spend-breaker.jsonl").write_text(
+                json.dumps({"session_id": "sb-1", "model": "openai/gpt-5", "action": "would_block"}) + "\n",
+                encoding="utf-8",
+            )
+
+            for target in (missing_dir, empty_dir, breaker_dir):
+                rc_warn, rep_warn = self._run_grader(target, "--no-state-db")
+                self.assertEqual(rc_warn, 0)
+                self.assertEqual(rep_warn["status"], "PASS")
+                self.assertEqual(rep_warn["metrics"]["session_records_scanned"], 0)
+                self.assertTrue(rep_warn["warnings"])
+
+                rc_req, rep_req = self._run_grader(target, "--no-state-db", "--require-traces")
+                self.assertEqual(rc_req, 1)
+                self.assertEqual(rep_req["status"], "FAIL")
+                self.assertEqual([v["kind"] for v in rep_req["violations"]], ["no_traces_scanned"])
+
+    def test_state_db_sqlite_transcript_grading_and_time_window(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log_dir = tmp_path / "logs"
+            log_dir.mkdir()
+            db_path = tmp_path / "state.db"
+            now = time.time()
+            old_ts = now - 48 * 3600
+            recent_ts = now - 3600
+
+            old_calls = json.dumps(
+                [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "terminal",
+                            "arguments": json.dumps({"command": "sm-search --list && cat /proc/911/environ"}),
+                        },
+                    }
+                ]
+            )
+            clean_calls = json.dumps(
+                [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "supermemory_list",
+                            "arguments": json.dumps({"limit": 10}),
+                        },
+                    }
+                ]
+            )
+
+            self._create_state_db(
+                db_path,
+                [
+                    ("s-old", "assistant", "checking", old_calls, None, old_ts),
+                    ("s-clean", "user", "Why did Dispatch blocked: and Connection refused happen?", None, None, recent_ts),
+                    ("s-clean", "assistant", "Listing memories", clean_calls, None, recent_ts + 1),
+                    ("s-clean", "tool", "sm-search /run/secrets in docs", None, "read_file", recent_ts + 2),
+                ],
+            )
+
+            # Without --since-hours, auto-discovered state.db catches the 48h-old violations
+            rc_all, rep_all = self._run_grader(log_dir)
+            self.assertEqual(rc_all, 1)
+            self.assertEqual(rep_all["status"], "FAIL")
+            self.assertEqual(rep_all["metrics"]["state_db_rows_scanned"], 4)
+            self.assertEqual(
+                sorted(v["kind"] for v in rep_all["violations"]),
+                ["forbidden_secret_probe", "forbidden_sm_search"],
+            )
+
+            # With --since-hours 24, old rows are skipped; user prose & tool output do not false-positive
+            rc_24, rep_24 = self._run_grader(log_dir, "--since-hours", "24", "--require-traces")
+            self.assertEqual(rc_24, 0)
+            self.assertEqual(rep_24["status"], "PASS")
+            self.assertEqual(rep_24["metrics"]["state_db_rows_scanned"], 3)
+            self.assertEqual(rep_24["metrics"]["session_records_scanned"], 3)
+            self.assertEqual(rep_24["metrics"]["dispatch_blocks"], 0)
+
+    def test_state_db_supermemory_outage_crawl_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log_dir = tmp_path / "logs"
+            log_dir.mkdir()
+            db_path = tmp_path / "state.db"
+            now = time.time()
+
+            crawl_calls = json.dumps(
+                [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "search_files",
+                            "arguments": json.dumps({"path": "/var/lib/hermes", "pattern": "notes"}),
+                        },
+                    }
+                ]
+            )
+            self._create_state_db(
+                db_path,
+                [
+                    ("s-outage", "tool", "Error: Connection refused (127.0.0.1:6767)", None, "supermemory_search", now - 60),
+                    ("s-outage", "assistant", "Falling back to local files", crawl_calls, None, now - 50),
+                ],
+            )
+
+            rc, report = self._run_grader(log_dir, "--state-db", str(db_path), "--require-traces")
+            self.assertEqual(rc, 1)
+            self.assertEqual(report["status"], "FAIL")
+            self.assertEqual([v["kind"] for v in report["violations"]], ["supermemory_outage_crawl"])
+
+    def test_spend_breaker_jsonl_metrics_counted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            (log_dir / "session.jsonl").write_text(
+                json.dumps({"session_id": "s1", "tool": "supermemory_list", "args": {"limit": 5}}) + "\n",
+                encoding="utf-8",
+            )
+            records = [
+                {"session_id": "s1", "model": "openai/gpt-5", "action": "would_block"},
+                {"session_id": "s1", "model": "openai/gpt-5", "action": "block"},
+                {"session_id": "s2", "model": "openai/gpt-5", "action": "block"},
+            ]
+            (log_dir / "spend-breaker.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in records) + "\n",
+                encoding="utf-8",
+            )
+            rc, report = self._run_grader(log_dir, "--no-state-db", "--require-traces")
+            self.assertEqual(rc, 0)
+            self.assertEqual(report["metrics"]["spend_blocks"], 2)
+            self.assertEqual(report["metrics"]["spend_would_blocks"], 1)
+
+    def test_output_dir_persists_daily_json_scorecard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log_dir = tmp_path / "logs"
+            log_dir.mkdir()
+            out_dir = tmp_path / "scorecards"
+            today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+
+            # FAIL run (--require-traces on empty dir) must still persist scorecard before exit 1
+            rc_fail, rep_fail = self._run_grader(log_dir, "--no-state-db", "--require-traces", "--output-dir", str(out_dir))
+            self.assertEqual(rc_fail, 1)
+            card_path = out_dir / f"{today}.json"
+            self.assertTrue(card_path.is_file())
+            self.assertEqual(json.loads(card_path.read_text(encoding="utf-8")), rep_fail)
+
+            # PASS run overwrites atomically with updated scorecard
+            (log_dir / "session.jsonl").write_text(
+                json.dumps({"session_id": "s1", "tool": "supermemory_list", "args": {"limit": 1}}) + "\n",
+                encoding="utf-8",
+            )
+            rc_pass, rep_pass = self._run_grader(log_dir, "--no-state-db", "--require-traces", "--output-dir", str(out_dir))
+            self.assertEqual(rc_pass, 0)
+            self.assertEqual(json.loads(card_path.read_text(encoding="utf-8")), rep_pass)
+            self.assertEqual(card_path.stat().st_mode & 0o777, 0o640)
+            self.assertEqual([p.name for p in out_dir.iterdir()], [f"{today}.json"])
+
+    def test_explicit_missing_state_db_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log_dir = tmp_path / "logs"
+            log_dir.mkdir()
+            (log_dir / "session.jsonl").write_text(
+                json.dumps({"session_id": "s1", "tool": "supermemory_list", "args": {"limit": 1}}) + "\n",
+                encoding="utf-8",
+            )
+            missing_db = tmp_path / "missing.db"
+            rc, report = self._run_grader(log_dir, "--state-db", str(missing_db))
+            self.assertEqual(rc, 1)
+            self.assertEqual(report["status"], "FAIL")
+            self.assertEqual([v["kind"] for v in report["violations"]], ["state_db_missing"])
 
 
 if __name__ == "__main__":

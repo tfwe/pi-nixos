@@ -9,6 +9,11 @@ let
     exec ${pkgs.python3}/bin/python3 ${./watchdogs/api-spend-breaker.py} "$@"
   '';
 
+  evalHermesTraces = pkgs.writeShellScriptBin "eval-hermes-traces" ''
+    set -euo pipefail
+    exec ${pkgs.python3}/bin/python3 ${../scripts/eval-hermes-traces.py} "$@"
+  '';
+
   watchdogAlert = pkgs.writeShellScriptBin "watchdog-alert" ''
     set -euo pipefail
 
@@ -30,7 +35,11 @@ $LOGS"
   '';
 in
 {
-  environment.systemPackages = [ spendBreaker ];
+  environment.systemPackages = [ spendBreaker evalHermesTraces ];
+
+  systemd.tmpfiles.rules = [
+    "d /var/lib/hermes/state/eval-scorecards 0750 hermes hermes 30d"
+  ];
 
   systemd.services.antigravity-cli-daemon = {
     enable = false; # agy is an on-demand CLI (via ~/bin/agy-run), not a daemon
@@ -199,6 +208,35 @@ in
       OnUnitActiveSec = "6h";
       Persistent = true;
       Unit = "hermes-state-snapshot.service";
+    };
+  };
+
+  systemd.services.hermes-trace-eval = {
+    description = "Zero-token daily Hermes Layer 4 trace grader and scorecard writer";
+    after = [ "local-fs.target" "hermes-gateway.service" ];
+    unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "hermes";
+      Group = "hermes";
+      UMask = "0027";
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      ReadWritePaths = [ "/var/lib/hermes" ];
+      ExecStart = "${evalHermesTraces}/bin/eval-hermes-traces --log-dir /var/lib/hermes/logs --state-db /var/lib/hermes/state.db --since-hours 24 --require-traces --strict --output-dir /var/lib/hermes/state/eval-scorecards";
+    };
+  };
+
+  systemd.timers.hermes-trace-eval = {
+    description = "Run daily zero-token Hermes trace evaluation";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "daily";
+      RandomizedDelaySec = "10min";
+      Persistent = true;
+      Unit = "hermes-trace-eval.service";
     };
   };
 }

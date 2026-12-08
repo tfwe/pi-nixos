@@ -23,7 +23,7 @@ Project-specific coding rules, skills, and `check.sh` gates live inside each pro
 | Network | Tailscale active (hostname `pi`) |
 | Secrets | `sops-nix` + `age` using `/etc/ssh/ssh_host_ed25519_key` (includes `hermes_env` -> `/var/lib/hermes/.env`) |
 | Active Services | `supermemory` (`:6767`), `samba-smbd` (tailnet-only), `hermes-gateway` (Telegram connected), `hermes-dashboard` (`0.0.0.0:9119`, tailnet-only + basic auth), `photoprism` (`0.0.0.0:2342`, `/mnt/ssd/photos`), **0 failed units** |
-| Active Timers | `api-spend-breaker`, `hermes-watchdog`, `hermes-state-snapshot`, `ai-mem-ingest`, `ai-mem-publish`, `supermemory-backup`, `resume-drive-sync` |
+| Active Timers | `api-spend-breaker`, `hermes-watchdog`, `hermes-state-snapshot`, `hermes-trace-eval`, `ai-mem-ingest`, `ai-mem-publish`, `supermemory-backup`, `resume-drive-sync` |
 | Gated Units (`ConditionPathExists`) | `antigravity-cli-daemon`, `whatsapp-spike-listener`, `digest-board`, `jobsearch-serve`, `resume-drive-sync` (awaiting user-home script migration) |
 | Control Plane / Build Host | Laptop (WSL2, 3.7 GiB, git/`gh` auth) + PC (16 cores / 23 GiB RAM, Determinate Nix + `qemu-user-binfmt` for `aarch64-linux` builds/deploys) |
 
@@ -48,7 +48,7 @@ Project-specific coding rules, skills, and `check.sh` gates live inside each pro
 │   ├── hermes/                # Lean SOUL.md (37 lines) & 4 active plugins
 │   ├── memory.nix             # Supermemory (:6767) + ai-mem & backup timers
 │   ├── hermes.nix             # Hermes Managed Mode (gateway, dashboard, skills-core, skills-mutable)
-│   ├── watchdogs.nix          # agy daemon, $7/$10 api-spend-breaker, hermes-watchdog, state-snapshot
+│   ├── watchdogs.nix          # agy daemon, $7/$10 api-spend-breaker, hermes-watchdog, state-snapshot, trace-eval
 │   └── comms.nix              # Read-only WhatsApp, digest-board, jobsearch-serve, PhotoPrism, resume sync
 ├── skills-core/               # Immutable NixOS-managed core skills
 ├── scripts/
@@ -56,7 +56,7 @@ Project-specific coding rules, skills, and `check.sh` gates live inside each pro
 │   └── eval-hermes-traces.py  # Zero-token offline Layer 4 trace grader
 ├── tests/                     # Unit & Layer 4 behavioral/contract eval suites
 ├── README.md                  # Human overview & operations
-├── ARCHITECTURE.md            # Topology & binding ADRs (D-01..D-24)
+├── ARCHITECTURE.md            # Topology & binding ADRs (D-01..D-25)
 └── AGENTS.md                  # Strict machine-facing rules for coding agents
 ```
 

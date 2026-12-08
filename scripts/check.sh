@@ -167,7 +167,7 @@ if ! python3 modules/ai-mem/ai-mem-repo-sync-drive.py --repo pi-nixos --source .
 fi
 
 echo "[10/13] Checking agy coding lanes, spend breaker, & Persistence Law watchdogs (D-05)..."
-for pat in 'antigravity-cli-daemon' 'WARN_USD=7' 'HARD_USD=10' 'free-only-openrouter' 'hermes-watchdog' 'hermes-state-snapshot'; do
+for pat in 'antigravity-cli-daemon' 'WARN_USD=7' 'HARD_USD=10' 'free-only-openrouter' 'hermes-watchdog' 'hermes-state-snapshot' 'hermes-trace-eval' 'eval-hermes-traces'; do
   if ! grep -q "$pat" modules/watchdogs.nix; then
     echo "FAIL (D-05): modules/watchdogs.nix is missing required setting/unit: $pat"
     exit 1
@@ -273,6 +273,18 @@ else
     spendBreakerNoNewPrivs = cfg.systemd.services.api-spend-breaker.serviceConfig.NoNewPrivileges;
     spendBreakerOnFailure = cfg.systemd.services.api-spend-breaker.unitConfig.OnFailure;
     spendBreakerCreds = cfg.systemd.services.api-spend-breaker.serviceConfig.LoadCredential;
+    traceEvalUser = cfg.systemd.services.hermes-trace-eval.serviceConfig.User;
+    traceEvalGroup = cfg.systemd.services.hermes-trace-eval.serviceConfig.Group;
+    traceEvalUMask = cfg.systemd.services.hermes-trace-eval.serviceConfig.UMask;
+    traceEvalNoNewPrivs = cfg.systemd.services.hermes-trace-eval.serviceConfig.NoNewPrivileges;
+    traceEvalProtectSystem = cfg.systemd.services.hermes-trace-eval.serviceConfig.ProtectSystem;
+    traceEvalProtectHome = cfg.systemd.services.hermes-trace-eval.serviceConfig.ProtectHome;
+    traceEvalPrivateTmp = cfg.systemd.services.hermes-trace-eval.serviceConfig.PrivateTmp;
+    traceEvalReadWritePaths = cfg.systemd.services.hermes-trace-eval.serviceConfig.ReadWritePaths;
+    traceEvalOnFailure = cfg.systemd.services.hermes-trace-eval.unitConfig.OnFailure;
+    traceEvalExecStart = cfg.systemd.services.hermes-trace-eval.serviceConfig.ExecStart;
+    traceEvalTimerWantedBy = cfg.systemd.timers.hermes-trace-eval.wantedBy;
+    traceEvalTimerUnit = cfg.systemd.timers.hermes-trace-eval.timerConfig.Unit;
     smMachineIdOwner = cfg.sops.secrets.supermemory_legacy_machine_id.owner;
     wakePcGroup = cfg.sops.templates."wake-pc.env".group;
     wakePcMode = cfg.sops.templates."wake-pc.env".mode;
@@ -337,6 +349,19 @@ assert cfg["spendBreakerNoNewPrivs"] is True, "api-spend-breaker NoNewPrivileges
 assert "watchdog-alert@%n.service" in cfg["spendBreakerOnFailure"], "api-spend-breaker missing OnFailure watchdog-alert"
 assert any(c.startswith("telegram_chat_id:") for c in cfg["spendBreakerCreds"]), "api-spend-breaker missing telegram_chat_id LoadCredential"
 assert any(c.startswith("supermemory_openai_api_key:") for c in cfg["spendBreakerCreds"]), "api-spend-breaker missing supermemory_openai_api_key LoadCredential"
+assert cfg["traceEvalUser"] == "hermes", f"hermes-trace-eval User={cfg['traceEvalUser']}"
+assert cfg["traceEvalGroup"] == "hermes", f"hermes-trace-eval Group={cfg['traceEvalGroup']}"
+assert cfg["traceEvalUMask"] == "0027", f"hermes-trace-eval UMask={cfg['traceEvalUMask']}"
+assert cfg["traceEvalNoNewPrivs"] is True, "hermes-trace-eval NoNewPrivileges must be true"
+assert cfg["traceEvalProtectSystem"] == "strict", "hermes-trace-eval ProtectSystem must be strict"
+assert cfg["traceEvalProtectHome"] is True, "hermes-trace-eval ProtectHome must be true"
+assert cfg["traceEvalPrivateTmp"] is True, "hermes-trace-eval PrivateTmp must be true"
+assert cfg["traceEvalReadWritePaths"] == ["/var/lib/hermes"], f"hermes-trace-eval ReadWritePaths={cfg['traceEvalReadWritePaths']}"
+assert "watchdog-alert@%n.service" in cfg["traceEvalOnFailure"], "hermes-trace-eval missing OnFailure watchdog-alert"
+for arg in ("--require-traces", "--strict", "--since-hours 24", "--state-db /var/lib/hermes/state.db", "--output-dir /var/lib/hermes/state/eval-scorecards"):
+    assert arg in cfg["traceEvalExecStart"], f"hermes-trace-eval ExecStart missing {arg}: {cfg['traceEvalExecStart']}"
+assert "timers.target" in cfg["traceEvalTimerWantedBy"], "hermes-trace-eval.timer must be wantedBy timers.target"
+assert cfg["traceEvalTimerUnit"] == "hermes-trace-eval.service", f"hermes-trace-eval.timer Unit={cfg['traceEvalTimerUnit']}"
 assert cfg["smMachineIdOwner"] == "carlo", f"smMachineIdOwner={cfg['smMachineIdOwner']}"
 assert cfg["wakePcGroup"] == "hermes" and cfg["wakePcMode"] == "0440", "wake-pc.env must be group hermes mode 0440"
 assert cfg["hermesHomePermsPath"] == "/var/lib/hermes", "hermes-home-perms must watch /var/lib/hermes"
@@ -345,6 +370,7 @@ assert cfg["hasHermesSharedSync"] is True, "hermes-shared-sync service missing"
 rules = cfg["tmpfilesRules"]
 for exact in (
     "d /var/lib/hermes/state/tasks 0750 hermes hermes 14d",
+    "d /var/lib/hermes/state/eval-scorecards 0750 hermes hermes 30d",
     "z /var/lib/hermes 0750 hermes hermes -",
     "e /var/lib/hermes/cache/pruned 0750 hermes hermes 2d",
     "e /var/lib/hermes/cache/terminal-output 0750 hermes hermes 2d",
@@ -526,6 +552,19 @@ fi
 if ! grep -q 'spend-breaker-mode' modules/hermes/plugins/context-breaker/__init__.py \
   || ! grep -q 'spend-breaker-mode' modules/hermes/plugins/dispatch-envelope-gate/gate.py; then
   echo "FAIL (D-23): context-breaker and dispatch-envelope-gate must enforce spend-breaker-mode" >&2
+  exit 1
+fi
+
+# [ratchet D-25] eval-hermes-traces SQLite state.db + empty-scan guard + daily systemd timer
+for flag in '--require-traces' '--state-db' '--output-dir' '--since-hours'; do
+  if ! grep -q -- "$flag" scripts/eval-hermes-traces.py; then
+    echo "FAIL (D-25): scripts/eval-hermes-traces.py missing required flag: $flag" >&2
+    exit 1
+  fi
+done
+if ! grep -q 'eval-hermes-traces.py' modules/watchdogs.nix \
+  || ! grep -q 'hermes-trace-eval' modules/watchdogs.nix; then
+  echo "FAIL (D-25): modules/watchdogs.nix must package eval-hermes-traces.py and schedule hermes-trace-eval" >&2
   exit 1
 fi
 
