@@ -190,9 +190,40 @@ if grep -qE 'WHATSAPP_READ_ONLY=0|GMAIL_MODE=send' modules/comms.nix; then
   exit 1
 fi
 
-echo "[12/13] Running unit & harness eval suites (unittest)..."
-python3 -m unittest discover -s modules/hermes/plugins/context-breaker/tests -p 'test_*.py' -q
-python3 -m unittest discover -s tests -p 'test_*.py' -q
+echo "[12/13] Running unit, plugin, & harness eval suites..."
+PYTEST_SUITES=(
+  modules/hermes/plugins/dispatch-envelope-gate
+  modules/hermes/plugins/advanced-delegation
+  modules/hermes/plugins/local-supermemory
+  modules/hermes/plugins/context-breaker
+  tests
+)
+run_pytest_suites() {
+  local suite
+  for suite in "$@"; do
+    echo "  -> pytest $suite"
+    PYTHONDONTWRITEBYTECODE=1 \
+      PYTHONPATH="${HERMES_AGENT_SRC}${PYTHONPATH:+:$PYTHONPATH}" \
+      python3 -m pytest -p no:cacheprovider -q "$suite"
+  done
+}
+if python3 -c "import pytest" >/dev/null 2>&1 && [ -n "${HERMES_AGENT_SRC:-}" ] && [ -d "$HERMES_AGENT_SRC" ]; then
+  run_pytest_suites "${PYTEST_SUITES[@]}"
+elif [ "${SKIP_NIX_EVAL:-0}" = "1" ]; then
+  python3 -m unittest discover -s modules/hermes/plugins/context-breaker/tests -p 'test_*.py' -q
+  python3 -m unittest discover -s tests -p 'test_*.py' -q
+  echo "SKIP: full 4-plugin pytest suite skipped under SKIP_NIX_EVAL=1 (run full ./scripts/check.sh or nix develop --command ./scripts/check.sh)"
+else
+  if ! command -v nix >/dev/null 2>&1; then
+    echo "FAIL: pytest + HERMES_AGENT_SRC not active and nix is unavailable to enter devShell" >&2
+    exit 1
+  fi
+  export -f run_pytest_suites
+  nix develop --command bash -euo pipefail -c '
+    test -n "${HERMES_AGENT_SRC:-}" && test -d "$HERMES_AGENT_SRC"
+    run_pytest_suites "$@"
+  ' _ "${PYTEST_SUITES[@]}"
+fi
 
 echo "[13/13] Evaluating aarch64-linux Pi configuration and NixOS invariants..."
 if [ "${SKIP_NIX_EVAL:-0}" = "1" ]; then

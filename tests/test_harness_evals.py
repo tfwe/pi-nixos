@@ -191,6 +191,29 @@ class CrossFileContractEvals(unittest.TestCase):
         indices = [int(i) for i, _ in matches]
         self.assertEqual(indices, list(range(1, total + 1)))
 
+    def test_all_active_plugins_covered_by_check_sh_and_ci(self) -> None:
+        plugins_dir = REPO_ROOT / "modules" / "hermes" / "plugins"
+        disk_plugins = sorted(p.name for p in plugins_dir.iterdir() if p.is_dir())
+        check_sh = (REPO_ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
+        ci_yml = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        flake_nix = (REPO_ROOT / "flake.nix").read_text(encoding="utf-8")
+
+        m_check_suites = re.search(r"PYTEST_SUITES=\(\s*(.*?)\s*\)", check_sh, re.DOTALL)
+        self.assertIsNotNone(m_check_suites, "PYTEST_SUITES=(...) missing in scripts/check.sh")
+        check_suites_block = m_check_suites.group(1)
+
+        m_ci_step = re.search(r"Plugin & harness eval tests.*?\n(.*)\Z", ci_yml, re.DOTALL)
+        self.assertIsNotNone(m_ci_step, "Plugin & harness eval tests step missing in ci.yml")
+        ci_pytest_block = m_ci_step.group(1)
+
+        for name in disk_plugins:
+            rel = f"modules/hermes/plugins/{name}"
+            self.assertIn(rel, check_suites_block, f"{rel} missing from PYTEST_SUITES in scripts/check.sh")
+            self.assertIn(rel, ci_pytest_block, f"{rel} missing from pytest step in .github/workflows/ci.yml")
+
+        self.assertIn("HERMES_AGENT_SRC", flake_nix, "flake.nix devShell must export HERMES_AGENT_SRC")
+        self.assertIn("pytest", flake_nix, "flake.nix devShell must provide pytest")
+
 
 class TraceGraderFixtureEvals(unittest.TestCase):
     def _run_grader(self, log_dir: Path, *extra_args: str) -> tuple[int, dict]:

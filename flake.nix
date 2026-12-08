@@ -55,9 +55,26 @@
       };
 
       devShells.x86_64-linux.default =
-        let pkgs = nixpkgs.legacyPackages.x86_64-linux;
+        let
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+          testPython = pkgs.python3.withPackages (ps: with ps; [
+            pytest
+            pytest-asyncio
+            pyyaml
+            ruamel-yaml
+            python-dotenv
+            httpx
+            requests
+            openai
+            rich
+            prompt-toolkit
+            pydantic
+            tenacity
+            psutil
+          ]);
         in pkgs.mkShell {
-          packages = with pkgs; [ age sops ssh-to-age nixos-rebuild ];
+          packages = with pkgs; [ testPython age sops ssh-to-age nixos-rebuild ];
+          HERMES_AGENT_SRC = "${hermes-agent}";
         };
     };
 }
