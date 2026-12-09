@@ -24,5 +24,9 @@ case "$branch" in
     ;;
 esac
 
+if ! git remote get-url origin >/dev/null 2>&1; then
+  exit 0
+fi
+
 echo "==> Auto-pushing '$branch' to origin..."
 git push origin "$branch"

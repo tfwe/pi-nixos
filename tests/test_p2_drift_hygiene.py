@@ -87,6 +87,23 @@ class TestP2DriftAndHygieneD46(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"opt-in post-commit failed by default: {proc.stderr}")
             self.assertEqual(proc.stdout.strip(), "")
 
+            # Even when opted in with AUTO_PUSH=1, exit 0 cleanly if no 'origin' remote exists
+            opt_in_env = {**env, "AUTO_PUSH": "1"}
+            proc_no_remote = subprocess.run(  # noqa: S603
+                ["/usr/bin/env", "bash", str(hook_path)],
+                cwd=repo,
+                env=opt_in_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc_no_remote.returncode,
+                0,
+                f"post-commit failed when origin remote is absent: {proc_no_remote.stderr}",
+            )
+            self.assertEqual(proc_no_remote.stdout.strip(), "")
+
     def test_provenance_and_d46_documented(self) -> None:
         contrib = (REPO_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
         arch = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
