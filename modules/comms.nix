@@ -123,6 +123,9 @@ in
     settings = {
       PHOTOPRISM_ADMIN_USER = "carlo";
       PHOTOPRISM_PUBLIC = "false";
+      PHOTOPRISM_WORKERS = "1";
+      PHOTOPRISM_DISABLE_TENSORFLOW = "true";
+      PHOTOPRISM_INDEX_SCHEDULE = "@every 15m";
     };
   };
 
