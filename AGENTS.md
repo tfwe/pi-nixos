@@ -7,7 +7,7 @@
 | If you need to... | Read / Run |
 | :--- | :--- |
 | Understand *why* a choice was made or what was rejected | `ARCHITECTURE.md` |
-| Deploy, rollback, or edit encrypted secrets | `README.md` |
+| Deploy, rollback, or edit encrypted secrets | `OPERATIONS.md` |
 | Verify any change before commit or deploy | `./scripts/check.sh` |
 | Run automated PR diff review, prompt generator, or semantic reviewer | `./scripts/review-diff.sh` (`--print-review-prompt` / `--semantic` / `--format json` / `--emit-remediation`) |
 | Edit Pi 4 OS, networking, swap, or mounts | `hosts/pi/configuration.nix` |
