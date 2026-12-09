@@ -88,7 +88,7 @@ python3 scripts/bench-hermes-golden.py \
 # Compare a candidate model against a baseline
 python3 scripts/bench-hermes-golden.py \
   --base-url https://openrouter.ai/api/v1 \
-  --model upstage/solar-mini4:free \
+  --model openai/gpt-oss-20b \
   --baseline /tmp/baseline.json \
   --output /tmp/candidate.json \
   --strict
