@@ -138,7 +138,7 @@ class ContextBreakerTests(unittest.TestCase):
             "\n".join(
                 [
                     "providers:",
-                    "  strata-qwen4:",
+                    "  llm-arbiter:",
                     "    api: http://127.0.0.1:8081/v1",
                     '    api_key: "strata-local"',
                     "    default_model: qwen4-35b-a3b-balanced",

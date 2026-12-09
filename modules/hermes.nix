@@ -103,7 +103,7 @@ in
 - Command: `wake-pc --status` (read-only SSH reachability check; never sends a magic packet); `wake-pc` (sends magic packet using SOPS-managed network config and waits for PC WSL2 SSH; pass `--no-wait` to return immediately).
 
 ## Local PC Inference
-- Command: `local-llm-status` (zero-token, read-only check of `wake-pc --status` + `GET /v1/models` on `strata-qwen4` `:8081` and `lmstudio-local` `:1234`; classifies `ok`, `pc_offline`, `port_refused`, `models_empty`, `chat_stalled`). Pass `--probe-chat` only when diagnosing a suspected stream stall.
+- Command: `local-llm-status` (zero-token, read-only check of `wake-pc --status` + `GET /v1/models` on `llm-arbiter` `:8081` and `lmstudio-local` `:1234`; classifies `ok`, `pc_offline`, `port_refused`, `models_empty`, `chat_stalled`). Pass `--probe-chat` only when diagnosing a suspected stream stall.
 
 ## WSL2 PC Build Host SSH
 - Command: `wsl-bash '<command>'` (or `wsl-bash << 'EOF' ... EOF`) runs bash commands directly on the x86_64 WSL2 PC build host over SOPS-managed SSH (`Host wsl`, pinned host key, dedicated `hermes@pi-wsl` key). Plain `ssh wsl` also uses `/var/lib/hermes/.ssh/config`.
@@ -225,7 +225,7 @@ in
       api_mode: chat_completions
 
     providers:
-      strata-qwen4:
+      llm-arbiter:
         api: http://${config.sops.placeholder.strata_arbiter_tailscale_ip}:8081/v1
         api_key: "strata-local"
         transport: chat_completions

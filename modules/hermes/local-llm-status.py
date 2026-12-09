@@ -370,7 +370,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--endpoint",
-        choices=("all", "strata-qwen4", "lmstudio-local"),
+        choices=("all", "llm-arbiter", "lmstudio-local"),
         default="all",
         help="Which endpoint(s) to check (default: all).",
     )
@@ -426,8 +426,8 @@ def main(argv: list[str] | None = None) -> int:
     ]
 
     targets: list[tuple[str, str, int, str | None]] = []
-    if args.endpoint in ("all", "strata-qwen4") and strata_url:
-        targets.append(("strata-qwen4", strata_url, 8081, strata_key))
+    if args.endpoint in ("all", "llm-arbiter") and strata_url:
+        targets.append(("llm-arbiter", strata_url, 8081, strata_key))
     if args.endpoint in ("all", "lmstudio-local") and lmstudio_url:
         targets.append(("lmstudio-local", lmstudio_url, 1234, lmstudio_key))
 

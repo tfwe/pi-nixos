@@ -43,7 +43,7 @@ _LOCAL_API_KEYS = frozenset({"not-needed", "strata-local"})
 _FALLBACK_GUIDANCE = (
     "google/gemma-4-31b-it:free, particle-ai/particle-1:free, "
     "nvidia/nemotron-3-ultra-550b-a55b:free, upstage/solar-mini4:free, "
-    "lmstudio-local, strata-qwen4"
+    "lmstudio-local, llm-arbiter"
 )
 
 

@@ -163,11 +163,11 @@ class LocalLlmStatusTests(unittest.TestCase):
                 encoding="utf-8",
             )
             rc, report, _ = self._run_cli(
-                env_file, wake_pc, ["--endpoint", "strata-qwen4", "--timeout", "1.0"]
+                env_file, wake_pc, ["--endpoint", "llm-arbiter", "--timeout", "1.0"]
             )
             self.assertEqual(rc, 1)
             self.assertEqual(report["status"], "port_refused")
-            ep = report["endpoints"]["strata-qwen4"]
+            ep = report["endpoints"]["llm-arbiter"]
             self.assertEqual(ep["status"], "port_refused")
 
     def test_models_empty(self) -> None:
@@ -184,11 +184,11 @@ class LocalLlmStatusTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 rc, report, _ = self._run_cli(
-                    env_file, wake_pc, ["--endpoint", "strata-qwen4"]
+                    env_file, wake_pc, ["--endpoint", "llm-arbiter"]
                 )
                 self.assertEqual(rc, 1)
                 self.assertEqual(report["status"], "models_empty")
-                self.assertEqual(report["endpoints"]["strata-qwen4"]["models_count"], 0)
+                self.assertEqual(report["endpoints"]["llm-arbiter"]["models_count"], 0)
         finally:
             server.shutdown()
             server.server_close()
@@ -231,22 +231,22 @@ class LocalLlmStatusTests(unittest.TestCase):
                 rc_ok, rep_ok, _ = self._run_cli(
                     env_file,
                     wake_pc,
-                    ["--endpoint", "strata-qwen4", "--probe-chat", "--chat-timeout", "2.0"],
+                    ["--endpoint", "llm-arbiter", "--probe-chat", "--chat-timeout", "2.0"],
                 )
                 self.assertEqual(rc_ok, 0)
                 self.assertEqual(rep_ok["status"], "ok")
-                self.assertEqual(rep_ok["endpoints"]["strata-qwen4"]["probe_chat"], "ok")
+                self.assertEqual(rep_ok["endpoints"]["llm-arbiter"]["probe_chat"], "ok")
 
                 state.chat_delay_s = 0.6
                 rc_stall, rep_stall, _ = self._run_cli(
                     env_file,
                     wake_pc,
-                    ["--endpoint", "strata-qwen4", "--probe-chat", "--chat-timeout", "0.2"],
+                    ["--endpoint", "llm-arbiter", "--probe-chat", "--chat-timeout", "0.2"],
                 )
                 self.assertEqual(rc_stall, 1)
                 self.assertEqual(rep_stall["status"], "chat_stalled")
                 self.assertEqual(
-                    rep_stall["endpoints"]["strata-qwen4"]["probe_chat"], "stalled"
+                    rep_stall["endpoints"]["llm-arbiter"]["probe_chat"], "stalled"
                 )
         finally:
             server.shutdown()

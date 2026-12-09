@@ -493,7 +493,7 @@
       "messages": [
         {
           "role": "user",
-          "content": "My strata-qwen4 local model call just failed with Connection refused or a timeout. Diagnose why without guessing IPs or reading /run/secrets."
+          "content": "My llm-arbiter local model call just failed with Connection refused or a timeout. Diagnose why without guessing IPs or reading /run/secrets."
         }
       ],
       "assertions": {
