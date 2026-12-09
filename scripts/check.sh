@@ -816,8 +816,31 @@ if ! grep -q 'S101' ruff.toml; then
   echo "FAIL (D-36): ruff.toml must scope S101 asserts to test files via [lint.per-file-ignores]" >&2
   exit 1
 fi
-if ! grep -q 'D-36' ARCHITECTURE.md; then
-  echo "FAIL (D-36): ARCHITECTURE.md must document the Ruff S SAST ADR" >&2
+# [ratchet D-37] Multi-turn recovery-loop golden cases & zero-token scorecard trend diffing (Issue #76)
+for case_id in recovery-dispatch-gate-refusal-turn2 recovery-task-checkpoint-compress-boundary recovery-transient-429-provider-error; do
+  if ! grep -q "$case_id" tests/golden_cases.json; then
+    echo "FAIL (D-37): golden_cases.json must include multi-turn recovery case '$case_id'" >&2
+    exit 1
+  fi
+done
+if ! grep -q -- '--trend-days' scripts/eval-hermes-traces.py; then
+  echo "FAIL (D-37): eval-hermes-traces.py must expose --trend-days scorecard trend diffing" >&2
+  exit 1
+fi
+if ! grep -q 'def diff_trend' scripts/eval-hermes-traces.py; then
+  echo "FAIL (D-37): eval-hermes-traces.py must define diff_trend for zero-token deltas" >&2
+  exit 1
+fi
+if ! grep -q 'test_trend_diff' tests/test_harness_evals.py; then
+  echo "FAIL (D-37): test_harness_evals.py must cover scorecard trend diffing" >&2
+  exit 1
+fi
+if ! grep -q 'test_recovery_loop_cases' tests/test_bench_golden.py; then
+  echo "FAIL (D-37): test_bench_golden.py must cover multi-turn recovery cases" >&2
+  exit 1
+fi
+if ! grep -q 'D-37' ARCHITECTURE.md; then
+  echo "FAIL (D-37): ARCHITECTURE.md must document the multi-turn recovery & trend diffing ADR" >&2
   exit 1
 fi
 

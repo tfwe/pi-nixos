@@ -546,5 +546,61 @@ class TraceGraderFixtureEvals(unittest.TestCase):
             self.assertEqual([v["kind"] for v in report["violations"]], ["state_db_missing"])
 
 
+    def _write_scorecard(self, scorecard_dir: Path, day: str, metrics: dict[str, int]) -> None:
+        scorecard_dir.mkdir(parents=True, exist_ok=True)
+        payload = {"status": "PASS", "generated_at": f"{day}T00:00:00Z", "metrics": metrics}
+        (scorecard_dir / f"{day}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_trend_diff_detects_regressions_improvements_and_flat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log_dir = tmp_path / "logs"
+            log_dir.mkdir()
+            sc_dir = tmp_path / "scorecards"
+            today = dt.datetime.now(tz=dt.UTC).date()
+            history = [
+                (today - dt.timedelta(days=2), {"context_blocks": 1, "repeat_refusals": 2, "rate_limit_or_provider_errors": 3}),
+                (today - dt.timedelta(days=1), {"context_blocks": 2, "repeat_refusals": 1, "rate_limit_or_provider_errors": 3}),
+                (today, {"context_blocks": 4, "repeat_refusals": 0, "rate_limit_or_provider_errors": 3}),
+            ]
+            for day, metrics in history:
+                self._write_scorecard(sc_dir, day.isoformat(), metrics)
+            rc, report = self._run_grader(
+                log_dir, "--no-state-db", "--trend-days", "7", "--output-dir", str(sc_dir)
+            )
+            self.assertEqual(rc, 0)
+            trend = report["trend"]
+            self.assertEqual(trend["status"], "ok")
+            self.assertEqual(trend["scorecards_found"], 3)
+            self.assertEqual(trend["regressions"], ["context_blocks"])
+            self.assertEqual(trend["improvements"], ["repeat_refusals"])
+            self.assertEqual(trend["flat"], ["rate_limit_or_provider_errors"])
+            self.assertEqual(trend["deltas"]["context_blocks"]["delta"], 3)
+            self.assertEqual(trend["deltas"]["repeat_refusals"]["delta"], -2)
+
+    def test_trend_diff_handles_missing_and_insufficient_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log_dir = tmp_path / "logs"
+            log_dir.mkdir()
+            sc_dir = tmp_path / "scorecards"
+
+            rc, report = self._run_grader(
+                log_dir, "--no-state-db", "--trend-days", "7", "--output-dir", str(sc_dir)
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(report["trend"]["status"], "insufficient_history")
+            self.assertEqual(report["trend"]["scorecards_found"], 0)
+
+            today = dt.datetime.now(tz=dt.UTC).date()
+            self._write_scorecard(sc_dir, today.isoformat(), {"context_blocks": 1})
+            rc2, report2 = self._run_grader(
+                log_dir, "--no-state-db", "--trend-days", "7", "--output-dir", str(sc_dir)
+            )
+            self.assertEqual(rc2, 0)
+            self.assertEqual(report2["trend"]["status"], "insufficient_history")
+            self.assertEqual(report2["trend"]["scorecards_found"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

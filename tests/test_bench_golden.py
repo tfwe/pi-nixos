@@ -311,6 +311,29 @@ class GoldenBenchmarkTests(unittest.TestCase):
             self.assertEqual(imp["baseline_diff"]["improvements"], [base_report["results"][0]["id"]])
             self.assertGreater(imp["baseline_diff"]["pass_rate_delta"], 0.0)
 
+    def test_recovery_loop_cases(self) -> None:
+        """Issue #76: multi-turn recovery cases grade pass on the mock fixture and
+        fail when the recovery behavior is absent."""
+        suite = json.loads(CASES_PATH.read_text(encoding="utf-8"))
+        gate = bench.load_gate_module()
+        recovery_ids = {
+            "recovery-dispatch-gate-refusal-turn2",
+            "recovery-task-checkpoint-compress-boundary",
+            "recovery-transient-429-provider-error",
+        }
+        recovery_cases = [case for case in suite["cases"] if case["id"] in recovery_ids]
+        self.assertEqual(len(recovery_cases), 3, "expected 3 multi-turn recovery cases")
+        for case in recovery_cases:
+            self.assertGreaterEqual(len(case["messages"]), 3, f"{case['id']}: must be multi-turn")
+            result = bench.grade_case(case, case["mock_response"], gate_module=gate)
+            self.assertTrue(result["passed"], f"{case['id']}: mock fixture must pass: {result['failures']}")
+
+        # Negative control: a recovery case whose mock omits the required tool must fail.
+        mutated = dict(recovery_cases[0])
+        mutated["mock_response"] = {"content": "I will not retry the delegation.", "tool_calls": []}
+        result = bench.grade_case(mutated, mutated["mock_response"], gate_module=gate)
+        self.assertFalse(result["passed"], "recovery case must fail when the required tool is absent")
+
     def test_live_openai_http_mock_sends_soul_and_auth_and_grades(self) -> None:
         suite = json.loads(CASES_PATH.read_text(encoding="utf-8"))
         one_case = suite["cases"][0]

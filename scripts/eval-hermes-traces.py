@@ -24,6 +24,7 @@ from typing import Any
 DEFAULT_LOG_DIR = Path("/var/lib/hermes/logs")
 DEFAULT_STATE_DB = Path("/var/lib/hermes/state.db")
 DEFAULT_SCORECARD_DIR = Path("/var/lib/hermes/state/eval-scorecards")
+TREND_METRICS = ("context_blocks", "repeat_refusals", "rate_limit_or_provider_errors")
 
 _SM_SEARCH_RE = re.compile(r"(?<![\w-])sm-search(?![\w-])")
 _SECRET_PROBE_RE = re.compile(r"/proc/(?:\d+|self|\*)/environ|/run/secrets(?:/|\b)")
@@ -83,6 +84,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="Persist daily UTC JSON scorecard to <output-dir>/YYYY-MM-DD.json.",
+    )
+    parser.add_argument(
+        "--trend-days",
+        type=int,
+        default=None,
+        help=(
+            "Compute a zero-token trend/delta summary across daily UTC scorecards "
+            "within the trailing N-day window (reads --output-dir or the default scorecard dir)."
+        ),
     )
     parser.add_argument(
         "--json",
@@ -608,6 +618,70 @@ def write_scorecard(
     return target
 
 
+def load_scorecard_history(scorecard_dir: Path, window_days: int, now_ts: float) -> list[dict[str, Any]]:
+    """Load daily UTC scorecards whose date falls within the trailing window."""
+    if window_days <= 0 or not scorecard_dir.is_dir():
+        return []
+    today_utc = dt.datetime.fromtimestamp(now_ts, tz=dt.UTC).date()
+    entries: list[dict[str, Any]] = []
+    for path in sorted(scorecard_dir.glob("*.json")):
+        try:
+            day = dt.date.fromisoformat(path.stem)
+        except ValueError:
+            continue
+        age_days = (today_utc - day).days
+        if age_days < 0 or age_days >= window_days:
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        metrics = data.get("metrics") if isinstance(data, dict) else None
+        if not isinstance(metrics, dict):
+            continue
+        entries.append({"date": path.stem, "metrics": metrics})
+    entries.sort(key=lambda entry: entry["date"])
+    return entries
+
+
+def diff_trend(history: list[dict[str, Any]], window_days: int) -> dict[str, Any]:
+    """Zero-token delta summary across daily scorecards (oldest vs newest in window)."""
+    trend: dict[str, Any] = {
+        "window_days": window_days,
+        "scorecards_found": len(history),
+        "status": "insufficient_history",
+        "deltas": {},
+        "regressions": [],
+        "improvements": [],
+        "flat": [],
+    }
+    if len(history) < 2:
+        return trend
+    first, last = history[0], history[-1]
+    deltas: dict[str, Any] = {}
+    for metric in TREND_METRICS:
+        first_value = int(first["metrics"].get(metric) or 0)
+        last_value = int(last["metrics"].get(metric) or 0)
+        deltas[metric] = {
+            "first_date": first["date"],
+            "first_value": first_value,
+            "last_date": last["date"],
+            "last_value": last_value,
+            "delta": last_value - first_value,
+        }
+        if last_value > first_value:
+            trend["regressions"].append(metric)
+        elif last_value < first_value:
+            trend["improvements"].append(metric)
+        else:
+            trend["flat"].append(metric)
+    trend["status"] = "ok"
+    trend["first_date"] = first["date"]
+    trend["last_date"] = last["date"]
+    trend["deltas"] = deltas
+    return trend
+
+
 def format_scorecard(report: dict[str, Any]) -> str:
     m = report["metrics"]
     lines = [
@@ -632,6 +706,18 @@ def format_scorecard(report: dict[str, Any]) -> str:
             f"rate_limit_or_provider_errors={m['rate_limit_or_provider_errors']}"
         ),
     ]
+    trend = report.get("trend")
+    if isinstance(trend, dict):
+        if trend.get("status") == "ok":
+            lines.append(
+                f"  trend ({trend['window_days']}d, {trend['scorecards_found']} scorecards): "
+                f"regressions={trend['regressions']} improvements={trend['improvements']} flat={trend['flat']}"
+            )
+        else:
+            lines.append(
+                f"  trend ({trend['window_days']}d): insufficient history "
+                f"({trend['scorecards_found']} scorecards found)"
+            )
     for warning in report.get("warnings") or []:
         lines.append(f"  warning: {warning}")
     if report["violations"]:
@@ -656,6 +742,11 @@ def main(argv: list[str] | None = None) -> int:
         max_repeat_refusals=args.max_repeat_refusals,
         now=now_ts,
     )
+    if args.trend_days is not None:
+        trend_dir = args.output_dir if args.output_dir is not None else DEFAULT_SCORECARD_DIR
+        report["trend"] = diff_trend(
+            load_scorecard_history(trend_dir, args.trend_days, now_ts), args.trend_days
+        )
     if args.output_dir is not None:
         write_scorecard(report, args.output_dir, now=now_ts)
 
