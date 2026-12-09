@@ -290,7 +290,7 @@ def _call_semantic_reviewer(
 
     try:
         return _parse_semantic_verdict(content)
-    except ValueError as exc:
+    except (ValueError, RuntimeError) as exc:
         raise _RetryableReviewerError(f"Unparseable reviewer JSON (model={model}): {exc}") from exc
 
 

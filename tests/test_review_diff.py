@@ -764,5 +764,67 @@ class SemanticReviewFallbackTests(unittest.TestCase):
             payload = json.loads(proc.stdout)
             self.assertEqual(payload["verdict"], "ERROR")
 
+    def test_semantic_falls_back_on_unparseable_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "README.md").write_text("Unparseable JSON fallback\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "docs")
+
+            pass_content = json.dumps({"verdict": "PASS", "summary": "Clean diff.", "findings": []})
+            proc, models = self._run_with_sequence_server(
+                repo,
+                [
+                    (200, {"choices": [{"message": {"content": "not json"}}]}),
+                    (200, {"choices": [{"message": {"content": pass_content}}]}),
+                ],
+                extra_args=(
+                    "--model",
+                    "google/gemma-4-31b-it:free",
+                    "--fallback-models",
+                    "anthropic/claude-haiku-5.5",
+                ),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(
+                models,
+                ["google/gemma-4-31b-it:free", "anthropic/claude-haiku-5.5"],
+            )
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["verdict"], "PASS")
+            self.assertEqual(payload["model_used"], "anthropic/claude-haiku-5.5")
+
+    def test_semantic_falls_back_on_malformed_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "README.md").write_text("Malformed payload fallback\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "docs")
+
+            pass_content = json.dumps({"verdict": "PASS", "summary": "Clean diff.", "findings": []})
+            proc, models = self._run_with_sequence_server(
+                repo,
+                [
+                    (200, {"choices": []}),
+                    (200, {"choices": [{"message": {"content": pass_content}}]}),
+                ],
+                extra_args=(
+                    "--model",
+                    "google/gemma-4-31b-it:free",
+                    "--fallback-models",
+                    "anthropic/claude-haiku-5.5",
+                ),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(
+                models,
+                ["google/gemma-4-31b-it:free", "anthropic/claude-haiku-5.5"],
+            )
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["verdict"], "PASS")
+            self.assertEqual(payload["model_used"], "anthropic/claude-haiku-5.5")
+
 if __name__ == "__main__":
     unittest.main()
