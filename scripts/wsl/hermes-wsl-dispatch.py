@@ -33,13 +33,17 @@ PROTECTED_BRANCHES = frozenset({"main", "master"})
 PROTECTED_PATCH_PREFIXES = (
     "secrets/",
     ".git/",
+    ".github/",
+    ".githooks/",
     "scripts/wsl/",
 )
 PROTECTED_PATCH_FILES = frozenset(
     {
         ".sops.yaml",
-        ".githooks/pre-push",
-        ".githooks/pre-commit",
+        "scripts/review-diff.sh",
+        "scripts/check.sh",
+        "flake.nix",
+        "flake.lock",
     }
 )
 
