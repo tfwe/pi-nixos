@@ -38,7 +38,7 @@ in
   users.users.comms = {
     isSystemUser = true;
     group = "comms";
-    extraGroups = [ "hermes" ];
+    extraGroups = [ ];
     home = "/var/lib/comms";
     createHome = true;
     description = "Dedicated unprivileged comms services account (WhatsApp listener & digest board)";
@@ -48,7 +48,7 @@ in
   users.users.jobsearch = {
     isSystemUser = true;
     group = "jobsearch";
-    extraGroups = [ "hermes" ];
+    extraGroups = [ "hermes-shared" ];
     home = "/var/lib/jobsearch";
     createHome = true;
     description = "Dedicated unprivileged jobsearch-serve account";
@@ -101,6 +101,15 @@ in
     mode = "0400";
     content = ''
       JOBSEARCH_HOST=${config.sops.placeholder.pi_tailscale_ip}
+    '';
+  };
+
+  sops.templates."photoprism.env" = {
+    owner = "photoprism";
+    group = "photoprism";
+    mode = "0400";
+    content = ''
+      PHOTOPRISM_HTTP_HOST=${config.sops.placeholder.pi_tailscale_ip}
     '';
   };
 
@@ -157,9 +166,13 @@ in
       RestartSec = 15;
       StandardOutput = "journal";
       StandardError = "journal";
-      # SQLite/state/cache + Gmail OAuth token refresh in the working dir;
-      # HERMES_HOME re-exposed because ProtectSystem=strict makes /var read-only.
-      ReadWritePaths = [ "/var/lib/comms/digest-board" "/var/lib/hermes" ];
+      # ADR D-45 (Issue #17): narrow writable scope to digest-board + only the
+      # two HERMES_HOME subpaths it writes (scripts/*_ack.json and state/*.json).
+      ReadWritePaths = [
+        "/var/lib/comms/digest-board"
+        "/var/lib/hermes/scripts"
+        "/var/lib/hermes/state"
+      ];
     };
   };
 
@@ -198,7 +211,6 @@ in
 
   services.photoprism = {
     enable = true;
-    address = "0.0.0.0";
     port = 2342;
     originalsPath = "/mnt/ssd/photos";
     storagePath = "/mnt/ssd/photoprism-storage";
@@ -212,8 +224,11 @@ in
   };
 
   systemd.services.photoprism = {
-    after = [ "mnt-ssd.mount" "network-online.target" ];
-    wants = [ "network-online.target" ];
+    after = [ "mnt-ssd.mount" "network-online.target" "tailscaled.service" ];
+    wants = [ "network-online.target" "tailscaled.service" ];
+    # ADR D-45 (Issue #17): clear static PHOTOPRISM_HTTP_HOST so sops-rendered
+    # photoprism.env binds PhotoPrism exclusively to pi_tailscale_ip.
+    environment.PHOTOPRISM_HTTP_HOST = lib.mkForce null;
     serviceConfig = {
       # ADR D-43 (Issue #7): use static photoprism system user so /mnt/ssd/photoprism-storage
       # can be 0770 photoprism:photoprism instead of world-writable root:root.
@@ -221,6 +236,9 @@ in
       User = lib.mkForce "photoprism";
       Group = lib.mkForce "photoprism";
       UMask = lib.mkForce "0027";
+      EnvironmentFile = [
+        config.sops.templates."photoprism.env".path
+      ];
       ExecStartPre = [
         "${pkgs.util-linux}/bin/mountpoint -q /mnt/ssd"
       ];
@@ -266,7 +284,7 @@ in
       ProtectHome = "read-only";
       Type = "oneshot";
       User = "carlo";
-      Group = "hermes";
+      Group = "hermes-shared";
       UMask = "0027";
       # Reads /home/carlo (read-only home); writes ONLY to /var/lib/hermes-shared.
       ReadWritePaths = [ "/var/lib/hermes-shared" ];

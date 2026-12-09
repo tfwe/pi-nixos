@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""6-hourly unencrypted Supermemory PGlite backup to Google Drive."""
+"""6-hourly age-encrypted Supermemory PGlite backup to Google Drive."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import hashlib
 import io
 import os
 import re
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -37,7 +38,9 @@ MANIFEST_PATH = STATE_DIR / "mem-backup-manifest.json"
 LOG_PATH = STATE_DIR / "mem-backup.log"
 MIN_DATA_BYTES = 1_048_576
 KEEP_COUNT = 14
-ARCHIVE_RE = re.compile(r"^supermemory-data-(\d{8}T\d{6}Z)\.tar\.gz$")
+AGE_BIN = "/usr/bin/age"
+AGE_KEY_RE = re.compile(r"\bage1[0-9a-z]{50,}\b")
+ARCHIVE_RE = re.compile(r"^supermemory-data-(\d{8}T\d{6}Z)\.tar\.gz(?:\.age)?$")
 RETRY_BACKOFFS = (5, 15)
 
 
@@ -141,6 +144,53 @@ def build_tar_gz(
     return archive_sha256, len(archive_bytes)
 
 
+def load_age_recipients() -> list[str]:
+    """Load unique public age1 recipients from env or .sops.yaml (fail-closed)."""
+    raw_env = os.environ.get("SUPERMEMORY_BACKUP_AGE_RECIPIENTS", "").strip()
+    if raw_env:
+        keys = sorted(set(AGE_KEY_RE.findall(raw_env)))
+        if keys:
+            return keys
+        raise RuntimeError("SUPERMEMORY_BACKUP_AGE_RECIPIENTS contains no valid age1 public keys")
+
+    sops_yaml = os.environ.get("SUPERMEMORY_BACKUP_SOPS_YAML", "").strip()
+    if not sops_yaml:
+        raise RuntimeError(
+            "Missing SUPERMEMORY_BACKUP_SOPS_YAML or SUPERMEMORY_BACKUP_AGE_RECIPIENTS"
+        )
+    sops_path = Path(sops_yaml)
+    if not sops_path.is_file():
+        raise RuntimeError(f"SOPS recipient file not found: {sops_path}")
+    keys = sorted(set(AGE_KEY_RE.findall(sops_path.read_text(encoding="utf-8"))))
+    if not keys:
+        raise RuntimeError(f"No valid age1 public keys found in {sops_path}")
+    return keys
+
+
+def encrypt_archive_age(
+    src_tar_gz: Path,
+    dst_age: Path,
+    recipients: list[str],
+    age_bin: str = AGE_BIN,
+) -> tuple[str, int]:
+    """Encrypt tar.gz archive with age public recipients and return (sha256_hex, size_bytes)."""
+    if not recipients:
+        raise RuntimeError("At least one age recipient is required")
+    cmd = [age_bin, "-e"]
+    for recipient in recipients:
+        cmd.extend(["-r", recipient])
+    cmd.extend(["-o", str(dst_age), str(src_tar_gz)])
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)  # noqa: S603
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"age encryption failed (rc={proc.returncode}): {proc.stderr.strip()}"
+        )
+    enc_bytes = dst_age.read_bytes()
+    if not enc_bytes.startswith(b"age-encryption.org/v1\n"):
+        raise RuntimeError("Encrypted backup missing age-encryption.org/v1 header")
+    return hashlib.sha256(enc_bytes).hexdigest(), len(enc_bytes)
+
+
 def find_or_create_backup_folder(env: dict[str, str]) -> str:
     """Find or create top-level Drive folder supermemory-backups/."""
     entries = gog_drive_ls_all(
@@ -185,7 +235,7 @@ def upload_archive_with_retry(
         "--name",
         snapshot_name,
         "--mime-type",
-        "application/gzip",
+        "application/octet-stream",
         "--json",
         "--results-only",
     ]
@@ -327,20 +377,26 @@ def main() -> int:
         now_dt = utc_now()
         created_at = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
         stamp = now_dt.strftime("%Y%m%dT%H%M%SZ")
-        snapshot_name = f"supermemory-data-{stamp}.tar.gz"
+        plain_name = f"supermemory-data-{stamp}.tar.gz"
+        snapshot_name = f"{plain_name}.age"
 
+        recipients = load_age_recipients()
         buffers, data_sha256, data_size, data_mtime = read_live_snapshot_buffers()
 
         with tempfile.TemporaryDirectory(prefix="sm-backup-") as tmp:
             tmp_dir = Path(tmp)
+            plain_path = tmp_dir / plain_name
             archive_path = tmp_dir / snapshot_name
-            archive_sha256, archive_size = build_tar_gz(
-                buffers, archive_path, int(now_dt.timestamp())
+            build_tar_gz(buffers, plain_path, int(now_dt.timestamp()))
+            archive_sha256, archive_size = encrypt_archive_age(
+                plain_path, archive_path, recipients
             )
+            plain_path.unlink(missing_ok=True)
 
             if args.dry_run:
                 print(
-                    f"[dry-run] snapshot={snapshot_name} "
+                    f"[dry-run] snapshot={snapshot_name} encrypted=age "
+                    f"recipients={len(recipients)} "
                     f"data_size={data_size} data_sha256={data_sha256[:12]} "
                     f"archive_size={archive_size} archive_sha256={archive_sha256[:12]} "
                     f"target_folder={DRIVE_ROOT_NAME}/ keep={args.keep}",
@@ -355,7 +411,10 @@ def main() -> int:
             )
 
             manifest: dict[str, Any] = {
-                "schema_version": 1,
+                "schema_version": 2,
+                "encrypted": True,
+                "encryption": "age",
+                "age_recipients_count": len(recipients),
                 "snapshot_name": snapshot_name,
                 "drive_folder_id": folder_id,
                 "drive_file_id": drive_file_id,

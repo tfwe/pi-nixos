@@ -8,6 +8,8 @@ let
     substituteInPlace "$out/ai_mem_common.py" \
       --replace-fail 'GOG_BIN = str(Path.home() / ".local" / "bin" / "gog")' 'GOG_BIN = "${pkgs.gogcli}/bin/gog"' \
       --replace-fail 'PDFTOTEXT_BIN = "/usr/bin/pdftotext"' 'PDFTOTEXT_BIN = "${pkgs.poppler-utils}/bin/pdftotext"'
+    substituteInPlace "$out/ai-mem-backup-drive.py" \
+      --replace-fail 'AGE_BIN = "/usr/bin/age"' 'AGE_BIN = "${pkgs.age}/bin/age"'
   '';
 
   # D-12: Legacy Debian /etc/machine-id needed to unlock existing /mnt/ssd/supermemory/data store.
@@ -133,9 +135,10 @@ in
   users.users.aimem = {
     isSystemUser = true;
     group = "aimem";
-    # Group hermes grants read-only access to /var/lib/hermes/skills-mutable
-    # and /var/lib/hermes-shared/resume/facts.yaml without touching /home/carlo.
-    extraGroups = [ "hermes" ];
+    # ADR D-45 (Issue #17): hermes-shared grants read-only access to
+    # /var/lib/hermes-shared/resume/facts.yaml; /var/lib/hermes/skills-mutable
+    # is scoped via POSIX ACLs in modules/hermes.nix (no broad hermes group).
+    extraGroups = [ "hermes-shared" ];
     home = "/var/lib/ai-memory";
     createHome = true;
     description = "Dedicated unprivileged AI-Memory & Supermemory service account";
@@ -320,13 +323,16 @@ in
   };
 
   systemd.services.supermemory-backup = {
-    description = "Supermemory PGlite encrypted memory backup to Google Drive";
+    description = "Supermemory PGlite age-encrypted memory backup to Google Drive";
     after = [ "network-online.target" "mnt-ssd.mount" ];
     wants = [ "network-online.target" ];
     serviceConfig = aimemSandboxBase // {
       Type = "oneshot";
       User = "aimem";
       Group = "aimem";
+      Environment = [
+        "SUPERMEMORY_BACKUP_SOPS_YAML=${../.sops.yaml}"
+      ];
       ReadWritePaths = [ "/var/lib/ai-memory" ];
       ExecStart = "${pkgs.python3}/bin/python3 ${aiMemScripts}/ai-mem-backup-drive.py --now";
       TimeoutStartSec = 600;

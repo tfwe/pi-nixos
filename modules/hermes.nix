@@ -113,15 +113,17 @@ in
 '';
 
   users.groups.hermes = {};
+  users.groups.hermes-shared = {};
   users.users.hermes = {
     isSystemUser = true;
     group = "hermes";
+    extraGroups = [ "hermes-shared" ];
     home = "/var/lib/hermes";
     createHome = false;
     shell = pkgs.bashInteractive;
     description = "Unprivileged Hermes Agent service user (no sudo)";
   };
-  users.users.carlo.extraGroups = [ "hermes" ];
+  users.users.carlo.extraGroups = [ "hermes" "hermes-shared" ];
 
   sops.secrets.hermes_env = {
     owner = "hermes";
@@ -358,10 +360,19 @@ in
     "d /var/lib/hermes/state/tasks 0750 hermes hermes 14d"
     "z /var/lib/hermes 0750 hermes hermes -"
     "z /var/lib/hermes/skills-mutable 0750 hermes hermes -"
-    "d /var/lib/hermes-shared 0750 carlo hermes -"
-    "d /var/lib/hermes-shared/resume 0750 carlo hermes -"
-    "d /var/lib/hermes-shared/bin 0750 carlo hermes -"
+    "d /var/lib/hermes-shared 0750 carlo hermes-shared -"
+    "d /var/lib/hermes-shared/resume 0750 carlo hermes-shared -"
+    "d /var/lib/hermes-shared/bin 0750 carlo hermes-shared -"
+    "Z /var/lib/hermes-shared - carlo hermes-shared -"
     "Z /var/lib/hermes - hermes hermes -"
+    # ADR D-45 (Issue #17): scoped POSIX ACLs replace broad hermes group membership
+    # for aimem (read-only skills-mutable mirror) and comms (digest-board subpaths).
+    "a+ /var/lib/hermes - - - - u:aimem:--x,u:comms:--x"
+    "A+ /var/lib/hermes/skills-mutable - - - - u:aimem:r-X,d:u:aimem:r-X"
+    "A+ /var/lib/hermes/scripts - - - - u:comms:rwX,d:u:comms:rwX"
+    "a+ /var/lib/hermes/state - - - - u:comms:rwx"
+    "a+ /var/lib/hermes/skills - - - - u:comms:--x"
+    "A+ /var/lib/hermes/skills/productivity - - - - u:comms:r-X,d:u:comms:r-X"
     "L+ /var/lib/hermes/SOUL.md - - - - ${hermesSoul}"
     "L+ /var/lib/hermes/skills-core - - - - ${hermesSkillsCore}"
     "L+ /var/lib/hermes/plugins - - - - ${hermesPlugins}"
@@ -430,6 +441,9 @@ in
       WorkingDirectory = "/var/lib/hermes";
       ExecStartPre = [
         "${pkgs.coreutils}/bin/chmod 0750 /var/lib/hermes /var/lib/hermes/skills-mutable"
+        # ADR D-45 (Issue #17): strip legacy world permissions (o-rwx) from top-level
+        # /var/lib/hermes files/dirs so --x traversal ACLs cannot read pre-UMask 0644 files.
+        "${pkgs.findutils}/bin/find /var/lib/hermes -mindepth 1 -maxdepth 1 -not -type l -exec ${pkgs.coreutils}/bin/chmod o-rwx {} +"
       ];
       Environment = [
         "HERMES_HOME=/var/lib/hermes"
