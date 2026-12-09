@@ -301,8 +301,15 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             assert required in ci_yml, f".github/workflows/ci.yml missing {required!r}"
 
         review_sh = (REPO_ROOT / "scripts/review-diff.sh").read_text(encoding="utf-8")
-        for token in ("--semantic", "--allow-missing-credentials", "CHANGES_REQUESTED"):
+        for token in (
+            "--semantic",
+            "--allow-missing-credentials",
+            "--fallback-models",
+            "CHANGES_REQUESTED",
+            '"anthropic/claude-haiku-5.5"',
+        ):
             assert token in review_sh
+        assert '"openrouter/free"' not in review_sh
 
         post_commit = (REPO_ROOT / ".githooks/post-commit").read_text(encoding="utf-8")
         assert "hooks.autoPush" in post_commit
