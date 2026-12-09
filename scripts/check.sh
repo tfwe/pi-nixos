@@ -980,4 +980,16 @@ assert not bad_tmp, f"0777 tmpfiles rule found: {bad_tmp}"
 print("D-43 nix eval invariants OK")
 '
 fi
+# Ratchet D-44: CI secret-exposure & WSL dispatcher protected-path trust boundary
+echo "[ratchet D-44] Verifying CI/WSL trust-boundary isolation..."
+grep -q '| \*\*D-44\*\* |' ARCHITECTURE.md || { echo "FAIL: ADR D-44 missing in ARCHITECTURE.md"; exit 1; }
+grep -q '".github/"' scripts/wsl/hermes-wsl-dispatch.py || { echo "FAIL (D-44): .github/ must be protected in hermes-wsl-dispatch.py"; exit 1; }
+grep -q '".githooks/"' scripts/wsl/hermes-wsl-dispatch.py || { echo "FAIL (D-44): .githooks/ must be protected in hermes-wsl-dispatch.py"; exit 1; }
+grep -q '"scripts/review-diff.sh"' scripts/wsl/hermes-wsl-dispatch.py || { echo "FAIL (D-44): scripts/review-diff.sh must be protected in hermes-wsl-dispatch.py"; exit 1; }
+grep -q '"scripts/check.sh"' scripts/wsl/hermes-wsl-dispatch.py || { echo "FAIL (D-44): scripts/check.sh must be protected in hermes-wsl-dispatch.py"; exit 1; }
+grep -q '"flake.nix"' scripts/wsl/hermes-wsl-dispatch.py || { echo "FAIL (D-44): flake.nix must be protected in hermes-wsl-dispatch.py"; exit 1; }
+grep -q '^  semantic-review:' .github/workflows/ci.yml || { echo "FAIL (D-44): semantic-review must be isolated in its own CI job"; exit 1; }
+# shellcheck disable=SC2016
+grep -qF 'git show "origin/${{ github.base_ref }}:scripts/review-diff.sh"' .github/workflows/ci.yml || { echo "FAIL (D-44): semantic-review must load review-diff.sh from base_ref"; exit 1; }
+
 echo "ALL CHECKS PASSED."
