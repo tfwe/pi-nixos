@@ -162,7 +162,9 @@ for req in \
   tests/test_nix_eval_invariants.py \
   tests/test_structural_invariants.py \
   tests/baselines/TRIAGE.md \
-  tests/test_dr_and_build_verification.py; do
+  tests/test_dr_and_build_verification.py \
+  scripts/wsl/redactor_gate.py \
+  tests/test_redactor_gate.py; do
   if [ ! -f "$req" ]; then
     echo "FAIL (D-47/D-48): Missing required structural/DR test artifact: $req" >&2
     exit 1

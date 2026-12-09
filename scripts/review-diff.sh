@@ -595,14 +595,12 @@ def _check_redactor_corruption(repo: Path, base: str, head: str) -> tuple[bool, 
     if not diff_out.strip():
         return True, "No diff lines to scan for redactor/truncation corruption"
 
-    candidates = [repo / "scripts" / "wsl" / "redactor_gate.py"]
     script_dir = os.environ.get("REVIEW_DIFF_SCRIPT_DIR", "").strip()
-    if script_dir:
-        candidates.append(Path(script_dir) / "wsl" / "redactor_gate.py")
-
-    gate_path = next((p for p in candidates if p.is_file()), None)
-    if gate_path is None:
-        return False, "Missing shared redactor gate module: scripts/wsl/redactor_gate.py"
+    if not script_dir:
+        return False, "REVIEW_DIFF_SCRIPT_DIR is unset; cannot locate trusted redactor_gate.py"
+    gate_path = (Path(script_dir) / "wsl" / "redactor_gate.py").resolve()
+    if not gate_path.is_file():
+        return False, f"Missing trusted redactor gate module: {gate_path}"
 
     spec = importlib.util.spec_from_file_location("redactor_gate", gate_path)
     if spec is None or spec.loader is None:

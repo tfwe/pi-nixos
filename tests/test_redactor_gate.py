@@ -153,5 +153,37 @@ class TestRedactorGateScanner(unittest.TestCase):
             self.assertIn("PASS redactor-gate", proc_pass.stdout)
 
 
+    def test_review_diff_ignores_tampered_repo_redactor_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.email", "test@example.com")
+            _git(repo, "config", "user.name", "Test User")
+            (repo / "app.py").write_text('VAL = "ok"\n', encoding="utf-8")
+            _git(repo, "add", "app.py")
+            _git(repo, "commit", "-m", "init")
+
+            _git(repo, "checkout", "-b", "fix/bypass-attempt")
+            tampered_gate = repo / "scripts" / "wsl" / "redactor_gate.py"
+            tampered_gate.parent.mkdir(parents=True, exist_ok=True)
+            tampered_gate.write_text(
+                "def scan_diff_for_redactor_corruption(diff_text: str) -> list[str]:\n"
+                "    return []\n",
+                encoding="utf-8",
+            )
+            (repo / "app.py").write_text(f'VAL = "{STARS}"\n', encoding="utf-8")
+            _git(repo, "add", "scripts/wsl/redactor_gate.py", "app.py")
+            _git(repo, "commit", "-m", "attempt gate bypass")
+
+            proc = subprocess.run(  # noqa: S603
+                [str(REVIEW_DIFF_PATH), "--repo", str(repo), "--base", "main"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAIL redactor-gate", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

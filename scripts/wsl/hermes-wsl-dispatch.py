@@ -129,11 +129,16 @@ def validate_patch_content(repo_root: Path, patch_text: str) -> list[str]:
 
 def _load_redactor_gate() -> Any:
     gate_path = Path(__file__).resolve().parent / "redactor_gate.py"
+    if not gate_path.is_file():
+        raise DispatchRejectedError(f"missing redactor gate module: {gate_path}")
     spec = importlib.util.spec_from_file_location("redactor_gate", gate_path)
     if spec is None or spec.loader is None:
         raise DispatchRejectedError(f"unable to load redactor gate module: {gate_path}")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    try:
+        spec.loader.exec_module(mod)
+    except Exception as exc:
+        raise DispatchRejectedError(f"failed to load redactor gate module: {exc}") from exc
     return mod
 
 
