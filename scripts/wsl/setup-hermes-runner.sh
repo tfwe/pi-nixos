@@ -44,8 +44,10 @@ fi
 install_runner() {
   if ! id -u "$RUNNER_USER" >/dev/null 2>&1; then
     echo "==> Creating unprivileged user '$RUNNER_USER'..."
-    useradd --create-home --home-dir "/home/$RUNNER_USER" --shell /usr/sbin/nologin "$RUNNER_USER"
+    useradd --create-home --home-dir "/home/$RUNNER_USER" --shell /bin/bash "$RUNNER_USER"
   fi
+  # OpenSSH executes ForceCommand via $SHELL -c; '*' disables password login without locking pubkey auth.
+  usermod --shell /bin/bash --password '*' "$RUNNER_USER"
 
   echo "==> Ensuring '$RUNNER_USER' has no privileged group memberships..."
   gpasswd -d "$RUNNER_USER" sudo 2>/dev/null || true
@@ -68,11 +70,28 @@ install_runner() {
   sshd -t
 
   if [[ -n "$PUBKEY" ]]; then
+    local clean_pubkey
+    clean_pubkey="$(printf '%s\n' "$PUBKEY" | awk '{
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^(ssh-|ecdsa-sha2-|sk-ssh-|sk-ecdsa-)/) {
+          out = $i
+          for (j = i + 1; j <= NF; j++) out = out " " $j
+          print out
+          exit
+        }
+      }
+    }')"
+    if [[ -z "$clean_pubkey" ]]; then
+      echo "ERROR: --pubkey does not contain a valid SSH public key." >&2
+      exit 2
+    fi
+
     echo "==> Authorizing restricted key in /home/$RUNNER_USER/.ssh/authorized_keys..."
     install -d -o "$RUNNER_USER" -g "$RUNNER_USER" -m 0700 "/home/$RUNNER_USER/.ssh"
-    printf 'command="%s",restrict %s\n' "$DISPATCH_DST" "$PUBKEY" > "/home/$RUNNER_USER/.ssh/authorized_keys"
+    printf 'command="%s",restrict %s\n' "$DISPATCH_DST" "$clean_pubkey" > "/home/$RUNNER_USER/.ssh/authorized_keys"
     chown "$RUNNER_USER:$RUNNER_USER" "/home/$RUNNER_USER/.ssh/authorized_keys"
     chmod 0600 "/home/$RUNNER_USER/.ssh/authorized_keys"
+    ssh-keygen -lf "/home/$RUNNER_USER/.ssh/authorized_keys" >/dev/null
 
     if [[ -f "/home/$ADMIN_USER/.ssh/authorized_keys" ]]; then
       echo "==> Removing hermes@pi-wsl from /home/$ADMIN_USER/.ssh/authorized_keys..."
@@ -125,6 +144,13 @@ verify_runner() {
     failures=$((failures + 1))
   else
     echo "PASS: hermes@pi-wsl absent from $ADMIN_USER authorized_keys"
+  fi
+
+  if ssh-keygen -lf "/home/$RUNNER_USER/.ssh/authorized_keys" >/dev/null 2>&1; then
+    echo "PASS: /home/$RUNNER_USER/.ssh/authorized_keys parses cleanly with ssh-keygen"
+  else
+    echo "FAIL: /home/$RUNNER_USER/.ssh/authorized_keys failed ssh-keygen validation" >&2
+    failures=$((failures + 1))
   fi
 
   if [[ "$failures" -gt 0 ]]; then
