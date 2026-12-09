@@ -1,0 +1,68 @@
+"""Tests for ADR D-42 (Issue #6): service-user isolation off carlo."""
+
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+MEMORY_NIX = REPO_ROOT / "modules" / "memory.nix"
+COMMS_NIX = REPO_ROOT / "modules" / "comms.nix"
+WATCHDOGS_NIX = REPO_ROOT / "modules" / "watchdogs.nix"
+ARCHITECTURE_MD = REPO_ROOT / "ARCHITECTURE.md"
+
+
+class ServiceUserIsolationTests(unittest.TestCase):
+    """Verify modules/memory.nix and modules/comms.nix isolate services off carlo."""
+
+    def test_memory_module_has_zero_carlo_services(self) -> None:
+        text = MEMORY_NIX.read_text(encoding="utf-8")
+        self.assertNotIn('User = "carlo"', text)
+        self.assertIn("users.users.aimem =", text)
+        self.assertIn('owner = "aimem";', text)
+        self.assertIn("ProtectHome = true;", text)
+
+    def test_comms_module_isolates_services_with_single_bridge_exception(self) -> None:
+        text = COMMS_NIX.read_text(encoding="utf-8")
+        carlo_users = re.findall(r'User\s*=\s*"carlo"', text)
+        self.assertEqual(
+            len(carlo_users),
+            1,
+            "Only hermes-shared-sync may run as User = carlo in modules/comms.nix",
+        )
+        self.assertIn("users.users.comms =", text)
+        self.assertIn("users.users.jobsearch =", text)
+        self.assertIn("ProtectHome = true;", text)
+
+    def test_d06_and_d12_invariants_preserved(self) -> None:
+        comms = COMMS_NIX.read_text(encoding="utf-8")
+        memory = MEMORY_NIX.read_text(encoding="utf-8")
+        self.assertIn("WHATSAPP_READ_ONLY=1", comms)
+        self.assertIn("ARM_READ_ONLY_GUARD=1", comms)
+        self.assertIn("GMAIL_MODE=draft-only", comms)
+        self.assertIn("BindReadOnlyPaths", memory)
+        self.assertIn("supermemory_legacy_machine_id", memory)
+        self.assertIn("programs.nix-ld.enable = true;", memory)
+
+    def test_watchdogs_tracks_migrated_paths(self) -> None:
+        watchdogs = WATCHDOGS_NIX.read_text(encoding="utf-8")
+        self.assertIn("/var/lib/comms/whatsapp-spike/listen.mjs", watchdogs)
+        self.assertIn("/var/lib/comms/digest-board/server.py", watchdogs)
+        self.assertIn("/var/lib/jobsearch/jobsearch/jobsearch/serve.py", watchdogs)
+        self.assertIn(
+            "/var/lib/ai-memory/.local/ai-memory/.state/skills-mutable-manifest.json",
+            watchdogs,
+        )
+        self.assertIn(
+            "/var/lib/ai-memory/.local/ai-memory/.state/pi-nixos-mirror-manifest.json",
+            watchdogs,
+        )
+
+    def test_architecture_documents_d42(self) -> None:
+        arch = ARCHITECTURE_MD.read_text(encoding="utf-8")
+        self.assertIn("| **D-42** |", arch)
+
+
+if __name__ == "__main__":
+    unittest.main()

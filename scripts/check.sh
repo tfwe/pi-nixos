@@ -38,9 +38,9 @@ if [ -f .git/info/pii-denylist.txt ] && [ -s .git/info/pii-denylist.txt ]; then
   fi
 fi
 
-# Ratchet: supermemory_legacy_machine_id must be readable by supermemory.service (carlo)
-if ! awk '/sops\.secrets\.supermemory_legacy_machine_id = \{/,/\};/' modules/memory.nix | grep -q 'owner = "carlo";'; then
-  echo "FAIL: sops.secrets.supermemory_legacy_machine_id must set owner = \"carlo\" for supermemory.service"
+# Ratchet: supermemory_legacy_machine_id must be readable by supermemory.service (aimem, ADR D-42)
+if ! awk '/sops\.secrets\.supermemory_legacy_machine_id = \{/,/\};/' modules/memory.nix | grep -q 'owner = "aimem";'; then
+  echo "FAIL: sops.secrets.supermemory_legacy_machine_id must set owner = \"aimem\" for supermemory.service"
   exit 1
 fi
 
@@ -437,23 +437,26 @@ for arg in ("--require-traces", "--strict", "--since-hours 24", "--state-db /var
     assert arg in cfg["traceEvalExecStart"], f"hermes-trace-eval ExecStart missing {arg}: {cfg['traceEvalExecStart']}"
 assert "timers.target" in cfg["traceEvalTimerWantedBy"], "hermes-trace-eval.timer must be wantedBy timers.target"
 assert cfg["traceEvalTimerUnit"] == "hermes-trace-eval.service", f"hermes-trace-eval.timer Unit={cfg['traceEvalTimerUnit']}"
-assert cfg["smMachineIdOwner"] == "carlo", f"smMachineIdOwner={cfg['smMachineIdOwner']}"
+assert cfg["smMachineIdOwner"] == "aimem", f"smMachineIdOwner={cfg['smMachineIdOwner']}"
 assert cfg["wakePcGroup"] == "hermes" and cfg["wakePcMode"] == "0440", "wake-pc.env must be group hermes mode 0440"
 assert cfg["hermesHomePermsPath"] == "/var/lib/hermes", "hermes-home-perms must watch /var/lib/hermes"
 assert cfg["hasHermesSharedSync"] is True, "hermes-shared-sync service missing"
 
-# D-34 (Issue #81): systemd sandboxing boundary for modules/comms.nix services
+# D-34 / D-42 (Issue #81, Issue #6): systemd sandboxing & UID isolation for modules/comms.nix
 COMMS_SANDBOX_RW_PATHS = {
-    "whatsapp-spike-listener": ["/home/carlo/comms/whatsapp-spike"],
-    "digest-board": ["/home/carlo/comms/digest-board", "/var/lib/hermes"],
-    "jobsearch-serve": ["/home/carlo/jobsearch", "/home/carlo/.cache/Tectonic"],
-    "resume-drive-sync": ["/home/carlo/resume", "/home/carlo/.config"],
+    "whatsapp-spike-listener": ["/var/lib/comms/whatsapp-spike"],
+    "digest-board": ["/var/lib/comms/digest-board", "/var/lib/hermes"],
+    "jobsearch-serve": ["/var/lib/jobsearch/jobsearch", "/var/lib/jobsearch/.cache/Tectonic"],
+    "resume-drive-sync": ["/var/lib/ai-memory"],
     "hermes-shared-sync": ["/var/lib/hermes-shared"],
 }
 for unit, rw in COMMS_SANDBOX_RW_PATHS.items():
     c = cfg["commsSandbox"][unit]
     assert c["protectSystem"] == "strict", f"{unit} ProtectSystem must be strict"
-    assert c["protectHome"] == "read-only", f"{unit} ProtectHome must be read-only (carlo-owned write paths)"
+    if unit == "hermes-shared-sync":
+        assert c["protectHome"] == "read-only", f"{unit} ProtectHome must be read-only (D-42 bridge exception)"
+    else:
+        assert c["protectHome"] is True, f"{unit} ProtectHome must be true (D-42 isolated service user)"
     assert c["privateTmp"] is True, f"{unit} PrivateTmp must be true"
     assert c["privateDevices"] is True, f"{unit} PrivateDevices must be true"
     assert c["noNewPrivileges"] is True, f"{unit} NoNewPrivileges must be true"
@@ -764,13 +767,32 @@ if ! grep -q 'D-34' ARCHITECTURE.md; then
   exit 1
 fi
 
-# [ratchet D-34 live-verify] Comms sandbox declarative dirs & whatsapp-spike HERMES_HOME isolation
-if ! grep -q 'd /home/carlo/.cache/Tectonic 0755 carlo users -' modules/comms.nix; then
-  echo "FAIL (D-34): modules/comms.nix must declare tmpfiles rule for /home/carlo/.cache/Tectonic (prevents 226/NAMESPACE on jobsearch-serve)" >&2
+# [ratchet D-34 / D-42 live-verify] Comms sandbox declarative dirs & whatsapp-spike HERMES_HOME isolation
+if ! grep -q 'd /var/lib/jobsearch/.cache/Tectonic 0755 jobsearch jobsearch -' modules/comms.nix; then
+  echo "FAIL (D-34/D-42): modules/comms.nix must declare tmpfiles rule for /var/lib/jobsearch/.cache/Tectonic (prevents 226/NAMESPACE on jobsearch-serve)" >&2
   exit 1
 fi
-if ! grep -q 'd /home/carlo/comms/whatsapp-spike/state 0750 carlo users -' modules/comms.nix   || ! grep -q 'HERMES_HOME=/home/carlo/comms/whatsapp-spike' modules/comms.nix; then
-  echo "FAIL (D-34): whatsapp-spike-listener must redirect HERMES_HOME=/home/carlo/comms/whatsapp-spike (prevents EACCES/EROFS against 0750 hermes:hermes /var/lib/hermes/state)" >&2
+if ! grep -q 'd /var/lib/comms/whatsapp-spike/state 0750 comms comms -' modules/comms.nix   || ! grep -q 'HERMES_HOME=/var/lib/comms/whatsapp-spike' modules/comms.nix; then
+  echo "FAIL (D-34/D-42): whatsapp-spike-listener must redirect HERMES_HOME=/var/lib/comms/whatsapp-spike (prevents EACCES/EROFS against 0750 hermes:hermes /var/lib/hermes/state)" >&2
+  exit 1
+fi
+
+# [ratchet D-42] Service-user isolation off carlo (Issue #6)
+if grep -q 'User = "carlo"' modules/memory.nix; then
+  echo "FAIL (D-42): modules/memory.nix must not run any service as User = carlo" >&2
+  exit 1
+fi
+COMMS_CARLO_USERS="$(grep -c 'User = "carlo"' modules/comms.nix || true)"
+if [ "$COMMS_CARLO_USERS" -ne 1 ]; then
+  echo "FAIL (D-42): modules/comms.nix must have exactly 1 User = carlo exception (hermes-shared-sync), found $COMMS_CARLO_USERS" >&2
+  exit 1
+fi
+if ! grep -q 'users.users.aimem =' modules/memory.nix   || ! grep -q 'users.users.comms =' modules/comms.nix   || ! grep -q 'users.users.jobsearch =' modules/comms.nix; then
+  echo "FAIL (D-42): dedicated unprivileged service users (aimem, comms, jobsearch) must be declared" >&2
+  exit 1
+fi
+if ! grep -q 'D-42' ARCHITECTURE.md; then
+  echo "FAIL (D-42): ARCHITECTURE.md must document the D-42 service-user isolation ADR" >&2
   exit 1
 fi
 

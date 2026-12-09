@@ -126,9 +126,9 @@ in
         fi
       }
 
-      check_if_staged /home/carlo/comms/whatsapp-spike/listen.mjs whatsapp-spike-listener
-      check_if_staged /home/carlo/comms/digest-board/server.py digest-board
-      check_if_staged /home/carlo/jobsearch/jobsearch/serve.py jobsearch-serve
+      check_if_staged /var/lib/comms/whatsapp-spike/listen.mjs whatsapp-spike-listener
+      check_if_staged /var/lib/comms/digest-board/server.py digest-board
+      check_if_staged /var/lib/jobsearch/jobsearch/jobsearch/serve.py jobsearch-serve
 
 
       # Drive repo mirror freshness checks (zero-token)
@@ -156,8 +156,8 @@ in
         fi
       }
 
-      check_drive_sync_freshness "/home/carlo/.local/ai-memory/.state/skills-mutable-manifest.json" "skills-mutable-drive-sync" 8
-      check_drive_sync_freshness "/home/carlo/.local/ai-memory/.state/pi-nixos-mirror-manifest.json" "pi-nixos-drive-sync" 2
+      check_drive_sync_freshness "/var/lib/ai-memory/.local/ai-memory/.state/skills-mutable-manifest.json" "skills-mutable-drive-sync" 8
+      check_drive_sync_freshness "/var/lib/ai-memory/.local/ai-memory/.state/pi-nixos-mirror-manifest.json" "pi-nixos-drive-sync" 2
 
       exit "$FAILED"
     '';

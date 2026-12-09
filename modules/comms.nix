@@ -10,13 +10,11 @@ let
     ps.google-auth-httplib2
   ]);
 
-  # D-34 (Issue #81): kernel-level systemd sandboxing shared by all comms.nix
-  # services, extending the D-24 pattern from modules/hermes.nix to carlo-owned
-  # units. Guardrails:
-  # - ProtectHome = "read-only" (never true): these units read scripts, SQLite
-  #   state, OAuth tokens, and env files under /home/carlo; every write path is
-  #   re-exposed per unit via ReadWritePaths, which takes precedence over
-  #   ProtectHome/ProtectSystem.
+  # D-34 / D-42 (Issue #81, Issue #6): kernel-level systemd sandboxing shared by
+  # all comms.nix services, now isolated onto dedicated unprivileged system users
+  # (comms, jobsearch, aimem) with ProtectHome = true. Guardrails:
+  # - ProtectHome = true hides /home completely; only the narrow non-networked
+  #   hermes-shared-sync bridge overrides ProtectHome = "read-only" (ADR D-42).
   # - ProtectSystem = "strict" already makes the sops-rendered secrets dir
   #   read-only, so it must NOT be pinned via ReadOnlyPaths (EBUSY during
   #   sops-install-secrets pruning, ADR D-24).
@@ -24,7 +22,7 @@ let
   #   GMAIL_MODE=draft-only.
   commsSandboxBase = {
     ProtectSystem = "strict";
-    ProtectHome = "read-only";
+    ProtectHome = true;
     PrivateTmp = true;
     PrivateDevices = true;
     NoNewPrivileges = true;
@@ -36,6 +34,28 @@ let
   };
 in
 {
+  users.groups.comms = { };
+  users.users.comms = {
+    isSystemUser = true;
+    group = "comms";
+    extraGroups = [ "hermes" ];
+    home = "/var/lib/comms";
+    createHome = true;
+    description = "Dedicated unprivileged comms services account (WhatsApp listener & digest board)";
+  };
+
+  users.groups.jobsearch = { };
+  users.users.jobsearch = {
+    isSystemUser = true;
+    group = "jobsearch";
+    extraGroups = [ "hermes" ];
+    home = "/var/lib/jobsearch";
+    createHome = true;
+    description = "Dedicated unprivileged jobsearch-serve account";
+  };
+
+  users.users.carlo.extraGroups = [ "comms" "jobsearch" ];
+
   environment.systemPackages = with pkgs; [
     nodejs
     tectonic
@@ -44,17 +64,24 @@ in
 
   systemd.tmpfiles.rules = [
     "d /mnt/ssd/photoprism-storage 0777 root root -"
-    "d /var/lib/hermes/scripts 0750 carlo users -"
-    "d /var/lib/hermes/skills/productivity 0750 carlo users -"
-    "d /home/carlo/.cache/Tectonic 0755 carlo users -"
-    "d /home/carlo/comms/whatsapp-spike/state 0750 carlo users -"
+    "d /var/lib/hermes/scripts 0750 hermes hermes -"
+    "d /var/lib/hermes/skills/productivity 0750 hermes hermes -"
+    "d /var/lib/comms 0750 comms comms -"
+    "d /var/lib/comms/whatsapp-spike 0750 comms comms -"
+    "d /var/lib/comms/whatsapp-spike/state 0750 comms comms -"
+    "d /var/lib/comms/digest-board 0750 comms comms -"
+    "d /var/lib/jobsearch 0750 jobsearch jobsearch -"
+    "d /var/lib/jobsearch/.config 0750 jobsearch jobsearch -"
+    "d /var/lib/jobsearch/.config/jobsearch 0700 jobsearch jobsearch -"
+    "d /var/lib/jobsearch/.cache 0750 jobsearch jobsearch -"
+    "d /var/lib/jobsearch/.cache/Tectonic 0755 jobsearch jobsearch -"
   ];
 
   sops.secrets.pi_tailscale_ip = { };
 
   sops.templates."digest-board.env" = {
-    owner = "carlo";
-    group = "users";
+    owner = "comms";
+    group = "comms";
     mode = "0400";
     content = ''
       DIGEST_BOARD_HOST=${config.sops.placeholder.pi_tailscale_ip}
@@ -66,25 +93,25 @@ in
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
-    unitConfig.ConditionPathExists = "/home/carlo/comms/whatsapp-spike/listen.mjs";
+    unitConfig.ConditionPathExists = "/var/lib/comms/whatsapp-spike/listen.mjs";
     serviceConfig = commsSandboxBase // {
       Type = "simple";
-      User = "carlo";
-      Group = "users";
-      WorkingDirectory = "/home/carlo/comms/whatsapp-spike";
+      User = "comms";
+      Group = "comms";
+      WorkingDirectory = "/var/lib/comms/whatsapp-spike";
       Environment = [
         "WHATSAPP_READ_ONLY=1"
         "ARM_READ_ONLY_GUARD=1"
-        "HERMES_HOME=/home/carlo/comms/whatsapp-spike"
-        "PATH=/run/current-system/sw/bin:/home/carlo/.local/bin:/home/carlo/bin"
+        "HERMES_HOME=/var/lib/comms/whatsapp-spike"
+        "PATH=/run/current-system/sw/bin"
       ];
-      ExecStart = "${pkgs.nodejs}/bin/node /home/carlo/comms/whatsapp-spike/listen.mjs";
+      ExecStart = "${pkgs.nodejs}/bin/node /var/lib/comms/whatsapp-spike/listen.mjs";
       Restart = "on-failure";
       RestartSec = 15;
       StandardOutput = "journal";
       StandardError = "journal";
       # Baileys auth/session files, SQLite/state, and logs live in the working dir.
-      ReadWritePaths = [ "/home/carlo/comms/whatsapp-spike" ];
+      ReadWritePaths = [ "/var/lib/comms/whatsapp-spike" ];
     };
   };
 
@@ -93,30 +120,30 @@ in
     after = [ "network-online.target" "tailscaled.service" "supermemory.service" ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
-    unitConfig.ConditionPathExists = "/home/carlo/comms/digest-board/server.py";
+    unitConfig.ConditionPathExists = "/var/lib/comms/digest-board/server.py";
     serviceConfig = commsSandboxBase // {
       Type = "simple";
-      User = "carlo";
-      Group = "users";
-      WorkingDirectory = "/home/carlo/comms/digest-board";
+      User = "comms";
+      Group = "comms";
+      WorkingDirectory = "/var/lib/comms/digest-board";
       EnvironmentFile = [
         config.sops.templates."digest-board.env".path
       ];
       Environment = [
         "GMAIL_MODE=draft-only"
         "WHATSAPP_READ_ONLY=1"
-        "WHATSAPP_SPIKE=/home/carlo/comms/whatsapp-spike"
+        "WHATSAPP_SPIKE=/var/lib/comms/whatsapp-spike"
         "HERMES_HOME=/var/lib/hermes"
-        "PATH=/run/current-system/sw/bin:/home/carlo/.local/bin:/home/carlo/bin"
+        "PATH=/run/current-system/sw/bin"
       ];
-      ExecStart = "${commsPython}/bin/python3 /home/carlo/comms/digest-board/server.py";
+      ExecStart = "${commsPython}/bin/python3 /var/lib/comms/digest-board/server.py";
       Restart = "on-failure";
       RestartSec = 15;
       StandardOutput = "journal";
       StandardError = "journal";
       # SQLite/state/cache + Gmail OAuth token refresh in the working dir;
       # HERMES_HOME re-exposed because ProtectSystem=strict makes /var read-only.
-      ReadWritePaths = [ "/home/carlo/comms/digest-board" "/var/lib/hermes" ];
+      ReadWritePaths = [ "/var/lib/comms/digest-board" "/var/lib/hermes" ];
     };
   };
 
@@ -125,18 +152,18 @@ in
     after = [ "network-online.target" "tailscaled.service" ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
-    unitConfig.ConditionPathExists = "/home/carlo/jobsearch/jobsearch/serve.py";
+    unitConfig.ConditionPathExists = "/var/lib/jobsearch/jobsearch/jobsearch/serve.py";
     serviceConfig = commsSandboxBase // {
       Type = "simple";
-      User = "carlo";
-      Group = "users";
-      WorkingDirectory = "/home/carlo/jobsearch";
-      EnvironmentFile = [ "-/home/carlo/.config/jobsearch/serve.env" ];
+      User = "jobsearch";
+      Group = "jobsearch";
+      WorkingDirectory = "/var/lib/jobsearch/jobsearch";
+      EnvironmentFile = [ "-/var/lib/jobsearch/.config/jobsearch/serve.env" ];
       Environment = [
-        "RESUME_FACTS_PATH=/home/carlo/resume/facts.yaml"
-        "PYTHONPATH=/home/carlo/jobsearch"
+        "RESUME_FACTS_PATH=/var/lib/hermes-shared/resume/facts.yaml"
+        "PYTHONPATH=/var/lib/jobsearch/jobsearch"
         "TECTONIC_BIN=${pkgs.tectonic}/bin/tectonic"
-        "PATH=/run/current-system/sw/bin:/home/carlo/.local/bin:/home/carlo/bin"
+        "PATH=/run/current-system/sw/bin"
       ];
       ExecStart = "${commsPython}/bin/python3 -m jobsearch.serve --host 0.0.0.0 --port 8770";
       Restart = "on-failure";
@@ -145,8 +172,8 @@ in
       StandardOutput = "journal";
       StandardError = "journal";
       # SQLite DB + packets/ in the working dir; tectonic cache under
-      # ~/.cache/Tectonic (XDG cache dir); temp files go through PrivateTmp.
-      ReadWritePaths = [ "/home/carlo/jobsearch" "/home/carlo/.cache/Tectonic" ];
+      # /var/lib/jobsearch/.cache/Tectonic; temp files go through PrivateTmp.
+      ReadWritePaths = [ "/var/lib/jobsearch/jobsearch" "/var/lib/jobsearch/.cache/Tectonic" ];
     };
   };
 
@@ -174,17 +201,20 @@ in
   };
 
   systemd.services.resume-drive-sync = {
-    description = "Sync /home/carlo/resume/facts.yaml to Google Drive";
+    description = "Sync resume facts.yaml to Google Drive (unprivileged aimem account)";
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
-    unitConfig.ConditionPathExists = "/home/carlo/resume/sync_drive.py";
+    unitConfig.ConditionPathExists = "/var/lib/ai-memory/resume/sync_drive.py";
     serviceConfig = commsSandboxBase // {
       Type = "oneshot";
-      User = "carlo";
-      Group = "users";
-      ExecStart = "${commsPython}/bin/python3 /home/carlo/resume/sync_drive.py";
-      # Google Drive OAuth token refresh writes under resume/ or .config/.
-      ReadWritePaths = [ "/home/carlo/resume" "/home/carlo/.config" ];
+      User = "aimem";
+      Group = "aimem";
+      Environment = [
+        "RESUME_FACTS_PATH=/var/lib/hermes-shared/resume/facts.yaml"
+      ];
+      ExecStart = "${commsPython}/bin/python3 /var/lib/ai-memory/resume/sync_drive.py";
+      # Google Drive OAuth token refresh and state live under /var/lib/ai-memory.
+      ReadWritePaths = [ "/var/lib/ai-memory" ];
     };
   };
 
@@ -204,6 +234,9 @@ in
     wantedBy = [ "multi-user.target" ];
     before = [ "hermes-gateway.service" "hermes-dashboard.service" ];
     serviceConfig = commsSandboxBase // {
+      # Documented ADR D-42 exception: non-networked 10-line oneshot bridge copying
+      # 2 operator-owned files out of 0700 /home/carlo into /var/lib/hermes-shared.
+      ProtectHome = "read-only";
       Type = "oneshot";
       User = "carlo";
       Group = "hermes";

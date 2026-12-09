@@ -13,11 +13,14 @@ let
   # D-12: Legacy Debian /etc/machine-id needed to unlock existing /mnt/ssd/supermemory/data store.
   smSearch = pkgs.writeShellScriptBin "sm-search" ''
     set -euo pipefail
-    if [ -f "$HOME/.config/supermemory/client.env" ]; then
-      set -a
-      source "$HOME/.config/supermemory/client.env"
-      set +a
-    fi
+    for _env in "$HOME/.config/supermemory/client.env" "/var/lib/ai-memory/.config/supermemory/client.env" "${config.sops.templates."supermemory-client.env".path}"; do
+      if [ -r "$_env" ]; then
+        set -a
+        source "$_env"
+        set +a
+        break
+      fi
+    done
     exec ${pkgs.python3}/bin/python3 - "$@" << 'PYEOF'
 import json, os, sys, urllib.request, urllib.error
 
@@ -81,11 +84,14 @@ PYEOF
       echo "Usage: sm-add <custom-id> <content...>" >&2
       exit 2
     fi
-    if [ -f "$HOME/.config/supermemory/client.env" ]; then
-      set -a
-      source "$HOME/.config/supermemory/client.env"
-      set +a
-    fi
+    for _env in "$HOME/.config/supermemory/client.env" "/var/lib/ai-memory/.config/supermemory/client.env" "${config.sops.templates."supermemory-client.env".path}"; do
+      if [ -r "$_env" ]; then
+        set -a
+        source "$_env"
+        set +a
+        break
+      fi
+    done
     exec ${pkgs.python3}/bin/python3 - "$@" << 'PYEOF'
 import json, os, sys, urllib.request, urllib.error
 
@@ -107,11 +113,38 @@ except urllib.error.URLError as e:
     sys.exit(1)
 PYEOF
   '';
+  # D-42 (Issue #6): kernel-level systemd sandboxing shared by all memory.nix
+  # services running under the dedicated unprivileged aimem account.
+  aimemSandboxBase = {
+    ProtectSystem = "strict";
+    ProtectHome = true;
+    PrivateTmp = true;
+    PrivateDevices = true;
+    NoNewPrivileges = true;
+    ProtectKernelTunables = true;
+    ProtectKernelModules = true;
+    ProtectControlGroups = true;
+    LockPersonality = true;
+    RestrictSUIDSGID = true;
+  };
 in
 {
+  users.groups.aimem = { };
+  users.users.aimem = {
+    isSystemUser = true;
+    group = "aimem";
+    # Group hermes grants read-only access to /var/lib/hermes/skills-mutable
+    # and /var/lib/hermes-shared/resume/facts.yaml without touching /home/carlo.
+    extraGroups = [ "hermes" ];
+    home = "/var/lib/ai-memory";
+    createHome = true;
+    description = "Dedicated unprivileged AI-Memory & Supermemory service account";
+  };
+  users.users.carlo.extraGroups = [ "aimem" ];
+
   sops.secrets.supermemory_legacy_machine_id = {
-    owner = "carlo";
-    group = "users";
+    owner = "aimem";
+    group = "aimem";
     mode = "0400";
   };
 
@@ -128,28 +161,34 @@ in
   sops = {
     secrets = {
       supermemory_openai_base_url = {
-        owner = "carlo";
+        owner = "aimem";
+        group = "aimem";
       };
       supermemory_openai_api_key = {
-        owner = "carlo";
+        owner = "aimem";
+        group = "aimem";
       };
       supermemory_openai_model = {
-        owner = "carlo";
+        owner = "aimem";
+        group = "aimem";
       };
       supermemory_api_key = {
-        owner = "carlo";
+        owner = "aimem";
+        group = "aimem";
       };
       gog_keyring_password = {
-        owner = "carlo";
-        path = "/home/carlo/.config/gogcli/keyring_password";
+        owner = "aimem";
+        group = "aimem";
+        path = "/var/lib/ai-memory/.config/gogcli/keyring_password";
         mode = "0600";
       };
     };
 
     templates = {
       "supermemory-server.env" = {
-        path = "/home/carlo/.config/supermemory/server.env";
-        owner = "carlo";
+        path = "/var/lib/ai-memory/.config/supermemory/server.env";
+        owner = "aimem";
+        group = "aimem";
         mode = "0600";
         content = ''
           SUPERMEMORY_HOST=127.0.0.1
@@ -167,9 +206,10 @@ in
       };
 
       "supermemory-client.env" = {
-        path = "/home/carlo/.config/supermemory/client.env";
-        owner = "carlo";
-        mode = "0600";
+        path = "/var/lib/ai-memory/.config/supermemory/client.env";
+        owner = "aimem";
+        group = "aimem";
+        mode = "0440";
         content = ''
           SUPERMEMORY_BASE_URL=http://127.0.0.1:6767
           SUPERMEMORY_CONTAINER_TAG=drive-ai-memory
@@ -180,9 +220,13 @@ in
   };
 
   systemd.tmpfiles.rules = [
-    "d /home/carlo/.config/supermemory 0700 carlo users -"
-    "d /home/carlo/.config/gogcli 0700 carlo users -"
-    "d /home/carlo/.local/ai-memory 0755 carlo users -"
+    "d /var/lib/ai-memory 0750 aimem aimem -"
+    "d /var/lib/ai-memory/.config 0750 aimem aimem -"
+    "d /var/lib/ai-memory/.config/supermemory 0750 aimem aimem -"
+    "d /var/lib/ai-memory/.config/gogcli 0700 aimem aimem -"
+    "d /var/lib/ai-memory/.local 0750 aimem aimem -"
+    "d /var/lib/ai-memory/.local/ai-memory 0750 aimem aimem -"
+    "d /var/lib/ai-memory/resume 0750 aimem aimem -"
   ];
 
   systemd.services.supermemory = {
@@ -195,10 +239,10 @@ in
       StartLimitIntervalSec = 300;
       StartLimitBurst = 5;
     };
-    serviceConfig = {
+    serviceConfig = aimemSandboxBase // {
       Type = "exec";
-      User = "carlo";
-      Group = "users";
+      User = "aimem";
+      Group = "aimem";
       WorkingDirectory = "/mnt/ssd/supermemory/data";
       EnvironmentFile = config.sops.templates."supermemory-server.env".path;
       ExecStartPre = [
@@ -218,8 +262,7 @@ in
       StandardOutput = "journal";
       StandardError = "journal";
       SyslogIdentifier = "supermemory";
-      NoNewPrivileges = true;
-      PrivateTmp = true;
+      ReadWritePaths = [ "/mnt/ssd/supermemory" ];
       BindReadOnlyPaths = [
         "${config.sops.secrets.supermemory_legacy_machine_id.path}:/etc/machine-id"
       ];
@@ -230,10 +273,11 @@ in
     description = "AI-Memory ingest: Drive inbox -> Supermemory";
     after = [ "network-online.target" "supermemory.service" ];
     wants = [ "network-online.target" ];
-    serviceConfig = {
+    serviceConfig = aimemSandboxBase // {
       Type = "oneshot";
-      User = "carlo";
-      Group = "users";
+      User = "aimem";
+      Group = "aimem";
+      ReadWritePaths = [ "/var/lib/ai-memory" ];
       ExecStart = "${pkgs.python3}/bin/python3 ${aiMemScripts}/ai-mem-ingest.py --now";
       TimeoutStartSec = 900;
     };
@@ -254,10 +298,11 @@ in
     description = "AI-Memory publish: Supermemory -> Drive published/ (<=8 md)";
     after = [ "network-online.target" "supermemory.service" ];
     wants = [ "network-online.target" ];
-    serviceConfig = {
+    serviceConfig = aimemSandboxBase // {
       Type = "oneshot";
-      User = "carlo";
-      Group = "users";
+      User = "aimem";
+      Group = "aimem";
+      ReadWritePaths = [ "/var/lib/ai-memory" ];
       ExecStart = "${pkgs.python3}/bin/python3 ${aiMemScripts}/ai-mem-publish.py --now";
       TimeoutStartSec = 900;
     };
@@ -278,10 +323,11 @@ in
     description = "Supermemory PGlite encrypted memory backup to Google Drive";
     after = [ "network-online.target" "mnt-ssd.mount" ];
     wants = [ "network-online.target" ];
-    serviceConfig = {
+    serviceConfig = aimemSandboxBase // {
       Type = "oneshot";
-      User = "carlo";
-      Group = "users";
+      User = "aimem";
+      Group = "aimem";
+      ReadWritePaths = [ "/var/lib/ai-memory" ];
       ExecStart = "${pkgs.python3}/bin/python3 ${aiMemScripts}/ai-mem-backup-drive.py --now";
       TimeoutStartSec = 600;
       Nice = 10;
@@ -308,10 +354,16 @@ in
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
     path = [ pkgs.git pkgs.coreutils pkgs.python3 ];
-    serviceConfig = {
+    serviceConfig = aimemSandboxBase // {
       Type = "oneshot";
-      User = "carlo";
-      Group = "users";
+      User = "aimem";
+      Group = "aimem";
+      Environment = [
+        "GIT_CONFIG_COUNT=1"
+        "GIT_CONFIG_KEY_0=safe.directory"
+        "GIT_CONFIG_VALUE_0=/var/lib/hermes/skills-mutable"
+      ];
+      ReadWritePaths = [ "/var/lib/ai-memory" ];
       ExecStart = "${pkgs.python3}/bin/python3 ${aiMemScripts}/ai-mem-repo-sync-drive.py --repo skills-mutable --now";
       TimeoutStartSec = 600;
       Nice = 10;
@@ -334,11 +386,14 @@ in
 
   # Read-only fine-grained GitHub PAT for pi-nixos Drive mirror (isolated from hermes-gateway)
   sops.secrets.pi_nixos_ro_pat = {
-    owner = "carlo";
+    owner = "aimem";
+    group = "aimem";
   };
 
   sops.templates."pi-nixos-drive-sync.env" = {
-    owner = "carlo";
+    owner = "aimem";
+    group = "aimem";
+    mode = "0400";
     content = ''
       GITHUB_TOKEN=${config.sops.placeholder.pi_nixos_ro_pat}
     '';
@@ -350,10 +405,11 @@ in
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
     path = [ pkgs.git pkgs.coreutils pkgs.python3 ];
-    serviceConfig = {
+    serviceConfig = aimemSandboxBase // {
       Type = "oneshot";
-      User = "carlo";
-      Group = "users";
+      User = "aimem";
+      Group = "aimem";
+      ReadWritePaths = [ "/var/lib/ai-memory" ];
       EnvironmentFile = config.sops.templates."pi-nixos-drive-sync.env".path;
       ExecStart = "${pkgs.python3}/bin/python3 ${aiMemScripts}/ai-mem-repo-sync-drive.py --repo pi-nixos --now";
       TimeoutStartSec = 600;
