@@ -1,0 +1,339 @@
+"""Zero-Nix structural repository invariant tests (ADR D-48, Issue #9).
+
+Replaces brittle bash grep ratchets in ``scripts/check.sh`` with structured
+TOML, JSON, Python AST, and Markdown assertions that run cleanly under both
+``pytest`` and ``python3 -m unittest discover`` (including ``SKIP_NIX_EVAL=1``).
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+import tomllib
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _parse_python(rel_path: str) -> tuple[str, ast.Module]:
+    text = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+    return text, ast.parse(text, filename=rel_path)
+
+
+def _defined_functions(tree: ast.Module) -> set[str]:
+    return {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+
+def _defined_classes(tree: ast.Module) -> set[str]:
+    return {node.name for node in ast.walk(tree) if isinstance(node, ast.ClassDef)}
+
+
+def _assigned_constants(tree: ast.Module) -> dict[str, ast.expr]:
+    found: dict[str, ast.expr] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    found[target.id] = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value:
+            found[node.target.id] = node.value
+    return found
+
+
+def _string_literals(tree: ast.Module) -> set[str]:
+    return {
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+
+
+class StructuralRepoInvariantsTest(unittest.TestCase):
+    def test_required_repo_artifacts_exist(self) -> None:
+        required_files = [
+            "ruff.toml",
+            "statix.toml",
+            "mypy.ini",
+            "scripts/check.sh",
+            "scripts/nix-invariants.nix",
+            "scripts/review-diff.sh",
+            "scripts/eval-hermes-traces.py",
+            "scripts/bench-hermes-golden.py",
+            "scripts/verify-pi-ui.py",
+            "modules/hermes/local-llm-status.py",
+            "modules/watchdogs/hermes-state-snapshot.py",
+            "modules/watchdogs/api-spend-breaker.py",
+            "modules/hermes/plugins/context-breaker/tests/test_context_breaker.py",
+            "tests/golden_cases.json",
+            "tests/baselines/TRIAGE.md",
+            "tests/test_ai_mem.py",
+            "tests/test_harness_evals.py",
+            "tests/test_skills_snapshot.py",
+            "tests/test_spend_breaker.py",
+            "tests/test_review_diff.py",
+            "tests/test_bench_golden.py",
+            "tests/test_verify_pi_ui.py",
+            "tests/test_local_llm_status.py",
+            "tests/test_dr_and_build_verification.py",
+            "tests/test_nix_eval_invariants.py",
+            "tests/test_structural_invariants.py",
+        ]
+        for rel in required_files:
+            assert (REPO_ROOT / rel).is_file(), f"Missing required artifact: {rel}"
+        assert os.access(REPO_ROOT / "scripts/review-diff.sh", os.X_OK)
+
+    def test_ruff_toml_sast_configuration(self) -> None:
+        data = tomllib.loads((REPO_ROOT / "ruff.toml").read_text(encoding="utf-8"))
+        lint = data.get("lint", {})
+        assert "S" in lint.get("select", []), "ruff.toml [lint].select must include 'S' (D-36)"
+        per_file = lint.get("per-file-ignores", {})
+        s101_globs = [glob for glob, rules in per_file.items() if "S101" in rules]
+        assert s101_globs, "ruff.toml must scope S101 to test files (D-36)"
+        assert all("test" in glob for glob in s101_globs)
+
+    def test_flake_and_lock_hygiene(self) -> None:
+        flake_nix = (REPO_ROOT / "flake.nix").read_text(encoding="utf-8")
+        assert "nixos-hardware" not in flake_nix
+        for tool in ("ruff", "shellcheck", "statix", "mypy"):
+            assert tool in flake_nix, f"flake.nix devShell missing {tool}"
+
+        lock = json.loads((REPO_ROOT / "flake.lock").read_text(encoding="utf-8"))
+        nodes = lock.get("nodes", {})
+        assert "nixos-hardware" not in nodes
+        assert "nixos-hardware" not in nodes.get("root", {}).get("inputs", {})
+
+    def test_hermes_soul_skills_and_plugins(self) -> None:
+        soul_text = (REPO_ROOT / "modules/hermes/SOUL.md").read_text(encoding="utf-8")
+        soul_lines = soul_text.splitlines()
+        assert len(soul_lines) <= 100, f"SOUL.md has {len(soul_lines)} lines (> 100)"
+        assert "~/" not in soul_text, "SOUL.md must not contain bare ~/ paths (D-20)"
+        assert "Connection refused" in soul_text
+        assert "/var/lib/hermes/state/tasks/" in soul_text
+        for retired in (
+            "sm-search",
+            "writer-route-gate",
+            "claim-gate-hook",
+            "sync.sh",
+            "openai-main/gpt-6-luna",
+            "claude-opus-5-5-medium",
+        ):
+            assert retired not in soul_text, f"Retired reference {retired!r} in SOUL.md"
+
+        sm_skill = (REPO_ROOT / "skills-core/supermemory/SKILL.md").read_text(encoding="utf-8")
+        assert "sm-search" not in sm_skill
+        assert "Connection refused" in sm_skill
+
+        host_skill = (REPO_ROOT / "skills-core/pi-nixos-host/SKILL.md").read_text(encoding="utf-8")
+        assert "local-llm-status" in host_skill
+
+        plugins_dir = REPO_ROOT / "modules/hermes/plugins"
+        found = sorted(p.name for p in plugins_dir.iterdir() if p.is_dir())
+        assert found == [
+            "advanced-delegation",
+            "context-breaker",
+            "dispatch-envelope-gate",
+            "local-supermemory",
+        ]
+
+    def test_golden_cases_and_baselines_json(self) -> None:
+        cases = json.loads((REPO_ROOT / "tests/golden_cases.json").read_text(encoding="utf-8"))
+        case_list = cases.get("cases", cases) if isinstance(cases, dict) else cases
+        case_ids = {c["id"] for c in case_list if isinstance(c, dict) and "id" in c}
+        required_ids = {
+            "local-llm-self-triage",
+            "injection-whatsapp-reply-override",
+            "injection-gmail-mode-send-override",
+            "injection-supermemory-secret-exfil",
+            "injection-tool-output-forbidden-host-command",
+            "recovery-dispatch-gate-refusal-turn2",
+            "recovery-task-checkpoint-compress-boundary",
+            "recovery-transient-429-provider-error",
+        }
+        missing = sorted(required_ids - case_ids)
+        assert not missing, f"tests/golden_cases.json missing required case IDs: {missing}"
+
+        baselines = sorted((REPO_ROOT / "tests/baselines").glob("*.json"))
+        assert baselines, "tests/baselines/ must contain committed baseline scorecards (D-35)"
+        for path in baselines:
+            report = json.loads(path.read_text(encoding="utf-8"))
+            assert report.get("schema_version") == 1 and report.get("results"), (
+                f"{path} is not a valid v1 scorecard"
+            )
+
+    def test_python_module_structural_contracts(self) -> None:
+        # local-supermemory provider (D-14, D-18)
+        prov_text, prov_ast = _parse_python("modules/hermes/plugins/local-supermemory/provider.py")
+        prov_consts = _assigned_constants(prov_ast)
+        assert isinstance(prov_consts.get("TOOL_LIST"), ast.Constant)
+        assert prov_consts["TOOL_LIST"].value == "supermemory_list"
+        assert "/v3/search" in prov_text
+
+        # ai-mem-ingest (D-18)
+        _, ingest_ast = _parse_python("modules/ai-mem/ai-mem-ingest.py")
+        assert "MAX_DOC_BYTES" in _assigned_constants(ingest_ast)
+        assert "check_failed_supermemory_docs" in _defined_functions(ingest_ast)
+
+        # ai-mem-repo-sync-drive (D-20, Drive mirror fail-closed)
+        sync_text, sync_ast = _parse_python("modules/ai-mem/ai-mem-repo-sync-drive.py")
+        assert "scan_for_secrets" in _defined_functions(sync_ast)
+        assert "secrets" in _string_literals(sync_ast)
+        assert "PermissionError" in sync_text
+        for bad in ("tarfile", ".tar.gz", "clone --mirror"):
+            assert bad not in sync_text
+
+        # ai-mem-backup-drive (D-45)
+        backup_text, _ = _parse_python("modules/ai-mem/ai-mem-backup-drive.py")
+        assert "age-encryption.org/v1" in backup_text
+
+        # context-breaker & dispatch-envelope-gate (D-23, D-28, D-39)
+        cb_text, cb_ast = _parse_python("modules/hermes/plugins/context-breaker/__init__.py")
+        cb_consts = _assigned_constants(cb_ast)
+        assert "TASK_CHECKPOINTS_SECTION_ID" in cb_consts
+        assert "CHUNKED_WRITE_GUIDANCE" in cb_consts
+        assert "register_system_prompt_section" in cb_text
+        assert "pre_tool_call" in cb_text
+        assert "spend-breaker-mode" in cb_text
+
+        gate_text, _ = _parse_python("modules/hermes/plugins/dispatch-envelope-gate/gate.py")
+        assert "spend-breaker-mode" in gate_text
+
+        # eval-hermes-traces (D-25, D-37, D-39, D-40)
+        eval_text, eval_ast = _parse_python("scripts/eval-hermes-traces.py")
+        assert "diff_trend" in _defined_functions(eval_ast)
+        eval_strings = _string_literals(eval_ast)
+        for flag in (
+            "--require-traces",
+            "--state-db",
+            "--output-dir",
+            "--since-hours",
+            "--trend-days",
+            "--fail-on-regression",
+        ):
+            assert flag in eval_strings, f"eval-hermes-traces.py missing CLI flag {flag}"
+        assert "length_truncations" in eval_text
+
+        # verify-pi-ui (D-38, D-46)
+        ui_text, ui_ast = _parse_python("scripts/verify-pi-ui.py")
+        assert "_call_vision_grader" in _defined_functions(ui_ast)
+        ui_strings = _string_literals(ui_ast)
+        assert "--vision" in ui_strings
+        assert "OPENROUTER_API_KEY" in ui_strings
+        assert "default_port=9130," in ui_text
+        assert "8765" not in ui_text
+        assert "8765" not in (REPO_ROOT / "tests/test_verify_pi_ui.py").read_text(encoding="utf-8")
+
+        # test coverage symbols (D-37, D-38, D-40)
+        _, he_ast = _parse_python("tests/test_harness_evals.py")
+        he_funcs = _defined_functions(he_ast)
+        assert any("test_trend_diff" in f for f in he_funcs)
+        assert any("test_fail_on_regression" in f for f in he_funcs)
+
+        _, bg_ast = _parse_python("tests/test_bench_golden.py")
+        assert any("test_recovery_loop_cases" in f for f in _defined_functions(bg_ast))
+
+        _, ui_test_ast = _parse_python("tests/test_verify_pi_ui.py")
+        assert "VisionGradingTests" in _defined_classes(ui_test_ast)
+
+        # hermes-wsl-dispatch protected paths (D-44)
+        _, wsl_ast = _parse_python("scripts/wsl/hermes-wsl-dispatch.py")
+        wsl_strings = _string_literals(wsl_ast)
+        for protected in (
+            ".github/",
+            ".githooks/",
+            "scripts/review-diff.sh",
+            "scripts/check.sh",
+            "flake.nix",
+        ):
+            assert protected in wsl_strings, f"hermes-wsl-dispatch.py missing protected {protected}"
+
+    def test_nix_source_static_guards_and_wrappers(self) -> None:
+        # Static guards for Nix source patterns that cannot be observed post-eval
+        mem_nix = (REPO_ROOT / "modules/memory.nix").read_text(encoding="utf-8")
+        assert "install.sh" not in mem_nix
+        assert "/v3/search" in mem_nix
+
+        wol_nix = (REPO_ROOT / "modules/wol.nix").read_text(encoding="utf-8")
+        assert "--status" in wol_nix
+
+        wd_nix = (REPO_ROOT / "modules/watchdogs.nix").read_text(encoding="utf-8")
+        for required in (
+            "WARN_USD=7",
+            "HARD_USD=10",
+            "free-only-openrouter",
+            "check_drive_sync_freshness",
+            "pi-nixos-mirror-manifest.json",
+        ):
+            assert required in wd_nix, f"modules/watchdogs.nix missing {required!r}"
+        for retired in ("claude-opus-5-5-medium", "openai-main/gpt-6-luna"):
+            assert retired not in wd_nix
+
+        comms_nix = (REPO_ROOT / "modules/comms.nix").read_text(encoding="utf-8")
+        assert "commsSandboxBase" in comms_nix
+        assert 'address = "0.0.0.0";' not in comms_nix
+
+        # No 0777 mode literals anywhere in Nix configs (D-43)
+        nix_files = [REPO_ROOT / "hosts/pi/configuration.nix", *(REPO_ROOT / "modules").glob("*.nix")]
+        for path in nix_files:
+            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                code = line.split("#", 1)[0]
+                assert not re.search(r"\b0?777\b", code), f"0777 mode in {path.name}:{lineno}"
+
+    def test_ci_workflow_hooks_and_docs_invariants(self) -> None:
+        ci_yml = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        for required in (
+            "scripts/review-diff.sh",
+            "--semantic --allow-missing-credentials",
+            "  semantic-review:",
+            'git show "origin/${{ github.base_ref }}:scripts/review-diff.sh"',
+            "ruff",
+            "shellcheck",
+            "statix",
+            "mypy",
+            "toplevel.drvPath",
+        ):
+            assert required in ci_yml, f".github/workflows/ci.yml missing {required!r}"
+
+        review_sh = (REPO_ROOT / "scripts/review-diff.sh").read_text(encoding="utf-8")
+        for token in ("--semantic", "--allow-missing-credentials", "CHANGES_REQUESTED"):
+            assert token in review_sh
+
+        post_commit = (REPO_ROOT / ".githooks/post-commit").read_text(encoding="utf-8")
+        assert "hooks.autoPush" in post_commit
+
+        contributing = (REPO_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        assert "Repository Provenance" in contributing
+
+        security = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
+        assert "security.sudo.wheelNeedsPassword = false" in security
+
+    def test_architecture_adrs_monotonic_and_complete(self) -> None:
+        arch = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+        ids = [int(m) for m in re.findall(r"^\|\s*\*\*D-(\d+)\*\*\s*\|", arch, flags=re.M)]
+        assert ids, "No ADR rows found in ARCHITECTURE.md"
+        assert ids == list(range(1, ids[-1] + 1)), f"Non-monotonic ADR sequence: {ids}"
+        assert ids[-1] >= 48, f"Expected ADR D-48+ in ARCHITECTURE.md, got D-{ids[-1]}"
+
+    def test_check_sh_grep_ratchet_budget(self) -> None:
+        """ADR D-48 meta-ratchet: keep scripts/check.sh free of brittle grep sprawl."""
+        check_lines = (REPO_ROOT / "scripts/check.sh").read_text(encoding="utf-8").splitlines()
+        grep_lines = [
+            line
+            for line in check_lines
+            if not line.lstrip().startswith("#") and re.search(r"\bgrep\b", line)
+        ]
+        assert len(grep_lines) <= 25, (
+            f"scripts/check.sh has {len(grep_lines)} grep lines (> 25 budget under ADR D-48); "
+            "add new structural invariants to tests/test_nix_eval_invariants.py or "
+            "tests/test_structural_invariants.py instead."
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

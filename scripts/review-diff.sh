@@ -403,17 +403,22 @@ def _check_systemd_unit_coverage(repo: Path, base: str, head: str) -> tuple[bool
     if not units:
         return True, "No added/edited systemd units in modules/*.nix diff"
 
-    check_sh = repo / "scripts" / "check.sh"
-    if not check_sh.is_file():
+    coverage_paths = [
+        repo / "scripts" / "check.sh",
+        repo / "scripts" / "nix-invariants.nix",
+        repo / "tests" / "test_nix_eval_invariants.py",
+    ]
+    existing_paths = [f for f in coverage_paths if f.is_file()]
+    if not existing_paths:
         return False, f"scripts/check.sh missing while modules/*.nix defines units: {units}"
-    check_text = check_sh.read_text(encoding="utf-8")
-    missing = [u for u in units if u not in check_text]
+    combined_text = "\n".join(f.read_text(encoding="utf-8") for f in existing_paths)
+    missing = [u for u in units if u not in combined_text]
     if missing:
         return (
             False,
-            f"Systemd unit(s) added/edited in modules/*.nix lack coverage in scripts/check.sh: {missing}",
+            f"Systemd unit(s) added/edited in modules/*.nix lack coverage in check.sh / nix-invariants: {missing}",
         )
-    return True, f"All {len(units)} added/edited systemd unit(s) referenced in scripts/check.sh: {units}"
+    return True, f"All {len(units)} added/edited systemd unit(s) referenced in invariant checks: {units}"
 
 
 def _check_soul_and_skills_sync(repo: Path, base: str, head: str, changed: list[str]) -> tuple[bool, str]:
