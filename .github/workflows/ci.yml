@@ -18,6 +18,8 @@ concurrency:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -136,7 +138,7 @@ jobs:
           for raw in (data.get("findings") or []):
               f = raw if isinstance(raw, dict) else {"message": str(raw)}
               def cell(v):
-                  return "-" if v is None else str(v).replace("|", "\|")
+                  return "-" if v is None else str(v).replace("|", r"\|")
               out.append("| {} | {} | {} | {} | {} |".format(
                   cell(f.get("file", "<unknown>")),
                   cell(f.get("line")),
