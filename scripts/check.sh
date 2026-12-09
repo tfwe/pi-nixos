@@ -266,6 +266,7 @@ echo "[14/14] Evaluating aarch64-linux Pi configuration and NixOS invariants..."
 if [ "${SKIP_NIX_EVAL:-0}" = "1" ]; then
   echo "SKIP: nix eval skipped via SKIP_NIX_EVAL=1"
 else
+  # shellcheck disable=SC2016
   NIX_EVAL_JSON="$(nix eval --json .#nixosConfigurations.pi.config --apply 'cfg: {
     toplevel = cfg.system.build.toplevel.drvPath;
     trustedUsers = cfg.nix.settings.trusted-users;
@@ -334,6 +335,29 @@ else
     wakePcMode = cfg.sops.templates."wake-pc.env".mode;
     hermesHomePermsPath = cfg.systemd.paths.hermes-home-perms.pathConfig.PathChanged;
     hasHermesSharedSync = cfg.systemd.services ? hermes-shared-sync;
+    commsSandbox = builtins.listToAttrs (map (name: {
+      inherit name;
+      value = {
+        protectSystem = cfg.systemd.services.${name}.serviceConfig.ProtectSystem;
+        protectHome = cfg.systemd.services.${name}.serviceConfig.ProtectHome;
+        privateTmp = cfg.systemd.services.${name}.serviceConfig.PrivateTmp;
+        privateDevices = cfg.systemd.services.${name}.serviceConfig.PrivateDevices;
+        noNewPrivileges = cfg.systemd.services.${name}.serviceConfig.NoNewPrivileges;
+        protectKernelTunables = cfg.systemd.services.${name}.serviceConfig.ProtectKernelTunables;
+        protectKernelModules = cfg.systemd.services.${name}.serviceConfig.ProtectKernelModules;
+        protectControlGroups = cfg.systemd.services.${name}.serviceConfig.ProtectControlGroups;
+        lockPersonality = cfg.systemd.services.${name}.serviceConfig.LockPersonality;
+        restrictSUIDSGID = cfg.systemd.services.${name}.serviceConfig.RestrictSUIDSGID;
+        readWritePaths = cfg.systemd.services.${name}.serviceConfig.ReadWritePaths;
+        environment = cfg.systemd.services.${name}.serviceConfig.Environment or [];
+      };
+    }) [
+      "whatsapp-spike-listener"
+      "digest-board"
+      "jobsearch-serve"
+      "resume-drive-sync"
+      "hermes-shared-sync"
+    ]);
     tmpfilesRules = cfg.systemd.tmpfiles.rules;
   }')"
   python3 - "$NIX_EVAL_JSON" <<'PY'
@@ -417,6 +441,33 @@ assert cfg["smMachineIdOwner"] == "carlo", f"smMachineIdOwner={cfg['smMachineIdO
 assert cfg["wakePcGroup"] == "hermes" and cfg["wakePcMode"] == "0440", "wake-pc.env must be group hermes mode 0440"
 assert cfg["hermesHomePermsPath"] == "/var/lib/hermes", "hermes-home-perms must watch /var/lib/hermes"
 assert cfg["hasHermesSharedSync"] is True, "hermes-shared-sync service missing"
+
+# D-34 (Issue #81): systemd sandboxing boundary for modules/comms.nix services
+COMMS_SANDBOX_RW_PATHS = {
+    "whatsapp-spike-listener": ["/home/carlo/comms/whatsapp-spike"],
+    "digest-board": ["/home/carlo/comms/digest-board", "/var/lib/hermes"],
+    "jobsearch-serve": ["/home/carlo/jobsearch", "/home/carlo/.cache/Tectonic"],
+    "resume-drive-sync": ["/home/carlo/resume", "/home/carlo/.config"],
+    "hermes-shared-sync": ["/var/lib/hermes-shared"],
+}
+for unit, rw in COMMS_SANDBOX_RW_PATHS.items():
+    c = cfg["commsSandbox"][unit]
+    assert c["protectSystem"] == "strict", f"{unit} ProtectSystem must be strict"
+    assert c["protectHome"] == "read-only", f"{unit} ProtectHome must be read-only (carlo-owned write paths)"
+    assert c["privateTmp"] is True, f"{unit} PrivateTmp must be true"
+    assert c["privateDevices"] is True, f"{unit} PrivateDevices must be true"
+    assert c["noNewPrivileges"] is True, f"{unit} NoNewPrivileges must be true"
+    assert c["protectKernelTunables"] is True, f"{unit} ProtectKernelTunables must be true"
+    assert c["protectKernelModules"] is True, f"{unit} ProtectKernelModules must be true"
+    assert c["protectControlGroups"] is True, f"{unit} ProtectControlGroups must be true"
+    assert c["lockPersonality"] is True, f"{unit} LockPersonality must be true"
+    assert c["restrictSUIDSGID"] is True, f"{unit} RestrictSUIDSGID must be true"
+    assert c["readWritePaths"] == rw, f"{unit} ReadWritePaths={c['readWritePaths']}"
+# D-06 invariants intact on hardened comms units
+assert "WHATSAPP_READ_ONLY=1" in cfg["commsSandbox"]["whatsapp-spike-listener"]["environment"]
+assert "ARM_READ_ONLY_GUARD=1" in cfg["commsSandbox"]["whatsapp-spike-listener"]["environment"]
+assert "GMAIL_MODE=draft-only" in cfg["commsSandbox"]["digest-board"]["environment"]
+assert "WHATSAPP_READ_ONLY=1" in cfg["commsSandbox"]["digest-board"]["environment"]
 
 rules = cfg["tmpfilesRules"]
 for exact in (
@@ -700,6 +751,26 @@ if ! grep -q 'local-llm-status' modules/hermes.nix \
   || ! grep -q 'local-llm-status' skills-core/pi-nixos-host/SKILL.md \
   || ! grep -q 'local-llm-self-triage' tests/golden_cases.json; then
   echo "FAIL (Issue #79): local-llm-status must be wired in modules/hermes.nix, skills-core/pi-nixos-host/SKILL.md, and tests/golden_cases.json" >&2
+  exit 1
+fi
+
+# [ratchet D-34] comms.nix systemd sandboxing boundary (Issue #81)
+if ! grep -q 'commsSandboxBase' modules/comms.nix; then
+  echo "FAIL (D-34): modules/comms.nix must define the shared commsSandboxBase" >&2
+  exit 1
+fi
+if ! grep -q 'D-34' ARCHITECTURE.md; then
+  echo "FAIL (D-34): ARCHITECTURE.md must document the D-34 comms sandboxing ADR" >&2
+  exit 1
+fi
+
+# [ratchet D-34 live-verify] Comms sandbox declarative dirs & whatsapp-spike HERMES_HOME isolation
+if ! grep -q 'd /home/carlo/.cache/Tectonic 0755 carlo users -' modules/comms.nix; then
+  echo "FAIL (D-34): modules/comms.nix must declare tmpfiles rule for /home/carlo/.cache/Tectonic (prevents 226/NAMESPACE on jobsearch-serve)" >&2
+  exit 1
+fi
+if ! grep -q 'd /home/carlo/comms/whatsapp-spike/state 0750 carlo users -' modules/comms.nix   || ! grep -q 'HERMES_HOME=/home/carlo/comms/whatsapp-spike' modules/comms.nix; then
+  echo "FAIL (D-34): whatsapp-spike-listener must redirect HERMES_HOME=/home/carlo/comms/whatsapp-spike (prevents EACCES/EROFS against 0750 hermes:hermes /var/lib/hermes/state)" >&2
   exit 1
 fi
 
