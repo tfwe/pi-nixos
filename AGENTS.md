@@ -14,7 +14,7 @@
 | Edit flake inputs, outputs, or WSL2 devShell | `flake.nix` |
 | Run offline trace grader or Layer 4 behavioral evals | `scripts/eval-hermes-traces.py`, `tests/` |
 | Run golden behavioral replay benchmark for model swaps / `SOUL.md` edits | `scripts/bench-hermes-golden.py`, `tests/golden_cases.json` |
-| Run WSL2/PC headless-browser smoke & screenshot checks for Pi web UIs | `scripts/verify-pi-ui.py`, `tests/test_verify_pi_ui.py` |
+| Run WSL2/PC headless-browser smoke & screenshot checks for Pi web UIs (opt-in `--vision` multimodal grading) | `scripts/verify-pi-ui.py`, `tests/test_verify_pi_ui.py` |
 
 ## Hard Blast-Radius Rules
 
@@ -49,6 +49,9 @@ python3 scripts/bench-hermes-golden.py --base-url https://openrouter.ai/api/v1 -
 
 # Pi web UI headless-browser smoke & screenshot check (WSL2/PC only, runtime env vars)
 PI_UI_HOST=<pi-tailnet-host> PI_UI_HERMES_USER=<user> PI_UI_HERMES_PASS=<pass> python3 scripts/verify-pi-ui.py
+
+# Opt-in multimodal screenshot grading (vision endpoint; OPENROUTER_API_KEY required at runtime)
+PI_UI_HOST=<pi-tailnet-host> OPENROUTER_API_KEY=<key> python3 scripts/verify-pi-ui.py --vision
 
 # Deploy to Pi over Tailscale (only when explicitly approved)
 nix develop --command nixos-rebuild switch \

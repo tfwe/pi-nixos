@@ -844,4 +844,26 @@ if ! grep -q 'D-37' ARCHITECTURE.md; then
   exit 1
 fi
 
+# [ratchet D-38] Opt-in --vision multimodal screenshot grading (Issue #89)
+if ! grep -q -- '--vision' scripts/verify-pi-ui.py; then
+  echo "FAIL (D-38): scripts/verify-pi-ui.py must expose the opt-in --vision flag" >&2
+  exit 1
+fi
+if ! grep -q 'def _call_vision_grader' scripts/verify-pi-ui.py; then
+  echo "FAIL (D-38): scripts/verify-pi-ui.py must define _call_vision_grader for vision grading" >&2
+  exit 1
+fi
+if ! grep -q 'OPENROUTER_API_KEY' scripts/verify-pi-ui.py; then
+  echo "FAIL (D-38): scripts/verify-pi-ui.py must read the vision API key from OPENROUTER_API_KEY at runtime" >&2
+  exit 1
+fi
+if ! grep -q 'VisionGradingTests' tests/test_verify_pi_ui.py; then
+  echo "FAIL (D-38): tests/test_verify_pi_ui.py must cover opt-in --vision grading offline" >&2
+  exit 1
+fi
+if ! grep -q 'D-38' ARCHITECTURE.md; then
+  echo "FAIL (D-38): ARCHITECTURE.md must document the --vision multimodal grading ADR" >&2
+  exit 1
+fi
+
 echo "ALL CHECKS PASSED."

@@ -9,9 +9,12 @@ hostnames, or credentials).
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import sys
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -68,6 +71,11 @@ APP_SPECS: tuple[AppSpec, ...] = (
 
 APP_SPEC_MAP: dict[str, AppSpec] = {spec.name: spec for spec in APP_SPECS}
 
+VISION_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+VISION_DEFAULT_MODEL = "google/gemma-4-31b-it:free"
+VISION_API_KEY_ENV = "OPENROUTER_API_KEY"
+VISION_TIMEOUT_S = 60
+
 
 @dataclass(frozen=True)
 class ResolvedTarget:
@@ -93,6 +101,17 @@ class AppCheckResult:
     console_errors: list[str] = field(default_factory=list)
     page_errors: list[str] = field(default_factory=list)
     screenshot_path: str | None = None
+    error: str | None = None
+
+
+@dataclass
+class VisionVerdict:
+    """Result of vision grading for a single app screenshot."""
+
+    name: str
+    verdict: str
+    summary: str
+    findings: list[dict] = field(default_factory=list)
     error: str | None = None
 
 
@@ -295,6 +314,112 @@ def _default_browser_runner(
 
 RunnerFn = Callable[[Sequence[ResolvedTarget], Path, str, int, str], list[AppCheckResult]]
 
+def _call_vision_grader(
+    screenshot_path: Path,
+    app_name: str,
+    base_url: str,
+    model: str,
+    api_key: str,
+    timeout_s: int = VISION_TIMEOUT_S,
+) -> VisionVerdict:
+    """Send screenshot to OpenAI-compatible vision endpoint and parse verdict."""
+    image_bytes = screenshot_path.read_bytes()
+    image_b64 = base64.b64encode(image_bytes).decode("ascii")
+    data_url = f"data:image/png;base64,{image_b64}"
+
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            "You are a UI quality grader. Look at this screenshot and "
+                            "check for: blank renders, clipped/overlapping text, "
+                            "off-screen primary controls, visible error banners. "
+                            "Respond with strict JSON only: "
+                            '{"verdict": "PASS" or "FAIL", "summary": "...", "findings": [...]}'
+                        ),
+                    },
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                ],
+            }
+        ],
+        "max_tokens": 512,
+    }
+
+    url = base_url.rstrip("/") + "/chat/completions"
+    req = urllib.request.Request(  # noqa: S310  # internal https URL, explicit timeout
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310
+            body = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        return VisionVerdict(
+            name=app_name,
+            verdict="FAIL",
+            summary=f"HTTP {exc.code} from vision endpoint",
+            error=str(exc),
+        )
+    except urllib.error.URLError as exc:
+        return VisionVerdict(
+            name=app_name,
+            verdict="FAIL",
+            summary="Network error calling vision endpoint",
+            error=str(exc),
+        )
+
+    try:
+        data = json.loads(body)
+        content_text = data["choices"][0]["message"]["content"]
+        verdict_data = json.loads(content_text)
+        verdict = str(verdict_data.get("verdict", "FAIL")).upper()
+        summary = str(verdict_data.get("summary", ""))
+        findings = verdict_data.get("findings", [])
+        return VisionVerdict(
+            name=app_name,
+            verdict=verdict if verdict in ("PASS", "FAIL") else "FAIL",
+            summary=summary,
+            findings=findings if isinstance(findings, list) else [],
+        )
+    except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+        return VisionVerdict(
+            name=app_name,
+            verdict="FAIL",
+            summary=f"Malformed vision response: {exc}",
+            error=str(exc),
+        )
+
+
+def _run_vision_grading(
+    results: list[AppCheckResult],
+    base_url: str,
+    model: str,
+    api_key: str,
+) -> list[VisionVerdict]:
+    """Run vision grading on all results that have screenshots."""
+    verdicts: list[VisionVerdict] = []
+    for res in results:
+        if not res.screenshot_path:
+            continue
+        shot = Path(res.screenshot_path)
+        if not shot.is_file():
+            continue
+        verdicts.append(_call_vision_grader(shot, res.name, base_url, model, api_key))
+    return verdicts
+
+
+
 
 def run_verification(
     app_names: Sequence[str],
@@ -305,6 +430,9 @@ def run_verification(
     env: Mapping[str, str] | None = None,
     runner: RunnerFn | None = None,
     timestamp: str | None = None,
+    vision: bool = False,
+    vision_model: str = VISION_DEFAULT_MODEL,
+    vision_base_url: str = VISION_DEFAULT_BASE_URL,
 ) -> dict[str, Any]:
     """Resolve targets and run (or dry-run) headless UI verification."""
     targets = resolve_targets(app_names, env=env)
@@ -330,13 +458,28 @@ def run_verification(
     active_runner = runner or _default_browser_runner
     results = active_runner(targets, output_dir, ts, timeout_ms, wait_until)
     passed = bool(results) and all(r.ok for r in results)
-    return {
+
+    vision_verdicts: list[dict] = []
+    if vision:
+        api_key = (env if env is not None else os.environ).get(VISION_API_KEY_ENV, "").strip()
+        if not api_key:
+            vision_verdicts = [{"error": f"Missing {VISION_API_KEY_ENV} env var"}]
+        else:
+            for v in _run_vision_grading(results, vision_base_url, vision_model, api_key):
+                vision_verdicts.append(asdict(v))
+            if any(v.get("verdict") == "FAIL" for v in vision_verdicts):
+                passed = False
+
+    report: dict[str, Any] = {
         "dry_run": False,
         "timestamp": ts,
         "output_dir": str(output_dir),
         "passed": passed,
         "results": [asdict(r) for r in results],
     }
+    if vision:
+        report["vision"] = vision_verdicts
+    return report
 
 
 def _parse_apps(raw_apps: Sequence[str] | None) -> list[str]:
@@ -391,6 +534,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         dest="json_output",
         help="Emit machine-readable JSON summary.",
     )
+    parser.add_argument(
+        "--vision",
+        action="store_true",
+        help="Enable opt-in multimodal screenshot grading via OpenAI-compatible vision endpoint.",
+    )
+    parser.add_argument(
+        "--vision-model",
+        default=VISION_DEFAULT_MODEL,
+        help=f"Vision model to use (default: {VISION_DEFAULT_MODEL}).",
+    )
+    parser.add_argument(
+        "--vision-base-url",
+        default=VISION_DEFAULT_BASE_URL,
+        help=f"OpenAI-compatible base URL (default: {VISION_DEFAULT_BASE_URL}).",
+    )
     args = parser.parse_args(argv)
 
     app_names = _parse_apps(args.apps)
@@ -401,6 +559,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             timeout_ms=args.timeout_ms,
             wait_until=args.wait_until,
             dry_run=args.dry_run,
+            vision=args.vision,
+            vision_model=args.vision_model,
+            vision_base_url=args.vision_base_url,
         )
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -422,6 +583,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             shot = res.get("screenshot_path") or "(none)"
             print(f"[{status}] {res['name']} ({res['url']}): {detail} | screenshot={shot}")
+
+        if "vision" in report:
+            for v in report["vision"]:
+                if v.get("error"):
+                    print(f"[VISION ERROR] {v['error']}")
+                else:
+                    vstatus = "PASS" if v.get("verdict") == "PASS" else "FAIL"
+                    print(f"[VISION {vstatus}] {v.get('name', '?')}: {v.get('summary', '')}")
 
     return 0 if report["passed"] else 1
 

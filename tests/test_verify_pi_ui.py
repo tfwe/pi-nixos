@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / "scripts" / "verify-pi-ui.py"
@@ -233,6 +235,125 @@ class VerifyPiUiTests(unittest.TestCase):
             )
             self.assertFalse(res_landmark.ok)
             self.assertIn("landmark", res_landmark.error or "")
+
+
+class VisionGradingTests(unittest.TestCase):
+    """Offline tests for opt-in --vision multimodal screenshot grading (Issue #89)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.mkdtemp()
+
+    def _screenshot(self, name: str = "shot.png") -> Path:
+        shot = Path(self._tmp) / name
+        shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+        return shot
+
+    def _env(self) -> dict[str, str]:
+        return {"PI_UI_HERMES_DASHBOARD_URL": "http://pi-example.invalid:9119/"}
+
+    def _runner(self, screenshot: Path):
+        def _run(targets, output_dir, ts, timeout_ms, wait_until):
+            return [
+                verify_pi_ui.AppCheckResult(
+                    name="hermes-dashboard",
+                    url="http://pi-example.invalid:9119/",
+                    ok=True,
+                    screenshot_path=str(screenshot),
+                )
+            ]
+
+        return _run
+
+    def _patch_urlopen(self, body: bytes) -> None:
+        class _Resp:
+            def read(self) -> bytes:
+                return body
+
+            def __enter__(self) -> _Resp:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        patcher = mock.patch.object(
+            verify_pi_ui.urllib.request,
+            "urlopen",
+            lambda req, timeout=None: _Resp(),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _completion_body(self, content: str) -> bytes:
+        return json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+
+    def test_vision_disabled_by_default(self):
+        report = verify_pi_ui.run_verification(
+            app_names=["hermes-dashboard"],
+            output_dir=Path(self._tmp),
+            env=self._env(),
+            runner=self._runner(self._screenshot()),
+        )
+        self.assertNotIn("vision", report)
+        self.assertTrue(report["passed"])
+
+    def test_vision_pass(self):
+        content = json.dumps(
+            {"verdict": "PASS", "summary": "layout ok", "findings": []}
+        )
+        self._patch_urlopen(self._completion_body(content))
+        report = verify_pi_ui.run_verification(
+            app_names=["hermes-dashboard"],
+            output_dir=Path(self._tmp),
+            env={**self._env(), verify_pi_ui.VISION_API_KEY_ENV: "test-dummy-key"},
+            runner=self._runner(self._screenshot()),
+            vision=True,
+        )
+        self.assertIn("vision", report)
+        self.assertEqual(report["vision"][0]["verdict"], "PASS")
+        self.assertTrue(report["passed"])
+
+    def test_vision_fail(self):
+        content = json.dumps(
+            {
+                "verdict": "FAIL",
+                "summary": "blank render",
+                "findings": [{"issue": "blank"}],
+            }
+        )
+        self._patch_urlopen(self._completion_body(content))
+        report = verify_pi_ui.run_verification(
+            app_names=["hermes-dashboard"],
+            output_dir=Path(self._tmp),
+            env={**self._env(), verify_pi_ui.VISION_API_KEY_ENV: "test-dummy-key"},
+            runner=self._runner(self._screenshot()),
+            vision=True,
+        )
+        self.assertEqual(report["vision"][0]["verdict"], "FAIL")
+        self.assertFalse(report["passed"])
+
+    def test_missing_api_key(self):
+        report = verify_pi_ui.run_verification(
+            app_names=["hermes-dashboard"],
+            output_dir=Path(self._tmp),
+            env=self._env(),
+            runner=self._runner(self._screenshot()),
+            vision=True,
+        )
+        self.assertIn("vision", report)
+        self.assertTrue(any("error" in v for v in report["vision"]))
+
+    def test_malformed_response(self):
+        self._patch_urlopen(self._completion_body("not valid json"))
+        report = verify_pi_ui.run_verification(
+            app_names=["hermes-dashboard"],
+            output_dir=Path(self._tmp),
+            env={**self._env(), verify_pi_ui.VISION_API_KEY_ENV: "test-dummy-key"},
+            runner=self._runner(self._screenshot()),
+            vision=True,
+        )
+        self.assertEqual(report["vision"][0]["verdict"], "FAIL")
+        self.assertIsNotNone(report["vision"][0].get("error"))
+
 
 
 if __name__ == "__main__":
