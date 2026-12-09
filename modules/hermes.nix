@@ -441,6 +441,9 @@ in
       WorkingDirectory = "/var/lib/hermes";
       ExecStartPre = [
         "${pkgs.coreutils}/bin/chmod 0750 /var/lib/hermes /var/lib/hermes/skills-mutable"
+        # ADR D-45 (Issue #17): strip legacy world permissions (o-rwx) from top-level
+        # /var/lib/hermes files/dirs so --x traversal ACLs cannot read pre-UMask 0644 files.
+        "${pkgs.findutils}/bin/find /var/lib/hermes -mindepth 1 -maxdepth 1 -not -type l -exec ${pkgs.coreutils}/bin/chmod o-rwx {} +"
       ];
       Environment = [
         "HERMES_HOME=/var/lib/hermes"

@@ -38,6 +38,7 @@ class TestHostIsolationD45(unittest.TestCase):
         self.assertIn("A+ /var/lib/hermes/scripts", hermes)
         self.assertIn("a+ /var/lib/hermes/state - - - - u:comms:rwx", hermes)
         self.assertIn("A+ /var/lib/hermes/skills/productivity", hermes)
+        self.assertIn("chmod o-rwx", hermes)
 
         self.assertNotIn('extraGroups = [ "hermes" ];', comms)
         self.assertNotIn('extraGroups = [ "hermes" ];', memory)
