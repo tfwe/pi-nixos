@@ -1,0 +1,332 @@
+"""Structural NixOS configuration invariant tests (ADR D-48, Issue #9).
+
+Evaluates ``scripts/nix-invariants.nix`` against ``.#nixosConfigurations.pi.config``
+in a single batched ``nix eval --json`` call (or reuses the JSON cached by
+``scripts/check.sh`` via ``PI_NIXOS_EVAL_JSON_FILE``).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+NIX_EXPR_PATH = REPO_ROOT / "scripts" / "nix-invariants.nix"
+
+COMMS_SANDBOX_RW_PATHS: dict[str, list[str]] = {
+    "whatsapp-spike-listener": ["/var/lib/comms/whatsapp-spike"],
+    "digest-board": [
+        "/var/lib/comms/digest-board",
+        "/var/lib/hermes/scripts",
+        "/var/lib/hermes/state",
+    ],
+    "jobsearch-serve": [
+        "/var/lib/jobsearch/jobsearch",
+        "/var/lib/jobsearch/.cache/Tectonic",
+    ],
+    "resume-drive-sync": ["/var/lib/ai-memory"],
+    "hermes-shared-sync": ["/var/lib/hermes-shared"],
+}
+
+EXPECTED_SERVICE_USERS: dict[str, str] = {
+    "supermemory": "aimem",
+    "ai-mem-ingest": "aimem",
+    "ai-mem-publish": "aimem",
+    "skills-mutable-drive-sync": "aimem",
+    "pi-nixos-drive-sync": "aimem",
+    "supermemory-backup": "aimem",
+    "resume-drive-sync": "aimem",
+    "hermes-gateway": "hermes",
+    "hermes-dashboard": "hermes",
+    "hermes-state-snapshot": "hermes",
+    "api-spend-breaker": "hermes",
+    "hermes-trace-eval": "hermes",
+    "whatsapp-spike-listener": "comms",
+    "digest-board": "comms",
+    "jobsearch-serve": "jobsearch",
+    "hermes-shared-sync": "carlo",
+}
+
+
+def _load_nix_eval_json() -> dict[str, Any]:
+    cached = os.environ.get("PI_NIXOS_EVAL_JSON_FILE", "").strip()
+    if cached:
+        path = Path(cached)
+        if not path.is_file():
+            raise AssertionError(f"PI_NIXOS_EVAL_JSON_FILE does not exist: {cached}")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    if os.environ.get("SKIP_NIX_EVAL", "0") == "1":
+        raise unittest.SkipTest("SKIP_NIX_EVAL=1")
+
+    nix_bin = shutil.which("nix")
+    if nix_bin is None:
+        raise unittest.SkipTest("nix binary not available on PATH")
+
+    if not (REPO_ROOT / ".git").exists():
+        raise unittest.SkipTest("not a git checkout; skipping flake nix eval")
+
+    expr = NIX_EXPR_PATH.read_text(encoding="utf-8")
+    proc = subprocess.run(  # noqa: S603 - fixed nix binary and repo-owned Nix expression
+        [
+            nix_bin,
+            "eval",
+            "--json",
+            ".#nixosConfigurations.pi.config",
+            "--apply",
+            expr,
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"nix eval failed ({proc.returncode}):\n{proc.stderr}")
+    return json.loads(proc.stdout)
+
+
+class NixEvalInvariantsTest(unittest.TestCase):
+    cfg: dict[str, Any]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.cfg = _load_nix_eval_json()
+
+    def test_toplevel_and_core_os_invariants(self) -> None:
+        cfg = self.cfg
+        assert isinstance(cfg["toplevel"], str) and cfg["toplevel"].startswith("/nix/store/")
+        assert "root" in cfg["trustedUsers"] and "@wheel" in cfg["trustedUsers"]
+        assert cfg["nixLd"] is True
+        assert cfg["ssdAutoFormat"] is False
+        assert "nofail" in cfg["ssdOptions"]
+        assert cfg["rtlDefaultDeps"] is False
+        assert "usb-storage.quirks=0bda:9210:u" in cfg["kernelParams"]
+
+        udev = cfg["udevExtraRules"]
+        assert 'ATTR{idVendor}=="2109"' in udev and 'ATTR{idProduct}=="3431"' in udev
+        assert 'ATTR{idVendor}=="0bda"' in udev and 'ATTR{idProduct}=="9210"' in udev
+        assert 'ATTR{power/control}="on"' in udev
+
+    def test_network_firewall_and_samba_invariants(self) -> None:
+        cfg = self.cfg
+        assert cfg["sambaOpenFirewall"] is False
+        assert cfg["sambaGlobal"].get("bind interfaces only") != "yes"
+        assert "100.64.0.0/10" in str(cfg["sambaGlobal"].get("hosts allow", ""))
+
+        assert "tailscale0" not in cfg["firewallTrusted"]
+        for port in (445, 2342, 8770, 9119, 9130):
+            assert port in cfg["tailscalePorts"], f"port {port} missing from tailscale0"
+        assert "--netfilter-mode=nodivert" in cfg["tailscaleFlags"]
+
+    def test_system_packages_cli_and_no_browsers(self) -> None:
+        pkg_names = [str(name) for name in self.cfg["systemPackageNames"]]
+        assert any("local-llm-status" in name for name in pkg_names)
+        forbidden = ("playwright", "chromium", "google-chrome", "puppeteer")
+        for name in pkg_names:
+            lowered = name.lower()
+            for bad in forbidden:
+                assert bad not in lowered, f"forbidden browser package in Pi closure: {name}"
+
+    def test_service_users_and_group_isolation(self) -> None:
+        users = self.cfg["users"]
+        for acct in ("hermes", "aimem", "comms", "jobsearch", "photoprism"):
+            assert users[acct]["isSystemUser"] is True, f"{acct} must be a system user"
+
+        assert self.cfg["hasHermesSharedGroup"] is True
+        for acct in ("comms", "jobsearch", "aimem"):
+            assert "hermes" not in users[acct]["extraGroups"], (
+                f"{acct} must not be in supplementary group hermes"
+            )
+        assert "hermes-shared" in users["jobsearch"]["extraGroups"]
+        assert "hermes-shared" in users["aimem"]["extraGroups"]
+
+        for unit, expected_user in EXPECTED_SERVICE_USERS.items():
+            actual = self.cfg["serviceUsers"][unit]
+            assert actual == expected_user, f"{unit} User={actual!r}, expected {expected_user!r}"
+
+    def test_sops_templates_and_permissions(self) -> None:
+        sops = self.cfg["sops"]
+        assert sops["smMachineIdOwner"] == "aimem"
+        assert sops["smServerEnvMode"] == "0600"
+        assert sops["smClientEnvMode"] == "0440"
+        assert "SUPERMEMORY_CONTAINER_TAG=drive-ai-memory" in sops["smClientEnvContent"]
+
+        hse = sops["hermesSupermemoryEnv"]
+        assert (hse["owner"], hse["group"], hse["mode"]) == ("root", "root", "0400")
+
+        assert sops["localLlmStatusEnv"]["group"] == "hermes"
+        assert sops["localLlmStatusEnv"]["mode"] == "0440"
+        assert sops["wakePcEnv"]["group"] == "hermes"
+        assert sops["wakePcEnv"]["mode"] == "0440"
+
+        hc = sops["hermesConfigYaml"]
+        for required in (
+            "file_read_max_chars: 20000",
+            "max_bytes: 12000",
+            "creation_nudge_interval: 0",
+            "max_tokens: 16384",
+            "request_timeout_seconds: 120",
+        ):
+            assert required in hc, f"hermes-config.yaml missing {required!r}"
+        for retired in (
+            "writer-route-gate",
+            "claim-gate-hook",
+            "openai-main/gpt-6-luna",
+            "claude-opus-5-5-medium",
+        ):
+            assert retired not in hc, f"retired setting {retired!r} in hermes-config.yaml"
+
+    def test_supermemory_and_drive_mirrors(self) -> None:
+        sm = self.cfg["supermemory"]
+        assert sm["timeoutStop"] == 60
+        assert any(":/etc/machine-id" in p for p in sm["bindReadOnlyPaths"])
+
+        bk_env = self.cfg["supermemoryBackupEnv"]
+        assert any("SUPERMEMORY_BACKUP_SOPS_YAML=" in str(e) for e in bk_env)
+
+        dm = self.cfg["driveMirrors"]
+        for key in ("skillsMutableExecStart", "piNixosExecStart"):
+            cmd = dm[key]
+            assert "ai-mem-repo-sync-drive.py" in cmd
+            assert "rclone" not in cmd
+            assert "AI-Memory" not in cmd
+        assert dm["skillsMutableTimerUnit"] == "skills-mutable-drive-sync.service"
+        assert dm["piNixosTimerUnit"] == "pi-nixos-drive-sync.service"
+
+    def test_hermes_services_sandboxing_and_bindings(self) -> None:
+        for unit in ("hermes-gateway", "hermes-dashboard"):
+            svc = self.cfg["hermes"][unit]
+            assert svc["user"] == "hermes"
+            assert svc["noNewPrivs"] is True
+            assert svc["umask"] == "0027"
+            assert svc["protectSystem"] == "strict"
+            assert svc["protectHome"] is True
+            assert svc["privateTmp"] is True
+            assert svc["readWritePaths"] == ["/var/lib/hermes"]
+            assert svc["readOnlyPaths"] == ["/var/lib/hermes-shared", "/etc/host-manifest.md"]
+            assert not any(p.lstrip("-").startswith("/home/") for p in svc["envFiles"])
+            assert "HERMES_MANAGED=nixos" in svc["environment"]
+            assert "HERMES_HOME_MODE=0750" in svc["environment"]
+            assert "supermemory.service" in svc["after"]
+
+        hd_exec = self.cfg["hermes"]["hermes-dashboard"]["execStart"]
+        assert "0.0.0.0" not in hd_exec and "HERMES_DASHBOARD_HOST" in hd_exec  # noqa: S104
+        assert self.cfg["hermesHomePermsPath"] == "/var/lib/hermes"
+
+    def test_watchdogs_snapshot_spend_breaker_and_trace_eval(self) -> None:
+        wd = self.cfg["watchdogs"]
+        assert wd["hasAntigravityDaemon"] is True
+        assert wd["hasWatchdogAlert"] is True
+        assert "watchdog-alert@%n.service" in wd["watchdogOnFailure"]
+
+        snap = wd["snapshot"]
+        assert (snap["user"], snap["group"], snap["umask"]) == ("hermes", "hermes", "0027")
+        assert snap["noNewPrivs"] is True
+        assert "watchdog-alert@%n.service" in snap["onFailure"]
+        assert "hermes-state-snapshot.py" in snap["execStart"]
+        assert "multi-user.target" in snap["pathWantedBy"]
+        assert snap["pathChanged"] == "/var/lib/hermes/skills-mutable"
+        assert snap["pathUnit"] == "hermes-state-snapshot.service"
+        assert snap["pathTriggerInterval"] == "30s"
+        assert snap["pathTriggerBurst"] == 3
+        assert "timers.target" in snap["timerWantedBy"]
+        assert snap["timerUnit"] == "hermes-state-snapshot.service"
+
+        sb = wd["spendBreaker"]
+        assert (sb["user"], sb["group"], sb["umask"]) == ("hermes", "hermes", "0027")
+        assert sb["noNewPrivs"] is True
+        assert "watchdog-alert@%n.service" in sb["onFailure"]
+        assert any(c.startswith("telegram_chat_id:") for c in sb["creds"])
+        assert any(c.startswith("supermemory_openai_api_key:") for c in sb["creds"])
+
+        te = wd["traceEval"]
+        assert (te["user"], te["group"], te["umask"]) == ("hermes", "hermes", "0027")
+        assert te["noNewPrivs"] is True
+        assert te["protectSystem"] == "strict"
+        assert te["protectHome"] is True
+        assert te["privateTmp"] is True
+        assert te["readWritePaths"] == ["/var/lib/hermes"]
+        assert "watchdog-alert@%n.service" in te["onFailure"]
+        for arg in (
+            "--require-traces",
+            "--strict",
+            "--since-hours 24",
+            "--state-db /var/lib/hermes/state.db",
+            "--output-dir /var/lib/hermes/state/eval-scorecards",
+            "--trend-days 7 --fail-on-regression",
+        ):
+            assert arg in te["execStart"], f"hermes-trace-eval missing {arg!r}"
+        assert "timers.target" in te["timerWantedBy"]
+        assert te["timerUnit"] == "hermes-trace-eval.service"
+
+    def test_comms_sandboxing_read_only_locks_and_photoprism(self) -> None:
+        comms = self.cfg["commsSandbox"]
+        for unit, rw in COMMS_SANDBOX_RW_PATHS.items():
+            c = comms[unit]
+            assert c["protectSystem"] == "strict"
+            if unit == "hermes-shared-sync":
+                assert c["protectHome"] == "read-only"
+                assert c["group"] == "hermes-shared"
+            else:
+                assert c["protectHome"] is True
+            for flag in (
+                "privateTmp",
+                "privateDevices",
+                "noNewPrivileges",
+                "protectKernelTunables",
+                "protectKernelModules",
+                "protectControlGroups",
+                "lockPersonality",
+                "restrictSUIDSGID",
+            ):
+                assert c[flag] is True, f"{unit} {flag} must be true"
+            assert c["readWritePaths"] == rw, f"{unit} ReadWritePaths={c['readWritePaths']}"
+
+        wa_env = comms["whatsapp-spike-listener"]["environment"]
+        assert "WHATSAPP_READ_ONLY=1" in wa_env
+        assert "ARM_READ_ONLY_GUARD=1" in wa_env
+        assert "HERMES_HOME=/var/lib/comms/whatsapp-spike" in wa_env
+        assert "WHATSAPP_READ_ONLY=0" not in wa_env
+
+        db_env = comms["digest-board"]["environment"]
+        assert "GMAIL_MODE=draft-only" in db_env
+        assert "WHATSAPP_READ_ONLY=1" in db_env
+        assert "GMAIL_MODE=send" not in db_env
+        assert "/var/lib/hermes" not in comms["digest-board"]["readWritePaths"]
+
+        js_exec = comms["jobsearch-serve"]["execStart"]
+        assert "0.0.0.0" not in js_exec and "JOBSEARCH_HOST" in js_exec  # noqa: S104
+
+        pp = self.cfg["photoprism"]
+        assert pp["dynamicUser"] is False
+        assert pp["hostEnv"] is None
+        assert any("photoprism.env" in str(p) for p in pp["envFiles"])
+        assert "tailscaled.service" in pp["after"]
+
+    def test_tmpfiles_rules_invariants(self) -> None:
+        rules = [str(r) for r in self.cfg["tmpfilesRules"]]
+        for exact in (
+            "d /var/lib/hermes/state/tasks 0750 hermes hermes 14d",
+            "d /var/lib/hermes/state/eval-scorecards 0750 hermes hermes 30d",
+            "z /var/lib/hermes 0750 hermes hermes -",
+            "e /var/lib/hermes/cache/pruned 0750 hermes hermes 2d",
+            "e /var/lib/hermes/cache/terminal-output 0750 hermes hermes 2d",
+            "d /var/lib/jobsearch/.cache/Tectonic 0755 jobsearch jobsearch -",
+            "d /var/lib/comms/whatsapp-spike/state 0750 comms comms -",
+        ):
+            assert exact in rules, f"missing tmpfiles rule: {exact}"
+        for prefix in ("L+ /var/lib/hermes/.ignore ", "L+ /var/lib/hermes/.managed "):
+            assert any(r.startswith(prefix) for r in rules), f"missing tmpfiles prefix: {prefix}"
+        bad_777 = [r for r in rules if re.search(r"(?:0777|\s777\s)", r)]
+        assert not bad_777, f"world-writable tmpfiles rule found: {bad_777}"
+
+
+if __name__ == "__main__":
+    unittest.main()

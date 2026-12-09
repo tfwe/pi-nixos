@@ -1,0 +1,200 @@
+cfg:
+let
+  commsUnits = [
+    "whatsapp-spike-listener"
+    "digest-board"
+    "jobsearch-serve"
+    "resume-drive-sync"
+    "hermes-shared-sync"
+  ];
+  serviceUsers = [
+    "supermemory"
+    "ai-mem-ingest"
+    "ai-mem-publish"
+    "skills-mutable-drive-sync"
+    "pi-nixos-drive-sync"
+    "supermemory-backup"
+    "hermes-gateway"
+    "hermes-dashboard"
+    "hermes-state-snapshot"
+    "api-spend-breaker"
+    "hermes-trace-eval"
+    "whatsapp-spike-listener"
+    "digest-board"
+    "jobsearch-serve"
+    "resume-drive-sync"
+    "hermes-shared-sync"
+  ];
+  systemUserNames = [
+    "hermes"
+    "aimem"
+    "comms"
+    "jobsearch"
+    "photoprism"
+  ];
+in
+{
+  toplevel = cfg.system.build.toplevel.drvPath;
+  trustedUsers = cfg.nix.settings.trusted-users;
+  nixLd = cfg.programs.nix-ld.enable;
+  kernelParams = cfg.boot.kernelParams;
+  udevExtraRules = cfg.services.udev.extraRules;
+
+  ssdAutoFormat = cfg.fileSystems."/mnt/ssd".autoFormat;
+  ssdOptions = cfg.fileSystems."/mnt/ssd".options;
+  rtlDefaultDeps = cfg.systemd.services.rtl9210-usb-reset.unitConfig.DefaultDependencies;
+
+  sambaOpenFirewall = cfg.services.samba.openFirewall;
+  sambaGlobal = cfg.services.samba.settings.global;
+
+  firewallTrusted = cfg.networking.firewall.trustedInterfaces;
+  tailscalePorts = cfg.networking.firewall.interfaces.tailscale0.allowedTCPPorts;
+  tailscaleFlags = cfg.services.tailscale.extraSetFlags;
+
+  systemPackageNames = map (p: p.pname or p.name or "") cfg.environment.systemPackages;
+
+  users = builtins.listToAttrs (
+    map (name: {
+      inherit name;
+      value = {
+        inherit (cfg.users.users.${name}) isSystemUser extraGroups;
+      };
+    }) systemUserNames
+  );
+  hasHermesSharedGroup = cfg.users.groups ? hermes-shared;
+
+  sops = {
+    smMachineIdOwner = cfg.sops.secrets.supermemory_legacy_machine_id.owner;
+    smServerEnvMode = cfg.sops.templates."supermemory-server.env".mode;
+    smClientEnvMode = cfg.sops.templates."supermemory-client.env".mode;
+    smClientEnvContent = cfg.sops.templates."supermemory-client.env".content;
+    hermesSupermemoryEnv = {
+      inherit (cfg.sops.templates."hermes-supermemory.env") owner group mode;
+    };
+    hermesConfigYaml = cfg.sops.templates."hermes-config.yaml".content;
+    localLlmStatusEnv = {
+      inherit (cfg.sops.templates."local-llm-status.env") group mode;
+    };
+    wakePcEnv = {
+      inherit (cfg.sops.templates."wake-pc.env") group mode;
+    };
+  };
+
+  serviceUsers = builtins.listToAttrs (
+    map (name: {
+      inherit name;
+      value = cfg.systemd.services.${name}.serviceConfig.User or null;
+    }) serviceUsers
+  );
+
+  supermemory = {
+    timeoutStop = cfg.systemd.services.supermemory.serviceConfig.TimeoutStopSec;
+    bindReadOnlyPaths = cfg.systemd.services.supermemory.serviceConfig.BindReadOnlyPaths or [ ];
+  };
+
+  supermemoryBackupEnv = cfg.systemd.services.supermemory-backup.serviceConfig.Environment or [ ];
+
+  driveMirrors = {
+    skillsMutableExecStart = cfg.systemd.services.skills-mutable-drive-sync.serviceConfig.ExecStart;
+    skillsMutableTimerUnit = cfg.systemd.timers.skills-mutable-drive-sync.timerConfig.Unit;
+    piNixosExecStart = cfg.systemd.services.pi-nixos-drive-sync.serviceConfig.ExecStart;
+    piNixosTimerUnit = cfg.systemd.timers.pi-nixos-drive-sync.timerConfig.Unit;
+  };
+
+  hermes = builtins.listToAttrs (
+    map (name: {
+      inherit name;
+      value = {
+        inherit (cfg.systemd.services.${name}) after;
+        user = cfg.systemd.services.${name}.serviceConfig.User;
+        noNewPrivs = cfg.systemd.services.${name}.serviceConfig.NoNewPrivileges;
+        umask = cfg.systemd.services.${name}.serviceConfig.UMask;
+        protectSystem = cfg.systemd.services.${name}.serviceConfig.ProtectSystem;
+        protectHome = cfg.systemd.services.${name}.serviceConfig.ProtectHome;
+        privateTmp = cfg.systemd.services.${name}.serviceConfig.PrivateTmp;
+        readWritePaths = cfg.systemd.services.${name}.serviceConfig.ReadWritePaths;
+        readOnlyPaths = cfg.systemd.services.${name}.serviceConfig.ReadOnlyPaths;
+        envFiles = cfg.systemd.services.${name}.serviceConfig.EnvironmentFile;
+        environment = cfg.systemd.services.${name}.serviceConfig.Environment or [ ];
+        execStart = cfg.systemd.services.${name}.serviceConfig.ExecStart;
+      };
+    }) [ "hermes-gateway" "hermes-dashboard" ]
+  );
+  hermesHomePermsPath = cfg.systemd.paths.hermes-home-perms.pathConfig.PathChanged;
+
+  watchdogs = {
+    hasAntigravityDaemon = cfg.systemd.services ? antigravity-cli-daemon;
+    hasWatchdogAlert = cfg.systemd.services ? "watchdog-alert@";
+    watchdogOnFailure = cfg.systemd.services.hermes-watchdog.unitConfig.OnFailure;
+    snapshot = {
+      user = cfg.systemd.services.hermes-state-snapshot.serviceConfig.User;
+      group = cfg.systemd.services.hermes-state-snapshot.serviceConfig.Group;
+      umask = cfg.systemd.services.hermes-state-snapshot.serviceConfig.UMask;
+      noNewPrivs = cfg.systemd.services.hermes-state-snapshot.serviceConfig.NoNewPrivileges;
+      onFailure = cfg.systemd.services.hermes-state-snapshot.unitConfig.OnFailure;
+      execStart = cfg.systemd.services.hermes-state-snapshot.serviceConfig.ExecStart;
+      pathWantedBy = cfg.systemd.paths.hermes-state-snapshot.wantedBy;
+      pathChanged = cfg.systemd.paths.hermes-state-snapshot.pathConfig.PathChanged;
+      pathUnit = cfg.systemd.paths.hermes-state-snapshot.pathConfig.Unit;
+      pathTriggerInterval = cfg.systemd.paths.hermes-state-snapshot.pathConfig.TriggerLimitIntervalSec;
+      pathTriggerBurst = cfg.systemd.paths.hermes-state-snapshot.pathConfig.TriggerLimitBurst;
+      timerWantedBy = cfg.systemd.timers.hermes-state-snapshot.wantedBy;
+      timerUnit = cfg.systemd.timers.hermes-state-snapshot.timerConfig.Unit;
+    };
+    spendBreaker = {
+      user = cfg.systemd.services.api-spend-breaker.serviceConfig.User;
+      group = cfg.systemd.services.api-spend-breaker.serviceConfig.Group;
+      umask = cfg.systemd.services.api-spend-breaker.serviceConfig.UMask;
+      noNewPrivs = cfg.systemd.services.api-spend-breaker.serviceConfig.NoNewPrivileges;
+      onFailure = cfg.systemd.services.api-spend-breaker.unitConfig.OnFailure;
+      creds = cfg.systemd.services.api-spend-breaker.serviceConfig.LoadCredential;
+      execStart = cfg.systemd.services.api-spend-breaker.serviceConfig.ExecStart;
+    };
+    traceEval = {
+      user = cfg.systemd.services.hermes-trace-eval.serviceConfig.User;
+      group = cfg.systemd.services.hermes-trace-eval.serviceConfig.Group;
+      umask = cfg.systemd.services.hermes-trace-eval.serviceConfig.UMask;
+      noNewPrivs = cfg.systemd.services.hermes-trace-eval.serviceConfig.NoNewPrivileges;
+      protectSystem = cfg.systemd.services.hermes-trace-eval.serviceConfig.ProtectSystem;
+      protectHome = cfg.systemd.services.hermes-trace-eval.serviceConfig.ProtectHome;
+      privateTmp = cfg.systemd.services.hermes-trace-eval.serviceConfig.PrivateTmp;
+      readWritePaths = cfg.systemd.services.hermes-trace-eval.serviceConfig.ReadWritePaths;
+      onFailure = cfg.systemd.services.hermes-trace-eval.unitConfig.OnFailure;
+      execStart = cfg.systemd.services.hermes-trace-eval.serviceConfig.ExecStart;
+      timerWantedBy = cfg.systemd.timers.hermes-trace-eval.wantedBy;
+      timerUnit = cfg.systemd.timers.hermes-trace-eval.timerConfig.Unit;
+    };
+  };
+
+  commsSandbox = builtins.listToAttrs (
+    map (name: {
+      inherit name;
+      value = {
+        user = cfg.systemd.services.${name}.serviceConfig.User;
+        group = cfg.systemd.services.${name}.serviceConfig.Group or null;
+        protectSystem = cfg.systemd.services.${name}.serviceConfig.ProtectSystem;
+        protectHome = cfg.systemd.services.${name}.serviceConfig.ProtectHome;
+        privateTmp = cfg.systemd.services.${name}.serviceConfig.PrivateTmp;
+        privateDevices = cfg.systemd.services.${name}.serviceConfig.PrivateDevices;
+        noNewPrivileges = cfg.systemd.services.${name}.serviceConfig.NoNewPrivileges;
+        protectKernelTunables = cfg.systemd.services.${name}.serviceConfig.ProtectKernelTunables;
+        protectKernelModules = cfg.systemd.services.${name}.serviceConfig.ProtectKernelModules;
+        protectControlGroups = cfg.systemd.services.${name}.serviceConfig.ProtectControlGroups;
+        lockPersonality = cfg.systemd.services.${name}.serviceConfig.LockPersonality;
+        restrictSUIDSGID = cfg.systemd.services.${name}.serviceConfig.RestrictSUIDSGID;
+        readWritePaths = cfg.systemd.services.${name}.serviceConfig.ReadWritePaths;
+        environment = cfg.systemd.services.${name}.serviceConfig.Environment or [ ];
+        execStart = cfg.systemd.services.${name}.serviceConfig.ExecStart or "";
+      };
+    }) commsUnits
+  );
+
+  photoprism = {
+    inherit (cfg.systemd.services.photoprism) after;
+    dynamicUser = cfg.systemd.services.photoprism.serviceConfig.DynamicUser;
+    hostEnv = cfg.systemd.services.photoprism.environment.PHOTOPRISM_HTTP_HOST or null;
+    envFiles = cfg.systemd.services.photoprism.serviceConfig.EnvironmentFile or [ ];
+  };
+
+  tmpfilesRules = cfg.systemd.tmpfiles.rules;
+}
