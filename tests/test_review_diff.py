@@ -600,5 +600,138 @@ class SemanticReviewConfigTests(unittest.TestCase):
         self.assertIn("continue-on-error: true", ci_yml)
 
 
+
+class SemanticReviewFallbackTests(unittest.TestCase):
+    """Verify transient 429/5xx model fallback and non-retryable 401 fail-fast."""
+
+    def _run_with_sequence_server(
+        self,
+        repo: Path,
+        responses: list[tuple[int, dict[str, object]]],
+        extra_args: tuple[str, ...] = (),
+    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        import http.server
+        import threading
+
+        requested_models: list[str] = []
+        idx = {"n": 0}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length).decode("utf-8")
+                body = json.loads(raw)
+                requested_models.append(str(body.get("model", "")))
+                pos = min(idx["n"], len(responses) - 1)
+                idx["n"] += 1
+                status, payload = responses[pos]
+                encoded = json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            env = dict(os.environ)
+            env["OPENROUTER_API_KEY"] = "test-key"
+            proc = subprocess.run(  # noqa: S603 - repo-owned test script
+                [
+                    str(REVIEW_SCRIPT),
+                    "--repo",
+                    str(repo),
+                    "--base",
+                    "main",
+                    "--head",
+                    "HEAD",
+                    "--semantic",
+                    "--base-url",
+                    f"http://127.0.0.1:{port}/v1",
+                    "--format",
+                    "json",
+                    *extra_args,
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+        return proc, requested_models
+
+    def test_default_fallback_models_include_free_and_haiku(self) -> None:
+        script = (REPO_ROOT / "scripts" / "review-diff.sh").read_text(encoding="utf-8")
+        self.assertIn('"openrouter/free"', script)
+        self.assertIn('"anthropic/claude-haiku-5.5"', script)
+
+    def test_semantic_falls_back_on_429_to_paid_floor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "README.md").write_text("Fallback test\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "docs")
+
+            pass_content = json.dumps({"verdict": "PASS", "summary": "Clean diff.", "findings": []})
+            proc, models = self._run_with_sequence_server(
+                repo,
+                [
+                    (429, {"error": {"message": "rate limited", "code": 429}}),
+                    (503, {"error": {"message": "upstream unavailable", "code": 503}}),
+                    (200, {"choices": [{"message": {"content": pass_content}}]}),
+                ],
+                extra_args=(
+                    "--model",
+                    "google/gemma-4-31b-it:free",
+                    "--fallback-models",
+                    "openrouter/free,anthropic/claude-haiku-5.5",
+                ),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(
+                models,
+                [
+                    "google/gemma-4-31b-it:free",
+                    "openrouter/free",
+                    "anthropic/claude-haiku-5.5",
+                ],
+            )
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["verdict"], "PASS")
+            self.assertEqual(payload["model_used"], "anthropic/claude-haiku-5.5")
+
+    def test_semantic_does_not_fallback_on_401(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "README.md").write_text("Auth failure test\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "docs")
+
+            proc, models = self._run_with_sequence_server(
+                repo,
+                [(401, {"error": {"message": "unauthorized", "code": 401}})],
+                extra_args=(
+                    "--model",
+                    "google/gemma-4-31b-it:free",
+                    "--fallback-models",
+                    "openrouter/free,anthropic/claude-haiku-5.5",
+                ),
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(models, ["google/gemma-4-31b-it:free"])
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["verdict"], "ERROR")
+
 if __name__ == "__main__":
     unittest.main()
