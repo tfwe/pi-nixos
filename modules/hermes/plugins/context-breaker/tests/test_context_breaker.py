@@ -253,7 +253,7 @@ class ContextBreakerTests(unittest.TestCase):
 
         # :free and local models are allowed.
         for allowed in (
-            "upstage/solar-mini4:free",
+            "nvidia/nemotron-3-ultra-550b-a55b:free",
             "google/gemma-4-31b-it:free",
             "qwen4-35b-a3b-balanced",
             "ternary-bonsai-2-9b",
