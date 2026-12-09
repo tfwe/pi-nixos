@@ -45,7 +45,7 @@
 python3 scripts/bench-hermes-golden.py --dry-run --strict
 # Committed Tier-2-safe baselines live in tests/baselines/ (live runs record base_url; keep it loopback)
 python3 scripts/bench-hermes-golden.py --base-url http://127.0.0.1:8081/v1 --model qwen4-35b-a3b-gsq-rco-iq3_xxs --timeout 120 --output tests/baselines/qwen4-35b-a3b-gsq-rco-iq3_xxs.json --strict
-python3 scripts/bench-hermes-golden.py --base-url https://openrouter.ai/api/v1 --model upstage/solar-mini4:free --baseline /tmp/baseline.json --output /tmp/candidate.json --strict
+python3 scripts/bench-hermes-golden.py --base-url https://openrouter.ai/api/v1 --model openai/gpt-oss-20b --baseline /tmp/baseline.json --output /tmp/candidate.json --strict
 
 # Pi web UI headless-browser smoke & screenshot check (WSL2/PC only, runtime env vars)
 PI_UI_HOST=<pi-tailnet-host> PI_UI_HERMES_USER=<user> PI_UI_HERMES_PASS=<pass> python3 scripts/verify-pi-ui.py

@@ -47,7 +47,7 @@ _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 _LOCAL_API_KEYS = frozenset({"not-needed", "strata-local"})
 _FALLBACK_GUIDANCE = (
     "google/gemma-4-31b-it:free, particle-ai/particle-1:free, "
-    "nvidia/nemotron-3-ultra-550b-a55b:free, upstage/solar-mini4:free, "
+    "nvidia/nemotron-3-ultra-550b-a55b:free, "
     "lmstudio-local, llm-arbiter"
 )
 CHUNKED_WRITE_GUIDANCE = (

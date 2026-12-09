@@ -219,7 +219,7 @@ in
       isolation: in_process
 
     model:
-      default: upstage/solar-mini4:free
+      default: nvidia/nemotron-3-ultra-550b-a55b:free
       provider: nous
       base_url: https://inference-api.nousresearch.com/v1
       api_mode: chat_completions
