@@ -18,7 +18,6 @@ from typing import Any
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "google/gemma-4-31b-it:free"
 DEFAULT_FALLBACK_MODELS: tuple[str, ...] = (
-    "openrouter/free",
     "anthropic/claude-haiku-5.5",
 )
 RETRYABLE_HTTP_CODES: frozenset[int] = frozenset({429, 502, 503, 504})
@@ -284,12 +283,15 @@ def _call_semantic_reviewer(
         data = json.loads(body)
         content = data["choices"][0]["message"]["content"]
     except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
-        raise RuntimeError(f"Malformed chat/completions payload: {exc}") from exc
+        raise _RetryableReviewerError(f"Malformed chat/completions payload (model={model}): {exc}") from exc
 
     if not isinstance(content, str) or not content.strip():
-        raise RuntimeError("Reviewer returned empty message content")
+        raise _RetryableReviewerError(f"Reviewer returned empty message content (model={model})")
 
-    return _parse_semantic_verdict(content)
+    try:
+        return _parse_semantic_verdict(content)
+    except ValueError as exc:
+        raise _RetryableReviewerError(f"Unparseable reviewer JSON (model={model}): {exc}") from exc
 
 
 RETRY_POLICY: dict[str, Any] = {
