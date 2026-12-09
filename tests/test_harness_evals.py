@@ -118,7 +118,7 @@ class DispatchEnvelopeBehavioralEvals(unittest.TestCase):
         self.assertIsNotNone(res_soft)
         self.assertIn("PATHS:", res_soft["message"])
 
-        hard_oversized = _valid_brief(facts="y" * 245_000, paths="/tmp/corpus.txt")
+        hard_oversized = _valid_brief(facts="y" * 245_000, paths="/tmp/corpus.txt")  # noqa: S108  # fake path literal in unit test
         res_hard = gate.validate_dispatch(
             "delegate_task",
             {"tasks": [{"goal": hard_oversized, "option": "researcher"}]},
@@ -220,7 +220,7 @@ class CrossFileContractEvals(unittest.TestCase):
 
 class TraceGraderFixtureEvals(unittest.TestCase):
     def _run_grader(self, log_dir: Path, *extra_args: str) -> tuple[int, dict]:
-        proc = subprocess.run(
+        proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
             [sys.executable, str(EVAL_SCRIPT), "--log-dir", str(log_dir), "--strict", "--json", *extra_args],
             capture_output=True,
             text=True,

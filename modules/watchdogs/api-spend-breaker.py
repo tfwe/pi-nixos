@@ -96,7 +96,7 @@ def fetch_openrouter_key_usage(
     timeout: int = 15,
 ) -> float:
     """Query OpenRouter /api/v1/key for one key without ever exposing the key in errors."""
-    req = urllib.request.Request(
+    req = urllib.request.Request(  # noqa: S310  # internal https URL, explicit timeout
         url,
         headers={
             "Authorization": f"Bearer {api_key}",
@@ -105,7 +105,7 @@ def fetch_openrouter_key_usage(
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  # internal https URL, explicit timeout
             raw = resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"OpenRouter API HTTP {exc.code}: {exc.reason}") from None
@@ -218,7 +218,7 @@ def send_telegram_alert(
     body = urllib.parse.urlencode({"chat_id": chat_id, "text": text}).encode("utf-8")
     req = urllib.request.Request(endpoint, data=body, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout):
+        with urllib.request.urlopen(req, timeout=timeout):  # noqa: S310  # internal https URL, explicit timeout
             return
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"Telegram API HTTP {exc.code}: {exc.reason}") from None

@@ -807,4 +807,18 @@ if ! grep -q 'D-35' ARCHITECTURE.md; then
 fi
 python3 scripts/bench-hermes-golden.py --dry-run --strict >/dev/null
 
+# [ratchet D-36] Ruff flake8-bandit (S) SAST rules enabled repo-wide, test S101 scoped (Issue #101)
+if ! grep -qE 'select = .*"S"' ruff.toml; then
+  echo "FAIL (D-36): ruff.toml [lint].select must include \"S\" (flake8-bandit SAST)" >&2
+  exit 1
+fi
+if ! grep -q 'S101' ruff.toml; then
+  echo "FAIL (D-36): ruff.toml must scope S101 asserts to test files via [lint.per-file-ignores]" >&2
+  exit 1
+fi
+if ! grep -q 'D-36' ARCHITECTURE.md; then
+  echo "FAIL (D-36): ARCHITECTURE.md must document the Ruff S SAST ADR" >&2
+  exit 1
+fi
+
 echo "ALL CHECKS PASSED."

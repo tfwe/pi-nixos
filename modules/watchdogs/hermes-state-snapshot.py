@@ -74,7 +74,7 @@ def run_git(
     git_bin: str = "git",
 ) -> subprocess.CompletedProcess[str]:
     """Execute a git command against repo, raising CalledProcessError on failure."""
-    return subprocess.run(
+    return subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
         [git_bin, "-C", str(repo), *args],
         capture_output=True,
         text=True,
@@ -86,7 +86,7 @@ def _git_identity_args(repo: Path, *, git_bin: str) -> list[str]:
     """Return fallback -c identity flags only when git user.name/email are unset."""
     args: list[str] = []
     for key, fallback in (("user.name", "Hermes Pi"), ("user.email", "hermes@pi.local")):
-        proc = subprocess.run(
+        proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
             [git_bin, "-C", str(repo), "config", "--get", key],
             capture_output=True,
             text=True,
@@ -112,7 +112,7 @@ def get_changed_files(
     git_bin: str = "git",
 ) -> tuple[list[str], list[Path]]:
     """Return (all_dirty_rel_paths, lint_candidate_abs_paths) from git status --porcelain -z."""
-    proc = subprocess.run(
+    proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
         [git_bin, "-C", str(repo), "status", "--porcelain", "-z", "--untracked-files=all"],
         capture_output=True,
         text=False,

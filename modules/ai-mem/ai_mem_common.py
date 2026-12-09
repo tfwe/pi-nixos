@@ -71,7 +71,7 @@ def run_gog(
     """Run gog with --no-input and DEVNULL stdin, optionally parsing JSON stdout."""
     cmd = [GOG_BIN, *args, "--no-input"]
     proc_env = env if env is not None else build_gog_env()
-    proc = subprocess.run(
+    proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
         cmd,
         env=proc_env,
         stdin=subprocess.DEVNULL,

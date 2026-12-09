@@ -1,4 +1,4 @@
-# Ruff configuration for pi-nixos (Issue #77)
+# Ruff configuration for pi-nixos (Issue #77, Issue #101)
 # Excludes vendored upstream plugin modules/hermes/plugins/advanced-delegation.
 target-version = "py312"
 exclude = [
@@ -6,7 +6,12 @@ exclude = [
 ]
 
 [lint]
-select = ["E4", "E7", "E9", "F", "W", "B", "I", "UP", "SIM", "PIE"]
+select = ["E4", "E7", "E9", "F", "W", "B", "I", "UP", "SIM", "PIE", "S"]
 ignore = [
   # RUF100 is not enabled here; keep E402/A002 noqa comments if needed, or clean them up.
 ]
+
+[lint.per-file-ignores]
+# S101 (assert) is the standard test idiom; restrict it to test files only.
+"tests/**" = ["S101"]
+"**/tests/**" = ["S101"]

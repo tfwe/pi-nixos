@@ -17,8 +17,8 @@ REVIEW_SCRIPT = REPO_ROOT / "scripts" / "review-diff.sh"
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-C", str(repo), *args],
+    return subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
+        ["git", "-C", str(repo), *args],  # noqa: S607  # fixed system binary resolved on PATH
         capture_output=True,
         text=True,
         check=True,
@@ -56,7 +56,7 @@ class ReviewDiffTests(unittest.TestCase):
                     env.pop(k, None)
                 else:
                     env[k] = v
-        return subprocess.run(
+        return subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
             [str(REVIEW_SCRIPT), *args],
             capture_output=True,
             text=True,

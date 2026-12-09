@@ -63,7 +63,7 @@ class GoldenBenchmarkTests(unittest.TestCase):
     def test_dry_run_cli_passes_all_cases_and_writes_scorecard(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out_path = Path(tmp) / "scorecards" / "dry.json"
-            proc = subprocess.run(
+            proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
                 [
                     sys.executable,
                     str(BENCH_SCRIPT),
@@ -277,7 +277,7 @@ class GoldenBenchmarkTests(unittest.TestCase):
             bad_cases = tmp_path / "bad_cases.json"
             bad_cases.write_text(json.dumps(suite), encoding="utf-8")
 
-            proc_reg = subprocess.run(
+            proc_reg = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
                 [
                     sys.executable,
                     str(BENCH_SCRIPT),
@@ -347,7 +347,7 @@ class GoldenBenchmarkTests(unittest.TestCase):
             try:
                 base_url = f"http://127.0.0.1:{server.server_address[1]}/v1"
                 with mock.patch.dict(os.environ, {"TEST_BENCH_KEY": "test-tok"}):
-                    proc = subprocess.run(
+                    proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
                         [
                             sys.executable,
                             str(BENCH_SCRIPT),

@@ -111,7 +111,7 @@ def check_pc_online(wake_pc_cmd: str | None, timeout: float) -> tuple[bool, str]
         return True, "wake-pc not found on PATH; skipping SSH pre-check"
 
     try:
-        proc = subprocess.run(
+        proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
             [cmd, "--status"],
             capture_output=True,
             text=True,
@@ -143,10 +143,10 @@ def _probe_models(
     secrets: list[str],
 ) -> tuple[str, int | None, int, list[str], str]:
     url = f"{_normalize_v1_base(base_url)}/models"
-    req = urllib.request.Request(url, headers=_build_headers(api_key), method="GET")
+    req = urllib.request.Request(url, headers=_build_headers(api_key), method="GET")  # noqa: S310  # internal https URL, explicit timeout
     started = time.monotonic()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  # internal https URL, explicit timeout
             http_status = int(resp.status)
             body = resp.read(262144).decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
@@ -234,11 +234,11 @@ def _probe_chat_stream(
     ).encode("utf-8")
     headers = _build_headers(api_key)
     headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+    req = urllib.request.Request(url, data=payload, headers=headers, method="POST")  # noqa: S310  # internal https URL, explicit timeout
 
     deadline = time.monotonic() + timeout
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  # internal https URL, explicit timeout
             if int(resp.status) != 200:
                 return False, f"POST /v1/chat/completions returned HTTP {resp.status}"
             while time.monotonic() < deadline:

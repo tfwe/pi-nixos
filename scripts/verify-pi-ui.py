@@ -215,7 +215,7 @@ def _check_single_target_with_browser(
                     if locator.is_visible():
                         matched_landmark = selector
                         break
-                except Exception:
+                except Exception:  # noqa: S112  # best-effort; failure must not crash caller
                     continue
 
             body_text = ""

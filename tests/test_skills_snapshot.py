@@ -36,8 +36,8 @@ def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> subproces
     merged_env = os.environ.copy()
     if env:
         merged_env.update(env)
-    return subprocess.run(
-        ["git", "-C", str(repo), *args],
+    return subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
+        ["git", "-C", str(repo), *args],  # noqa: S607  # fixed system binary resolved on PATH
         capture_output=True,
         text=True,
         check=True,
@@ -465,7 +465,7 @@ class SnapshotWorkflowTests(unittest.TestCase):
             skill.write_text("# Concurrent\nClean skill.\n", encoding="utf-8")
 
             def _run_subprocess() -> subprocess.CompletedProcess[str]:
-                return subprocess.run(
+                return subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
                     [sys.executable, str(SCRIPT_PATH), "--repo", str(repo), "--skip-path-check"],
                     capture_output=True,
                     text=True,

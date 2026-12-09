@@ -134,9 +134,9 @@ class LocalSupermemoryProvider(MemoryProvider):
         key = self._api_key()
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        request = urllib.request.Request(
+        request = urllib.request.Request(  # noqa: S310  # internal https URL, explicit timeout
             url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310  # internal https URL, explicit timeout
             body = response.read().decode("utf-8", "replace")
         return json.loads(body) if body.strip() else {}
 

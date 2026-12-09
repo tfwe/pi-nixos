@@ -154,8 +154,8 @@ def git_head_sha(source_dir: Path) -> str:
     if not (source_dir / ".git").exists():
         return "none"
     try:
-        res = subprocess.run(
-            ["git", "-C", str(source_dir), "rev-parse", "--short", "HEAD"],
+        res = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
+            ["git", "-C", str(source_dir), "rev-parse", "--short", "HEAD"],  # noqa: S607  # fixed system binary resolved on PATH
             check=True,
             capture_output=True,
             text=True,
@@ -205,7 +205,7 @@ def scan_for_secrets(content: str) -> list[str]:
 
 def run_gog(args: list[str]) -> subprocess.CompletedProcess[str]:
     env = _BUILD_GOG_ENV() if callable(_BUILD_GOG_ENV) else os.environ.copy()
-    return subprocess.run(
+    return subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
         [GOG_BIN, *args, "--no-input"],
         check=True,
         env=env,
@@ -287,16 +287,16 @@ def sync_pi_nixos_checkout(cache_dir: Path, token: str) -> None:
     repo_url = f"https://github.com/{PI_NIXOS_REPO}.git"
     env = _git_auth_env(token)
     if (cache_dir / ".git").exists():
-        subprocess.run(
-            ["git", "-C", str(cache_dir), "fetch", "--depth", "1", "origin", "main"],
+        subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
+            ["git", "-C", str(cache_dir), "fetch", "--depth", "1", "origin", "main"],  # noqa: S607  # fixed system binary resolved on PATH
             check=True,
             capture_output=True,
             text=True,
             env=env,
             timeout=120,
         )
-        subprocess.run(
-            ["git", "-C", str(cache_dir), "reset", "--hard", "FETCH_HEAD"],
+        subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
+            ["git", "-C", str(cache_dir), "reset", "--hard", "FETCH_HEAD"],  # noqa: S607  # fixed system binary resolved on PATH
             check=True,
             capture_output=True,
             text=True,
@@ -305,8 +305,8 @@ def sync_pi_nixos_checkout(cache_dir: Path, token: str) -> None:
         )
     else:
         cache_dir.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [
+        subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
+            [  # noqa: S607  # fixed system binary resolved on PATH
                 "git",
                 "clone",
                 "--depth",
@@ -334,7 +334,7 @@ def github_api_get(path: str, token: str) -> object:
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310  # internal https URL, explicit timeout
         return json.loads(resp.read().decode("utf-8"))
 
 

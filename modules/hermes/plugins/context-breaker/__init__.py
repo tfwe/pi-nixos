@@ -398,7 +398,7 @@ def _log_spend_event(record: dict) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(record) + "\n")
-    except Exception:
+    except Exception:  # noqa: S110  # best-effort; failure must not crash caller
         pass
 
 
@@ -421,7 +421,7 @@ def estimate_tokens(history: Any) -> int:
                     chars += len(json.dumps(calls, default=str))
             else:
                 chars += len(str(msg))
-        except Exception:
+        except Exception:  # noqa: S112  # best-effort; failure must not crash caller
             continue
     return int(chars / CHARS_PER_TOKEN)
 
@@ -432,7 +432,7 @@ def _log(record: dict) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a") as fh:
             fh.write(json.dumps(record) + "\n")
-    except Exception:
+    except Exception:  # noqa: S110  # best-effort; failure must not crash caller
         pass
 
 

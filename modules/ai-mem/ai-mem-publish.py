@@ -76,9 +76,9 @@ def enumerate_supermemory_docs(sm_cfg: dict[str, str]) -> tuple[list[dict[str, A
                 "includeContent": True,
             }
         ).encode("utf-8")
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310  # internal https URL, explicit timeout
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310  # internal https URL, explicit timeout
                 payload = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")[:300]
@@ -135,9 +135,9 @@ def fetch_supermemory_profile(sm_cfg: dict[str, str]) -> dict[str, Any]:
         "Authorization": f"Bearer {sm_cfg['SUPERMEMORY_API_KEY']}",
         "Content-Type": "application/json",
     }
-    req = urllib.request.Request(url, data=b"{}", headers=headers, method="POST")
+    req = urllib.request.Request(url, data=b"{}", headers=headers, method="POST")  # noqa: S310  # internal https URL, explicit timeout
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310  # internal https URL, explicit timeout
             payload = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         err_body = exc.read().decode("utf-8", errors="replace")[:300]

@@ -337,12 +337,12 @@ def allowed_routes() -> frozenset[str]:
         with open(os.path.join(home, "dispatch-gate.json"), encoding="utf-8") as handle:
             extra = (json.load(handle) or {}).get("routes") or []
         routes.update(str(item).strip() for item in extra if str(item).strip())
-    except Exception:
+    except Exception:  # noqa: S110  # best-effort; failure must not crash caller
         pass
     try:
         with open(os.path.join(_hermes_home(), "config.yaml"), encoding="utf-8") as handle:
             routes.update(_model_map_names(handle.read()))
-    except Exception:
+    except Exception:  # noqa: S110  # best-effort; failure must not crash caller
         pass
     _ROUTES_CACHE = frozenset(routes)
     return _ROUTES_CACHE

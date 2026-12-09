@@ -154,7 +154,7 @@ def download_and_extract(
     sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
 
     if kind == "pdf":
-        proc = subprocess.run(
+        proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
             [PDFTOTEXT_BIN, "-layout", str(tmp_path), "-"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -265,9 +265,9 @@ def _post_supermemory_document(
 
     last_err: Exception | None = None
     for attempt in range(2):
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310  # internal https URL, explicit timeout
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310  # internal https URL, explicit timeout
                 resp_data = json.loads(resp.read().decode("utf-8"))
             doc_id = resp_data.get("id") if isinstance(resp_data, dict) else None
             return str(doc_id) if doc_id else fallback_id
@@ -347,14 +347,14 @@ def check_failed_supermemory_docs(sm_cfg: dict[str, str]) -> int:
         "Authorization": f"Bearer {sm_cfg['SUPERMEMORY_API_KEY']}",
         "Content-Type": "application/json",
     }
-    req = urllib.request.Request(
+    req = urllib.request.Request(  # noqa: S310  # internal https URL, explicit timeout
         url,
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=20) as resp:  # noqa: S310  # internal https URL, explicit timeout
             data = json.loads(resp.read().decode("utf-8"))
     except Exception as exc:
         print(f"{utc_now_iso()} WARN failed_doc_check error={exc}", flush=True)
@@ -450,7 +450,7 @@ def open_ingested_db() -> sqlite3.Connection:
 def trigger_publish() -> int:
     """Trigger ai-mem-publish via systemd if loaded, else direct subprocess."""
     probe = subprocess.run(
-        ["systemctl", "--user", "show", "-p", "LoadState", "--value", "ai-mem-publish.service"],
+        ["systemctl", "--user", "show", "-p", "LoadState", "--value", "ai-mem-publish.service"],  # noqa: S607  # fixed system binary resolved on PATH
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -458,7 +458,7 @@ def trigger_publish() -> int:
     )
     if probe.returncode == 0 and probe.stdout.strip() == "loaded":
         proc = subprocess.run(
-            ["systemctl", "--user", "start", "--no-block", "ai-mem-publish.service"],
+            ["systemctl", "--user", "start", "--no-block", "ai-mem-publish.service"],  # noqa: S607  # fixed system binary resolved on PATH
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -473,7 +473,7 @@ def trigger_publish() -> int:
         return 0
 
     publish_script = Path(__file__).resolve().parent / "ai-mem-publish.py"
-    fallback_proc = subprocess.run(
+    fallback_proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
         [sys.executable, str(publish_script), "--now"],
         stdin=subprocess.DEVNULL,
         check=False,

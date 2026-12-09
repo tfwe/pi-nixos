@@ -94,7 +94,7 @@ def test_is_available_rejects_nonsense_base_url(monkeypatch):
 
 def test_initialize_records_agent_context():
     provider = LocalSupermemoryProvider()
-    provider.initialize("session-1", agent_context="cron", hermes_home="/tmp/x")
+    provider.initialize("session-1", agent_context="cron", hermes_home="/tmp/x")  # noqa: S108  # fake path literal in unit test
     assert provider._agent_context == "cron"
 
 
