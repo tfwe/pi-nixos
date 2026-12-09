@@ -241,6 +241,7 @@ in
           min_p: 0.0
           presence_penalty: 0.0
           parallel_tool_calls: true
+          max_tokens: 16384
           chat_template_kwargs:
             preserve_thinking: true
             reasoning_effort: "low"

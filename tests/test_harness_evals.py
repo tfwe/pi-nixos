@@ -338,6 +338,23 @@ class TraceGraderFixtureEvals(unittest.TestCase):
             kinds = sorted(v["kind"] for v in report["violations"])
             self.assertEqual(kinds, ["context_blocks_exceeded", "repeat_refusals_exceeded"])
 
+    def test_length_truncations_counted_in_metrics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            trace_records = [
+                {"session_id": "s6", "role": "assistant", "finish_reason": "length", "content": "partial"},
+                {"session_id": "s6", "role": "assistant", "finish_reason": "stop", "content": "done"},
+                {"session_id": "s7", "role": "assistant", "content": "no finish_reason"},
+            ]
+            (log_dir / "trace.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in trace_records) + "\n",
+                encoding="utf-8",
+            )
+            rc, report = self._run_grader(log_dir)
+            self.assertEqual(rc, 0)
+            self.assertEqual(report["status"], "PASS")
+            self.assertEqual(report["metrics"]["length_truncations"], 1)
+
     def _create_state_db(self, db_path: Path, rows: list[tuple[str, str, str | None, str | None, str | None, float]]) -> None:
         conn = sqlite3.connect(str(db_path))
         try:

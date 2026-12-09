@@ -10,6 +10,11 @@ conversation history is already over the limit, so the turn makes ZERO model
 calls and the user sees why. It never mutates history, so it cannot break the
 prompt-cache prefix; the only cost is one local token estimate per turn.
 
+It also injects a one-line chunked-write constraint when the outgoing turn
+carries a >200-line payload or a prior turn ended with finish_reason=length,
+and gates oversized single-shot writes (terminal/write_file/patch payloads
+over 150 lines or 6 KiB) on pre_tool_call (Issue #107).
+
 Limit lives in ~/.hermes/state/context-breaker.json:
   {"max_prompt_tokens": 200000}
 Touch ~/.hermes/state/context-breaker-dry-run to log would-be blocks and let the
@@ -45,6 +50,13 @@ _FALLBACK_GUIDANCE = (
     "nvidia/nemotron-3-ultra-550b-a55b:free, upstage/solar-mini4:free, "
     "lmstudio-local, llm-arbiter"
 )
+CHUNKED_WRITE_GUIDANCE = (
+    "Edit 1 file per tool call; keep patches <=120 lines; split any single write "
+    "over 150 lines or 6 KiB into sequential per-file calls."
+)
+LARGE_READ_LINE_THRESHOLD = 200
+WRITE_GATE_MAX_LINES = 150
+WRITE_GATE_MAX_BYTES = 6 * 1024
 
 
 def _home() -> str:
@@ -448,6 +460,85 @@ def block_message(tokens: int, limit: int, model: str) -> str:
     )
 
 
+def _message_text(msg: Any) -> str:
+    """Best-effort text extraction from one OpenAI-format message."""
+    if not isinstance(msg, dict):
+        return "" if msg is None else str(msg)
+    parts: list[str] = []
+    for key in ("content", "reasoning"):
+        val = msg.get(key)
+        if isinstance(val, str):
+            parts.append(val)
+        elif isinstance(val, list):
+            for item in val:
+                if isinstance(item, dict):
+                    text = item.get("text")
+                    if isinstance(text, str):
+                        parts.append(text)
+                elif isinstance(item, str):
+                    parts.append(item)
+    return "\n".join(parts)
+
+
+def _history_needs_chunked_write(history: Any) -> bool:
+    """True when the outgoing turn carries a >200-line payload or a prior truncated turn."""
+    if not isinstance(history, list):
+        return False
+    for msg in history:
+        if isinstance(msg, dict) and msg.get("finish_reason") == "length":
+            return True
+        if _message_text(msg).count("\n") + 1 > LARGE_READ_LINE_THRESHOLD:
+            return True
+    return False
+
+
+def write_gate_block_message(tool_name: str, lines: int, size_bytes: int) -> str:
+    return (
+        f"Write-size gate: the {tool_name} payload is {lines} lines / {size_bytes} bytes, "
+        f"over the single-shot cap of {WRITE_GATE_MAX_LINES} lines / "
+        f"{WRITE_GATE_MAX_BYTES // 1024} KiB. Split the edit: one file per tool call, "
+        f"patches <=120 lines, and write large files in sequential chunks "
+        f"(write_file the first chunk, then patch-append the rest)."
+    )
+
+
+def _write_size_hook(tool_name: str = "", args: Any = None, **kwargs):
+    """Mechanical gate: bounce oversized single-shot write payloads (Issue #107)."""
+    try:
+        if not isinstance(args, dict):
+            return None
+        name = str(tool_name or "")
+        if name == "terminal":
+            payload = args.get("command")
+        elif name == "write_file":
+            payload = args.get("content")
+        elif name == "patch":
+            payload = args.get("new_string")
+            if not isinstance(payload, str):
+                payload = args.get("content")
+        else:
+            return None
+        if not isinstance(payload, str):
+            return None
+        lines = payload.count("\n") + 1
+        size_bytes = len(payload.encode("utf-8"))
+        if lines <= WRITE_GATE_MAX_LINES and size_bytes <= WRITE_GATE_MAX_BYTES:
+            return None
+        dry = _dry_run()
+        _log({
+            "ts": time.time(),
+            "tool": name,
+            "lines": lines,
+            "bytes": size_bytes,
+            "action": "write_gate_would_block" if dry else "write_gate_block",
+        })
+        if dry:
+            return None
+        return {"action": "block", "message": write_gate_block_message(name, lines, size_bytes)}
+    except Exception:
+        return None  # fail open: a broken gate must never wedge a session
+
+
 def _hook(session_id: str = "", conversation_history: Any = None, model: str = "", **kwargs):
     try:
         spend_mode = _spend_breaker_mode()
@@ -465,26 +556,35 @@ def _hook(session_id: str = "", conversation_history: Any = None, model: str = "
 
         toks = estimate_tokens(conversation_history)
         limit = _limit()
-        if toks <= limit:
-            return None
-        dry = _dry_run()
-        _log({
-            "ts": time.time(),
-            "session_id": session_id,
-            "model": model,
-            "tokens": toks,
-            "limit": limit,
-            "action": "would_block" if dry else "block",
-        })
-        if dry:
-            return None
-        return {"action": "block", "message": block_message(toks, limit, model)}
+        if toks > limit:
+            dry = _dry_run()
+            _log({
+                "ts": time.time(),
+                "session_id": session_id,
+                "model": model,
+                "tokens": toks,
+                "limit": limit,
+                "action": "would_block" if dry else "block",
+            })
+            if dry:
+                return None
+            return {"action": "block", "message": block_message(toks, limit, model)}
+        if _history_needs_chunked_write(conversation_history):
+            _log({
+                "ts": time.time(),
+                "session_id": session_id,
+                "model": model,
+                "action": "chunked_write_nudge",
+            })
+            return {"context": CHUNKED_WRITE_GUIDANCE}
+        return None
     except Exception:
         return None  # fail open: a broken breaker must never wedge a session
 
 
 def register(ctx):
     ctx.register_hook("pre_llm_call", _hook)
+    ctx.register_hook("pre_tool_call", _write_size_hook)
     register_section = getattr(ctx, "register_system_prompt_section", None)
     if callable(register_section):
         register_section(

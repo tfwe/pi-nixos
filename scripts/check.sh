@@ -866,4 +866,26 @@ if ! grep -q 'D-38' ARCHITECTURE.md; then
   exit 1
 fi
 
+# [ratchet D-39] Truncation guardrails for the llm-arbiter route (Issue #107)
+if ! grep -q 'max_tokens' modules/hermes.nix; then
+  echo "FAIL (D-39): modules/hermes.nix must set max_tokens completion headroom" >&2
+  exit 1
+fi
+if ! grep -q 'CHUNKED_WRITE_GUIDANCE' modules/hermes/plugins/context-breaker/__init__.py; then
+  echo "FAIL (D-39): context-breaker must inject chunked-write guidance on large reads or truncated turns" >&2
+  exit 1
+fi
+if ! grep -q 'pre_tool_call' modules/hermes/plugins/context-breaker/__init__.py; then
+  echo "FAIL (D-39): context-breaker must gate oversized single-shot writes via pre_tool_call" >&2
+  exit 1
+fi
+if ! grep -q 'length_truncations' scripts/eval-hermes-traces.py; then
+  echo "FAIL (D-39): eval-hermes-traces.py must count finish_reason=length truncations" >&2
+  exit 1
+fi
+if ! grep -q 'D-39' ARCHITECTURE.md; then
+  echo "FAIL (D-39): ARCHITECTURE.md must document the truncation guardrails ADR" >&2
+  exit 1
+fi
+
 echo "ALL CHECKS PASSED."

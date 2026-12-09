@@ -56,9 +56,11 @@ class ContextBreakerTests(unittest.TestCase):
     def test_register_attaches_pre_llm_call(self) -> None:
         ctx = _FakeContext()
         cb.register(ctx)
-        self.assertEqual(len(ctx.hooks), 1)
+        self.assertEqual(len(ctx.hooks), 2)
         self.assertEqual(ctx.hooks[0][0], "pre_llm_call")
         self.assertIs(ctx.hooks[0][1], cb._hook)
+        self.assertEqual(ctx.hooks[1][0], "pre_tool_call")
+        self.assertIs(ctx.hooks[1][1], cb._write_size_hook)
 
     def test_estimate_tokens_handles_variants(self) -> None:
         self.assertEqual(cb.estimate_tokens("not-a-list"), 0)
@@ -132,6 +134,81 @@ class ContextBreakerTests(unittest.TestCase):
         with mock.patch.object(cb, "estimate_tokens", side_effect=RuntimeError("boom")):
             res = cb._hook(session_id="sess-err", conversation_history=[])
         self.assertIsNone(res)
+
+    def test_large_read_history_injects_chunked_write_guidance(self) -> None:
+        big_read = {"role": "tool", "content": "line\n" * (cb.LARGE_READ_LINE_THRESHOLD + 1)}
+        res = cb._hook(
+            session_id="sess-nudge",
+            conversation_history=[{"role": "user", "content": "read that file"}, big_read],
+            model="test-model",
+        )
+        self.assertIsInstance(res, dict)
+        self.assertEqual(res.get("context"), cb.CHUNKED_WRITE_GUIDANCE)
+        self.assertNotIn("action", res)
+        log_path = self.hermes_home / "logs" / "context-breaker.jsonl"
+        records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(records[0]["action"], "chunked_write_nudge")
+
+    def test_prior_truncated_turn_injects_chunked_write_guidance(self) -> None:
+        res = cb._hook(
+            session_id="sess-trunc",
+            conversation_history=[
+                {"role": "assistant", "content": "half a reply", "finish_reason": "length"}
+            ],
+            model="test-model",
+        )
+        self.assertIsInstance(res, dict)
+        self.assertEqual(res.get("context"), cb.CHUNKED_WRITE_GUIDANCE)
+
+    def test_small_history_returns_none_without_nudge(self) -> None:
+        res = cb._hook(
+            session_id="sess-quiet",
+            conversation_history=[{"role": "user", "content": "hello"}],
+            model="test-model",
+        )
+        self.assertIsNone(res)
+        self.assertFalse((self.hermes_home / "logs" / "context-breaker.jsonl").exists())
+
+    def test_write_gate_blocks_oversized_terminal_command(self) -> None:
+        big_cmd = "cat > out.py <<'EOF'\n" + "x = 1\n" * (cb.WRITE_GATE_MAX_LINES + 10) + "EOF\n"
+        res = cb._write_size_hook(tool_name="terminal", args={"command": big_cmd})
+        self.assertIsInstance(res, dict)
+        self.assertEqual(res["action"], "block")
+        self.assertIn("Split the edit", res["message"])
+        log_path = self.hermes_home / "logs" / "context-breaker.jsonl"
+        records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(records[0]["action"], "write_gate_block")
+        self.assertEqual(records[0]["tool"], "terminal")
+
+    def test_write_gate_blocks_oversized_write_file_and_patch_payloads(self) -> None:
+        fat = "a" * (cb.WRITE_GATE_MAX_BYTES + 1)
+        res_wf = cb._write_size_hook(
+            tool_name="write_file", args={"path": "/var/lib/hermes/state/tasks/x.md", "content": fat}
+        )
+        self.assertIsInstance(res_wf, dict)
+        self.assertEqual(res_wf["action"], "block")
+        res_patch = cb._write_size_hook(
+            tool_name="patch",
+            args={"path": "f.py", "old_string": "a", "new_string": "b\n" * (cb.WRITE_GATE_MAX_LINES + 1)},
+        )
+        self.assertIsInstance(res_patch, dict)
+        self.assertEqual(res_patch["action"], "block")
+
+    def test_write_gate_allows_small_payloads_and_non_write_tools(self) -> None:
+        self.assertIsNone(cb._write_size_hook(tool_name="terminal", args={"command": "ls -la"}))
+        self.assertIsNone(cb._write_size_hook(tool_name="read_file", args={"path": "/etc/hosts"}))
+        self.assertIsNone(cb._write_size_hook(tool_name="write_file", args={"content": "small file"}))
+        self.assertIsNone(cb._write_size_hook(tool_name="patch", args={"old_string": "a", "new_string": "b"}))
+        self.assertIsNone(cb._write_size_hook(tool_name="terminal", args=None))
+
+    def test_write_gate_dry_run_logs_would_block_and_allows(self) -> None:
+        (self.hermes_home / "state" / "context-breaker-dry-run").touch()
+        big_cmd = "x\n" * (cb.WRITE_GATE_MAX_LINES + 5)
+        res = cb._write_size_hook(tool_name="terminal", args={"command": big_cmd})
+        self.assertIsNone(res)
+        log_path = self.hermes_home / "logs" / "context-breaker.jsonl"
+        records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(records[0]["action"], "write_gate_would_block")
 
     def test_spend_breaker_blocks_paid_and_allows_free_and_local_models(self) -> None:
         (self.hermes_home / "config.yaml").write_text(
@@ -215,7 +292,7 @@ class ContextBreakerTests(unittest.TestCase):
     def test_register_attaches_active_task_checkpoints_section_when_supported(self) -> None:
         ctx = _FakeFullContext()
         cb.register(ctx)
-        self.assertEqual(len(ctx.hooks), 1)
+        self.assertEqual(len(ctx.hooks), 2)
         self.assertEqual(len(ctx.sections), 1)
         sec_id, sec_fn, sec_kwargs = ctx.sections[0]
         self.assertEqual(sec_id, cb.TASK_CHECKPOINTS_SECTION_ID)

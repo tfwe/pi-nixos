@@ -248,6 +248,9 @@ def _evaluate_session_record(
     metrics["session_records_scanned"] += 1
     sessions.add(session_id)
 
+    if record.get("finish_reason") == "length":
+        metrics["length_truncations"] += 1
+
     role = str(record.get("role") or "").strip().lower()
     all_text = "\n".join(_flatten_strings(record))
     tool_calls = _extract_tool_calls(record)
@@ -358,6 +361,7 @@ def grade_logs(
         "dispatch_blocks": 0,
         "repeat_refusals": 0,
         "rate_limit_or_provider_errors": 0,
+        "length_truncations": 0,
     }
     violations: list[dict[str, Any]] = []
     warnings: list[str] = []
@@ -703,7 +707,8 @@ def format_scorecard(report: dict[str, Any]) -> str:
         ),
         (
             f"  dispatch_blocks={m['dispatch_blocks']} repeat_refusals={m['repeat_refusals']} "
-            f"rate_limit_or_provider_errors={m['rate_limit_or_provider_errors']}"
+            f"rate_limit_or_provider_errors={m['rate_limit_or_provider_errors']} "
+            f"length_truncations={m.get('length_truncations', 0)}"
         ),
     ]
     trend = report.get("trend")
