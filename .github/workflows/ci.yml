@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write # sticky semantic-review PR comment (Issue #100)
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -41,7 +42,49 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-        run: ./scripts/review-diff.sh --base "origin/${{ github.base_ref }}" --semantic --allow-missing-credentials
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          rc=0
+          ./scripts/review-diff.sh --base "origin/${{ github.base_ref }}" --semantic --allow-missing-credentials --format json > /tmp/semantic-review.json || rc=$?
+          cat /tmp/semantic-review.json
+          # Issue #100: on CHANGES_REQUESTED with credentials, post/update ONE sticky PR
+          # comment summarizing findings. Fail-open: no credentials (forks/local) -> SKIP,
+          # no comment; comment API errors warn but never fail the job.
+          if [ "$rc" -ne 0 ] && [ -n "${OPENROUTER_API_KEY:-}" ]; then
+            verdict=$(python3 -c 'import json; print(json.load(open("/tmp/semantic-review.json")).get("verdict", ""))' 2>/dev/null || true)
+            if [ "$verdict" = "CHANGES_REQUESTED" ]; then
+              python3 - <<'PYEOF' > /tmp/semantic-comment.md
+          import json
+          with open("/tmp/semantic-review.json") as fh:
+              data = json.load(fh)
+          out = ["<!-- pi-nixos-semantic-review -->", "## Semantic review: CHANGES_REQUESTED", ""]
+          out.append(data.get("summary") or "(no summary provided)")
+          out += ["", "| File | Line | Severity | Finding | Fix |", "| :--- | :--- | :--- | :--- | :--- |"]
+          for raw in (data.get("findings") or []):
+              f = raw if isinstance(raw, dict) else {"message": str(raw)}
+              def cell(v):
+                  return "-" if v is None else str(v).replace("|", "\\|")
+              out.append("| {} | {} | {} | {} | {} |".format(
+                  cell(f.get("file", "<unknown>")),
+                  cell(f.get("line")),
+                  cell(f.get("severity", "error")),
+                  cell(f.get("message")),
+                  cell(f.get("remediation")),
+              ))
+          print("\n".join(out))
+          PYEOF
+              body=$(cat /tmp/semantic-comment.md)
+              marker="<!-- pi-nixos-semantic-review -->"
+              existing=$(gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" --paginate --jq ".[] | select(.body | contains(\"$marker\")) | .id" 2>/dev/null | head -n1 || true)
+              if [ -n "$existing" ]; then
+                gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$existing" -f body="$body" >/dev/null 2>&1 || echo "WARN: semantic sticky comment update failed (fail-open)" >&2
+              else
+                gh api -X POST "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" -f body="$body" >/dev/null 2>&1 || echo "WARN: semantic sticky comment post failed (fail-open)" >&2
+              fi
+            fi
+          fi
+          exit $rc
 
       - name: Gitleaks (no plaintext secrets in history or working tree)
         run: |

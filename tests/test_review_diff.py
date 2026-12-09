@@ -366,6 +366,187 @@ class ReviewDiffTests(unittest.TestCase):
             self.assertIn("semantic CHANGES_REQUESTED: Missing check.sh ratchet.", proc.stdout)
             self.assertIn("modules/demo.nix:1: [error] New module lacks check.sh assertion", proc.stdout)
 
+    def test_semantic_format_json_emits_structured_findings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "modules" / "demo.nix").write_text("{ }: {}\n", encoding="utf-8")
+            _git(repo, "add", "modules/demo.nix")
+            _git(repo, "commit", "-m", "add demo")
+
+            mock_json = json.dumps(
+                {
+                    "verdict": "CHANGES_REQUESTED",
+                    "summary": "Missing check.sh ratchet.",
+                    "findings": [
+                        {
+                            "file": "modules/demo.nix",
+                            "line": 1,
+                            "severity": "error",
+                            "message": "New module lacks check.sh assertion",
+                            "rule": "D-26",
+                            "checklist_item": "3",
+                            "remediation": "Add a demo-unit assertion to scripts/check.sh",
+                        }
+                    ],
+                }
+            )
+            proc, _ = self._run_with_mock_server(repo, mock_json, extra_args=("--format", "json"))
+            self.assertEqual(proc.returncode, 1)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["verdict"], "CHANGES_REQUESTED")
+            self.assertEqual(len(payload["findings"]), 1)
+            finding = payload["findings"][0]
+            self.assertEqual(finding["file"], "modules/demo.nix")
+            self.assertEqual(finding["line"], 1)
+            self.assertEqual(finding["severity"], "error")
+            self.assertEqual(finding["message"], "New module lacks check.sh assertion")
+            self.assertEqual(finding["rule"], "D-26")
+            self.assertEqual(finding["checklist_item"], "3")
+            self.assertEqual(finding["remediation"], "Add a demo-unit assertion to scripts/check.sh")
+
+            # Legacy --json alias must behave identically.
+            proc_legacy, _ = self._run_with_mock_server(repo, mock_json, extra_args=("--json",))
+            self.assertEqual(proc_legacy.returncode, 1)
+            self.assertEqual(json.loads(proc_legacy.stdout)["verdict"], "CHANGES_REQUESTED")
+
+    def test_semantic_emit_remediation_on_changes_requested_and_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "modules" / "demo.nix").write_text("{ }: {}\n", encoding="utf-8")
+            _git(repo, "add", "modules/demo.nix")
+            _git(repo, "commit", "-m", "add demo")
+            remediation_path = Path(tmp) / "remediation.json"
+
+            mock_json = json.dumps(
+                {
+                    "verdict": "CHANGES_REQUESTED",
+                    "summary": "Missing check.sh ratchet.",
+                    "findings": [
+                        {
+                            "file": "modules/demo.nix",
+                            "line": 1,
+                            "severity": "error",
+                            "message": "New module lacks check.sh assertion",
+                            "remediation": "Add a demo-unit assertion to scripts/check.sh",
+                        }
+                    ],
+                }
+            )
+            proc, _ = self._run_with_mock_server(
+                repo, mock_json, extra_args=("--emit-remediation", str(remediation_path))
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertTrue(remediation_path.exists())
+            payload = json.loads(remediation_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["verdict"], "CHANGES_REQUESTED")
+            self.assertEqual(payload["retry_policy"]["max_auto_remediation_retries"], 1)
+            self.assertEqual(len(payload["findings"]), 1)
+            self.assertEqual(payload["findings"][0]["file"], "modules/demo.nix")
+            self.assertEqual(payload["findings"][0]["line"], 1)
+            self.assertIn("remediation", payload["findings"][0])
+            self.assertIn("remediation written to", proc.stdout)
+
+            # PASS verdict: remediation file must NOT be written (clean no-op).
+            pass_json = json.dumps({"verdict": "PASS", "summary": "All clear.", "findings": []})
+            pass_path = Path(tmp) / "should-not-exist.json"
+            proc_pass, _ = self._run_with_mock_server(
+                repo, pass_json, extra_args=("--emit-remediation", str(pass_path))
+            )
+            self.assertEqual(proc_pass.returncode, 0, proc_pass.stdout + proc_pass.stderr)
+            self.assertFalse(pass_path.exists())
+
+    def test_semantic_allow_missing_credentials_with_json_and_remediation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "README.md").write_text("Semantic cred check\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "docs")
+            remediation_path = Path(tmp) / "remediation.json"
+
+            proc = self._run_review(
+                "--repo",
+                str(repo),
+                "--base",
+                "main",
+                "--head",
+                "HEAD",
+                "--semantic",
+                "--allow-missing-credentials",
+                "--format",
+                "json",
+                "--emit-remediation",
+                str(remediation_path),
+                env_overrides={"OPENROUTER_API_KEY": None},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["verdict"], "SKIP")
+            self.assertEqual(payload["findings"], [])
+            self.assertFalse(remediation_path.exists())
+
+    def test_semantic_partial_and_string_findings_normalized_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "README.md").write_text("Partial findings\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "docs")
+
+            mock_json = json.dumps(
+                {
+                    "verdict": "CHANGES_REQUESTED",
+                    "summary": "Mixed finding shapes.",
+                    "findings": [
+                        {"file": "a.nix", "message": "no line or severity"},
+                        {"file": "b.nix", "line": "12", "severity": "warning", "message": "string line"},
+                        "bare string finding",
+                        {"file": "c.nix", "line": 3, "severity": "error", "message": "", "remediation": "  "},
+                    ],
+                }
+            )
+            proc, _ = self._run_with_mock_server(repo, mock_json, extra_args=("--format", "json"))
+            self.assertEqual(proc.returncode, 1)
+            payload = json.loads(proc.stdout)
+            findings = payload["findings"]
+            self.assertEqual(len(findings), 4)
+            self.assertIsNone(findings[0]["line"])
+            self.assertEqual(findings[0]["severity"], "error")
+            self.assertEqual(findings[1]["line"], 12)
+            self.assertEqual(findings[2]["file"], "<unknown>")
+            self.assertEqual(findings[2]["message"], "bare string finding")
+            self.assertNotIn("remediation", findings[3])
+
+    def test_semantic_json_error_shape_and_remediation_requires_semantic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "README.md").write_text("Bad output\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "docs")
+
+            # Malformed reviewer JSON with --format json still fails closed (exit 1, ERROR shape).
+            proc, _ = self._run_with_mock_server(repo, "not valid json", extra_args=("--format", "json"))
+            self.assertEqual(proc.returncode, 1)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["verdict"], "ERROR")
+
+            # --emit-remediation without --semantic is a setup error (exit 1).
+            proc2 = self._run_review(
+                "--repo",
+                str(repo),
+                "--base",
+                "main",
+                "--head",
+                "HEAD",
+                "--emit-remediation",
+                str(Path(tmp) / "r.json"),
+            )
+            self.assertEqual(proc2.returncode, 1)
+            self.assertIn("--emit-remediation requires --semantic", proc2.stderr)
+
     def test_semantic_malformed_response_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)

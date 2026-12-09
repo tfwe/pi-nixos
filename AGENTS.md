@@ -9,7 +9,7 @@
 | Understand *why* a choice was made or what was rejected | `ARCHITECTURE.md` |
 | Deploy, rollback, or edit encrypted secrets | `README.md` |
 | Verify any change before commit or deploy | `./scripts/check.sh` |
-| Run automated PR diff review, prompt generator, or semantic reviewer | `./scripts/review-diff.sh` (`--print-review-prompt` / `--semantic`) |
+| Run automated PR diff review, prompt generator, or semantic reviewer | `./scripts/review-diff.sh` (`--print-review-prompt` / `--semantic` / `--format json` / `--emit-remediation`) |
 | Edit Pi 4 OS, networking, swap, or mounts | `hosts/pi/configuration.nix` |
 | Edit flake inputs, outputs, or WSL2 devShell | `flake.nix` |
 | Run offline trace grader or Layer 4 behavioral evals | `scripts/eval-hermes-traces.py`, `tests/` |
@@ -38,6 +38,8 @@
 ./scripts/review-diff.sh --base origin/main
 ./scripts/review-diff.sh --base origin/main --print-review-prompt
 ./scripts/review-diff.sh --base origin/main --semantic
+# Structured bounce-back diagnostics for coding-agent self-correction (1-retry cap, Issue #100)
+./scripts/review-diff.sh --base origin/main --semantic --format json --emit-remediation /tmp/remediation.json
 
 # Golden behavioral replay benchmark (offline dry-run + live model swap delta)
 python3 scripts/bench-hermes-golden.py --dry-run --strict
@@ -66,6 +68,15 @@ nix develop --command nixos-rebuild switch \
 - **Ratchet every gotcha:** When you hit a real failure mode, add 1 row to `ARCHITECTURE.md` (ADRs) and 1 assertion to `scripts/check.sh` in the same commit.
 - **PR verification task lists:** Include a GitHub Markdown task list (`- [x]` / `- [ ]`) under `## Verification` in every PR body (and under `## Acceptance Criteria` in tracking issues) so GitHub tracks task completion natively.
 - **Fresh-context semantic review:** Before opening or merging a PR, run an independent fresh-context review of `git diff main` (cross-file consistency, systemd ordering/tmpfiles, SOPS Tier 1 hygiene, ADR parity, and test coverage) rather than relying solely on the author turn.
+
+## Semantic Review Bounce-Back Protocol (Bounded 1-Retry)
+
+Issue #100 closes the Layer 3 loop: `scripts/review-diff.sh --semantic` emits machine-readable remediation diagnostics that coding agents consume for exactly one self-correction pass.
+
+- **Emit:** `./scripts/review-diff.sh --base origin/main --semantic --emit-remediation <path>` writes a deterministic JSON bounce-back block only on `CHANGES_REQUESTED` (exit 1): `verdict`, `summary`, `retry_policy.max_auto_remediation_retries = 1`, and per-finding `file` / `line` / `severity` / `message` plus optional `rule` / `checklist_item` / `remediation`. `--format json` prints the same structured payload to stdout; legacy `--json` is a backward-compatible alias. On `PASS` / `SKIP` (exit 0) no remediation file is written (clean no-op).
+- **Consume once:** Apply the listed fixes, then re-run the semantic review. **Hard cap: 1 auto-remediation retry.** If the retry still returns `CHANGES_REQUESTED`, stop and escalate to human review — never loop, and never invoke the reviewer more than twice per PR.
+- **CI wiring:** On PRs with `OPENROUTER_API_KEY` set, CI posts/updates a single sticky PR comment (marker `<!-- pi-nixos-semantic-review -->`) summarizing `CHANGES_REQUESTED` findings as a table. Without credentials (forks/local runs) the review SKIPs and no comment is posted — fail-open per D-30.
+- The semantic reviewer stays strictly read-only (no write tools, no secret access) per D-30.
 
 ## WSL2 Build Host & Secret-Handling Guardrails
 

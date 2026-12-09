@@ -31,10 +31,14 @@ Respond with a single JSON object (no surrounding prose) with this exact schema:
       "file": "relative/path/to/file",
       "line": 42,
       "severity": "error" | "warning",
-      "message": "concise actionable finding"
+      "message": "concise actionable finding",
+      "rule": "optional short rule/invariant identifier",
+      "checklist_item": "optional checklist item number (1-5) the finding violates",
+      "remediation": "concrete copy-pasteable fix action a coding agent can apply"
     }
   ]
 }
+"rule", "checklist_item", and "remediation" are optional but should be filled whenever applicable; every error-level finding MUST include a concrete "remediation" fix action.
 Use "CHANGES_REQUESTED" if any error-level cross-file inconsistency, systemd/security boundary issue, Tier 1 leak, missing ADR/ratchet, or missing test coverage is found; otherwise use "PASS" with an empty findings list (or warning-only notes)."""
 
 
@@ -142,15 +146,53 @@ def _strip_json_fences(raw: str) -> str:
     return text.strip()
 
 
-def _format_finding(item: Any) -> str:
+def _normalize_finding(item: Any) -> dict[str, Any] | None:
+    """Normalize one reviewer finding into a structured dict; never raises.
+
+    Accepts full dicts, partial dicts, or plain strings. Returns None for
+    empty findings. Optional fields (rule, checklist_item, remediation) are
+    preserved only when non-empty; severity defaults to "error" and non-numeric
+    line values normalize to None.
+    """
     if isinstance(item, dict):
-        fpath = str(item.get("file") or "<unknown>").strip()
-        line = item.get("line")
-        loc = f"{fpath}:{line}" if line is not None and str(line).strip() != "" else fpath
-        sev = str(item.get("severity") or "error").strip().lower()
-        msg = str(item.get("message") or "").strip()
-        return f"{loc}: [{sev}] {msg}".strip()
-    return str(item).strip()
+        fpath = str(item.get("file") or "").strip() or "<unknown>"
+        raw_line = item.get("line")
+        line: int | None = None
+        if isinstance(raw_line, int) and not isinstance(raw_line, bool):
+            line = raw_line
+        elif raw_line is not None and str(raw_line).strip() != "":
+            try:
+                line = int(str(raw_line).strip())
+            except ValueError:
+                line = None
+        severity = str(item.get("severity") or "").strip().lower() or "error"
+        message = str(item.get("message") or "").strip()
+        if fpath == "<unknown>" and line is None and not message:
+            return None
+        finding: dict[str, Any] = {
+            "file": fpath,
+            "line": line,
+            "severity": severity,
+            "message": message,
+        }
+        for key in ("rule", "checklist_item", "remediation"):
+            value = str(item.get(key) or "").strip()
+            if value:
+                finding[key] = value
+        return finding
+    text = str(item).strip()
+    if not text:
+        return None
+    return {"file": "<unknown>", "line": None, "severity": "error", "message": text}
+
+
+def _format_finding(finding: dict[str, Any]) -> str:
+    fpath = str(finding.get("file") or "<unknown>")
+    line = finding.get("line")
+    loc = f"{fpath}:{line}" if line is not None else fpath
+    sev = str(finding.get("severity") or "error")
+    msg = str(finding.get("message") or "")
+    return f"{loc}: [{sev}] {msg}".strip()
 
 
 def _parse_semantic_verdict(raw_content: str) -> dict[str, Any]:
@@ -174,7 +216,11 @@ def _parse_semantic_verdict(raw_content: str) -> dict[str, Any]:
     if not isinstance(raw_findings, list):
         raise RuntimeError("Reviewer JSON 'findings' must be a list")
 
-    findings = [_format_finding(item) for item in raw_findings if str(item).strip()]
+    findings: list[dict[str, Any]] = []
+    for item in raw_findings:
+        normalized = _normalize_finding(item)
+        if normalized is not None:
+            findings.append(normalized)
     return {
         "verdict": verdict,
         "summary": summary,
@@ -230,6 +276,23 @@ def _call_semantic_reviewer(
     return _parse_semantic_verdict(content)
 
 
+RETRY_POLICY: dict[str, Any] = {
+    "max_auto_remediation_retries": 1,
+    "on_exhausted": "escalate to human review; no further auto-retries",
+}
+
+
+def _write_remediation(path: Path, result: dict[str, Any]) -> None:
+    """Write the deterministic bounce-back remediation JSON (CHANGES_REQUESTED only)."""
+    payload = {
+        "verdict": result["verdict"],
+        "summary": result["summary"],
+        "retry_policy": RETRY_POLICY,
+        "findings": result["findings"],
+    }
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
 def _run_semantic_review(
     repo: Path,
     base: str,
@@ -240,8 +303,10 @@ def _run_semantic_review(
     api_key_env: str,
     timeout: float,
     allow_missing_credentials: bool,
-    as_json: bool,
+    output_format: str,
+    emit_remediation: Path | None,
 ) -> int:
+    as_json = output_format == "json"
     api_key = os.environ.get(api_key_env, "").strip()
     if not api_key:
         msg = f"missing credential env var {api_key_env}"
@@ -260,7 +325,7 @@ def _run_semantic_review(
     changed = _changed_files(repo, base, head)
     diff_text = _git(repo, "diff", f"{base}...{head}").stdout
     if not changed and not diff_text.strip():
-        result = {
+        result: dict[str, Any] = {
             "verdict": "PASS",
             "summary": "Empty diff; nothing to review.",
             "findings": [],
@@ -289,7 +354,12 @@ def _run_semantic_review(
         summary = result["summary"] or "(no summary)"
         print(f"[review-diff] semantic {verdict}: {summary}")
         for finding in result["findings"]:
-            print(f"  - {finding}")
+            print(f"  - {_format_finding(finding)}")
+
+    if emit_remediation is not None and result["verdict"] == "CHANGES_REQUESTED":
+        _write_remediation(emit_remediation, result)
+        if not as_json:
+            print(f"[review-diff] remediation written to {emit_remediation} ({len(result['findings'])} finding(s))")
 
     return 0 if result["verdict"] == "PASS" else 1
 
@@ -532,12 +602,29 @@ def main(argv: list[str] | None = None) -> int:
         help="Skip --semantic with exit 0 instead of failing closed when credentials are absent.",
     )
     parser.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        dest="output_format",
+        help="Output format for --semantic: 'text' (human-readable, default) or 'json' (structured findings).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
-        help="Emit JSON output for --semantic.",
+        help="Backward-compatible alias for --format json.",
+    )
+    parser.add_argument(
+        "--emit-remediation",
+        default=None,
+        metavar="PATH",
+        help="Write structured bounce-back remediation JSON to PATH when --semantic returns CHANGES_REQUESTED (no-op on PASS/SKIP). Requires --semantic.",
     )
     args = parser.parse_args(argv)
+
+    if args.emit_remediation and not args.semantic:
+        print("[review-diff] FAIL setup: --emit-remediation requires --semantic", file=sys.stderr)
+        return 1
 
     try:
         repo = _resolve_repo(args.repo)
@@ -552,6 +639,7 @@ def main(argv: list[str] | None = None) -> int:
         return _print_review_prompt(repo, base, args.head)
 
     if args.semantic:
+        output_format = "json" if (args.as_json or args.output_format == "json") else "text"
         return _run_semantic_review(
             repo,
             base,
@@ -561,7 +649,8 @@ def main(argv: list[str] | None = None) -> int:
             api_key_env=args.api_key_env,
             timeout=args.timeout,
             allow_missing_credentials=args.allow_missing_credentials,
-            as_json=args.as_json,
+            output_format=output_format,
+            emit_remediation=Path(args.emit_remediation) if args.emit_remediation else None,
         )
 
     changed = _changed_files(repo, base, args.head)
