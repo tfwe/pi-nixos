@@ -26,8 +26,13 @@ Raspberry Pi 4B Rev 1.5 (pi, aarch64, 3.7 GiB RAM)
   ├── Data disk: 256 GB Toshiba NVMe SSD in RTL9210 USB enclosure (/mnt/ssd, nofail)
   │     └── 166 GB live PhotoPrism + Supermemory data
   ├── Memory hub: Supermemory (:6767, container drive-ai-memory) <-> Google Drive AI-Memory/
-  └── Agent & services: hermes-gateway (Telegram), hermes-dashboard (0.0.0.0:9119, basic auth), photoprism (:2342), samba-smbd, watchdogs
+  └── Agent & services: hermes-gateway (Telegram), hermes-dashboard (tailnet :9119, basic auth), jobsearch-serve (tailnet :8770), photoprism (:2342, 0770), samba-smbd (tailscale0 allowlist), watchdogs
 ```
+
+### Hard Security Boundaries vs. Soft Operational Guardrails
+
+- **Hard security boundaries (enforced by kernel, crypto, SSH, or firewall):** `sops-nix` + `age` secret custody (`D-03`), systemd mount-namespace sandboxing (`D-24`, `D-34`), dedicated unprivileged service accounts (`hermes`, `aimem`, `comms`, `jobsearch`, `photoprism`, `D-42`, `D-43`), the WSL2 `hermes-runner` `ForceCommand` allowlist (`D-41`), explicit `tailscale0` TCP port allowlisting with `--netfilter-mode=nodivert` and tailnet-IP SOPS binds (`D-43`), and structural read-only WhatsApp / draft-only Gmail env locks (`D-06`).
+- **Soft, availability-biased operational guardrails (not security boundaries):** Fail-open runtime plugin hooks (`api-spend-breaker` mode checks in `context-breaker` and `dispatch-envelope-gate`, write-size/truncation gates in `D-23`/`D-39`) and tool `approvals.deny` globs. These reduce accidental cost and operational churn without wedging sessions on hook errors; **provider-side billing caps** (OpenRouter key/account credit limits) remain the true hard spending limit.
 
 ## 3. Active Decisions & Rejected Alternatives (ADRs)
 

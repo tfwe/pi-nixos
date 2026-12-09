@@ -1,23 +1,21 @@
-# Contributing
+# Contributing & Development Workflow
 
-`pi-nixos` is a solo-maintained personal NixOS infrastructure repository published as a reference architecture. Bug reports, security notices, and small focused pull requests are welcome, though feature requests outside the maintainer's hardware and workflow scope may be declined.
+`tfwe/pi-nixos` is a **solo-maintained personal production homelab** published as a reference architecture, not a turnkey multi-hardware template. Bug reports, security notices, and small focused fixes are welcome; requests to parameterize `hosts/pi/` for other hardware or multi-user setups are out of scope.
 
-## Forking for Your Own Hardware
+## Solo & AI-Agent PR-Gated Workflow
 
-If you adapt this flake for your own Raspberry Pi 4B:
+All changes—whether authored by the maintainer or a coding agent following [AGENTS.md](AGENTS.md)—go through the same PR-gated pipeline:
 
-1. Replace the `age` public keys in `.sops.yaml` with your own operator key and Pi host SSH key (`ssh-to-age`).
-2. Create your own encrypted `secrets/pi.yaml` with `sops secrets/pi.yaml`.
-3. Review `hosts/pi/configuration.nix` and `modules/*.nix` for host-specific mounts, Tailscale settings, and optional gated services.
-
-## Pull Request Workflow
-
-- Open a Pull Request targeting `main` (direct pushes to `main` are blocked by branch rules).
-- Keep commits and PR descriptions free of Tier-1 data (credentials, specific Tailscale/LAN IPs, MAC addresses, or personal identifiers).
-- Run the full repository verification gate before marking a PR ready for review:
+1. **Branch & Draft PR:** Create a topic branch off `main` and open a draft pull request (`gh pr create --draft`). Direct pushes to `main` are blocked by branch rules.
+2. **Tier-1 Secret Hygiene:** Never commit credentials, specific Tailscale/LAN IPs, MAC addresses, or personal identifiers outside `secrets/pi.yaml` (see [SECURITY.md](SECURITY.md)).
+3. **ADR-to-Ratchet Discipline:** Whenever a PR fixes a new failure mode or introduces a security/reliability boundary, add both a binding ADR row in [ARCHITECTURE.md](ARCHITECTURE.md) and a mechanical check in `scripts/check.sh` (plus unit tests under `tests/` where applicable).
+4. **Local Verification Gates:** Run both gates before marking a PR ready for review:
 
 ```bash
 nix develop --command ./scripts/check.sh
+./scripts/review-diff.sh --base main
 ```
 
-- When fixing a new failure mode or invariant violation, add a matching ADR row in `ARCHITECTURE.md` and an automated check in `scripts/check.sh`.
+5. **CI & Merge:** Wait for all GitHub Actions checks (including `gitleaks`, static linters, `pytest`, and `review-diff.sh`) to pass, then squash-merge into `main`.
+
+If you are studying this repository for your own NixOS host, treat `ARCHITECTURE.md` and `modules/*.nix` as reference patterns rather than a drop-in flake—`.sops.yaml`, `secrets/pi.yaml`, and `hosts/pi/configuration.nix` are intentionally pinned to the maintainer's hardware.

@@ -9,6 +9,22 @@ This repository contains a declarative NixOS configuration for a personal Raspbe
 
 `secrets/pi.yaml` is encrypted to the repository owner's `age` public keys declared in `.sops.yaml` and cannot be decrypted without the corresponding private keys.
 
+## Enforcement Boundaries: Hard Controls vs. Soft Operational Guardrails
+
+To keep the threat model honest, controls in `tfwe/pi-nixos` are explicitly separated into **hard security boundaries** and **soft, availability-biased operational guardrails**:
+
+### Hard Security Boundaries (OS, Kernel, Crypto & Network Enforced)
+- **Secret custody (`D-03`):** `sops-nix` + `age` runtime decryption to `/run/secrets/` (`0400`/`0440` or systemd `LoadCredential`), verified by `net-id-guard`, `review-diff.sh`, and full-history `gitleaks`.
+- **Kernel sandboxing & service-user isolation (`D-24`, `D-34`, `D-42`, `D-43`):** `hermes`, `aimem`, `comms`, `jobsearch`, and `photoprism` run as dedicated unprivileged system accounts with `ProtectSystem = "strict"`, `ProtectHome = true`, `PrivateTmp = true`, and `NoNewPrivileges = true` (with `hermes-shared-sync` as the sole documented non-networked `carlo` `ProtectHome = "read-only"` bridge), plus `0770 photoprism:photoprism` storage.
+- **Cross-host SSH custody boundary (`D-41`):** `wsl-run` targets an unprivileged `hermes-runner` WSL2 user restricted by SSH `authorized_keys` (`command=...,restrict`), `sshd_config.d/90-hermes-runner.conf`, and a root-owned Python `ForceCommand` allowlist (`scripts/wsl/hermes-wsl-dispatch.py`, `shell=False`) with zero access to `carlo`'s SOPS keys, `gh` auth, or `sudo`.
+- **Tailnet firewall & service binds (`D-43`):** Explicit `networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 445 2342 8770 9119 9130 ]` paired with `services.tailscale.extraSetFlags = [ "--netfilter-mode=nodivert" ]`, tailnet-IP SOPS binds for `jobsearch-serve` and `hermes-dashboard`, and `services.samba.openFirewall = false`.
+- **Structural outbound-comms locks (`D-06`):** `WHATSAPP_READ_ONLY=1` / `ARM_READ_ONLY_GUARD=1` and `GMAIL_MODE=draft-only` enforced in service environments.
+
+### Soft, Availability-Biased Operational Guardrails (Not Hard Security Boundaries)
+- **Fail-open runtime hooks (`D-23`, `D-39`):** `api-spend-breaker` mode-file enforcement in `context-breaker` (`pre_llm_call`) and `dispatch-envelope-gate` (`pre_tool_call`), as well as truncation and write-size gates, intentionally **fail open** on hook errors or dry-run markers so a broken guardrail cannot wedge the agent.
+- **Tool `approvals.deny` globs & prompt rules (`SOUL.md`, `AGENTS.md`):** Pattern-based command denylists and system-prompt rules reduce operator mistakes and token waste, but are bypassable by a sufficiently adversarial or prompt-injected model and are never relied upon for containment.
+- **Authoritative spending cap:** **Provider-side billing caps** (e.g., OpenRouter API key and account credit limits) are the true hard spending limit. The Pi-side `$7/$10` `api-spend-breaker` is an operational early-warning and soft circuit breaker layered on top.
+
 ## Reporting a Vulnerability or Accidental Leak
 
 If you discover a security vulnerability, misconfiguration, or accidental Tier-1 leak in this repository:
