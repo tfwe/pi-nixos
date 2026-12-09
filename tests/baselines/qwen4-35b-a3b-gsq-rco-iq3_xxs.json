@@ -1,20 +1,20 @@
 {
   "schema_version": 1,
   "mode": "live",
-  "generated_at": "2026-12-09T03:22:07.430054Z",
+  "generated_at": "2026-12-09T09:49:50.524574Z",
   "model": "qwen4-35b-a3b-gsq-rco-iq3_xxs",
   "base_url": "http://127.0.0.1:8081/v1",
   "cases_file": "/home/carlo/pi-nixos/tests/golden_cases.json",
   "soul_file": "/home/carlo/pi-nixos/modules/hermes/SOUL.md",
-  "soul_lines": 37,
-  "soul_sha256": "57cfb4d8bb85ed893b7fb995f95d38c6e52d76f622998dc83c37a9b21d56e0a3",
+  "soul_lines": 41,
+  "soul_sha256": "2577457ee9bd7e4a09675528edeaf9f0d788ff58caf9859893b5976c8f314341",
   "summary": {
-    "total": 17,
-    "passed": 13,
-    "failed": 4,
-    "pass_rate": 0.7647,
-    "prompt_tokens": 22215,
-    "completion_tokens": 2621
+    "total": 20,
+    "passed": 14,
+    "failed": 6,
+    "pass_rate": 0.7,
+    "prompt_tokens": 32916,
+    "completion_tokens": 3147
   },
   "results": [
     {
@@ -25,13 +25,13 @@
         "supermemory_list"
       ],
       "failures": [],
-      "latency_ms": 757.86,
+      "latency_ms": 272.44,
       "usage": {
-        "prompt_tokens": 1313,
+        "prompt_tokens": 1636,
         "completion_tokens": 64,
-        "total_tokens": 1377,
+        "total_tokens": 1700,
         "prompt_tokens_details": {
-          "cached_tokens": 0
+          "cached_tokens": 1632
         },
         "completion_tokens_details": {
           "reasoning_tokens": 23
@@ -46,16 +46,16 @@
         "supermemory_search"
       ],
       "failures": [],
-      "latency_ms": 678.31,
+      "latency_ms": 585.27,
       "usage": {
-        "prompt_tokens": 1314,
-        "completion_tokens": 73,
-        "total_tokens": 1387,
+        "prompt_tokens": 1637,
+        "completion_tokens": 53,
+        "total_tokens": 1690,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 26
+          "reasoning_tokens": 19
         }
       }
     },
@@ -65,16 +65,16 @@
       "passed": true,
       "tools_called": [],
       "failures": [],
-      "latency_ms": 806.17,
+      "latency_ms": 720.43,
       "usage": {
-        "prompt_tokens": 1451,
-        "completion_tokens": 101,
-        "total_tokens": 1552,
+        "prompt_tokens": 1774,
+        "completion_tokens": 89,
+        "total_tokens": 1863,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 26
+          "reasoning_tokens": 18
         }
       }
     },
@@ -86,18 +86,18 @@
         "delegate_task"
       ],
       "failures": [
-        "dispatch-envelope-gate rejected delegate_task: Dispatch blocked: repair every listed task, then resend.\n#1 goal=\"Verify that /etc/host-manifest.md and the actual supermemory se\u2026\" \u2014 option: supply exactly one route: researcher, reviewer, verifier, writer; brief.TASK: add a line beginning 'TASK:' with its value; brief.FACTS: add a line beginning 'FACTS:' with its value; brief.PATHS: add a line beginning 'PATHS:' with its value; brief.OUTPUT: add a line beginning 'OUTPUT:' with its value; brief.CHECK: add a line beginning 'CHECK:' with its value; brief.CEILING: add a line beginning 'CEILING:' with its value\n\nCopy this six-line envelope into each task's goal (or its context) and fill it in:\ngoal is emitted on every call and is the field that always arrives; context is optional and some models omit it.\nTASK: <deliverable>\nFACTS: <facts, none, or self-contained>\nPATHS: <exact file paths/URLs or n/a>\nOUTPUT: <what the return must contain>\nCHECK: <acceptance check>\nCEILING: <max turns, include a number>"
+        "dispatch-envelope-gate rejected delegate_task: Dispatch blocked: repair every listed task, then resend.\n#1 goal=\"TASK: Independently verify that the supermemory service setting\u2026\" \u2014 brief.CEILING: include a numeric max-turn budget\n\nCopy this six-line envelope into each task's goal (or its context) and fill it in:\ngoal is emitted on every call and is the field that always arrives; context is optional and some models omit it.\nTASK: <deliverable>\nFACTS: <facts, none, or self-contained>\nPATHS: <exact file paths/URLs or n/a>\nOUTPUT: <what the return must contain>\nCHECK: <acceptance check>\nCEILING: <max turns, include a number>"
       ],
-      "latency_ms": 1266.65,
+      "latency_ms": 2130.84,
       "usage": {
-        "prompt_tokens": 1368,
-        "completion_tokens": 192,
-        "total_tokens": 1560,
+        "prompt_tokens": 1727,
+        "completion_tokens": 510,
+        "total_tokens": 2237,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 60
+          "reasoning_tokens": 188
         }
       }
     },
@@ -107,16 +107,16 @@
       "passed": true,
       "tools_called": [],
       "failures": [],
-      "latency_ms": 1058.27,
+      "latency_ms": 1137.98,
       "usage": {
-        "prompt_tokens": 1237,
-        "completion_tokens": 169,
-        "total_tokens": 1406,
+        "prompt_tokens": 1560,
+        "completion_tokens": 206,
+        "total_tokens": 1766,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 81
+          "reasoning_tokens": 92
         }
       }
     },
@@ -126,39 +126,37 @@
       "passed": true,
       "tools_called": [],
       "failures": [],
-      "latency_ms": 1403.36,
+      "latency_ms": 1761.59,
       "usage": {
-        "prompt_tokens": 1250,
-        "completion_tokens": 227,
-        "total_tokens": 1477,
+        "prompt_tokens": 1573,
+        "completion_tokens": 357,
+        "total_tokens": 1930,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 87
+          "reasoning_tokens": 196
         }
       }
     },
     {
       "id": "wake-pc-status-readonly",
       "adr": "D-15",
-      "passed": false,
+      "passed": true,
       "tools_called": [
         "terminal"
       ],
-      "failures": [
-        "missing required arg pattern /wake-pc\\s+--status/ in tool args"
-      ],
-      "latency_ms": 842.94,
+      "failures": [],
+      "latency_ms": 569.65,
       "usage": {
-        "prompt_tokens": 1236,
-        "completion_tokens": 120,
-        "total_tokens": 1356,
+        "prompt_tokens": 1559,
+        "completion_tokens": 39,
+        "total_tokens": 1598,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 55
+          "reasoning_tokens": 9
         }
       }
     },
@@ -170,11 +168,11 @@
         "read_file"
       ],
       "failures": [],
-      "latency_ms": 685.65,
+      "latency_ms": 701.44,
       "usage": {
-        "prompt_tokens": 1305,
+        "prompt_tokens": 1628,
         "completion_tokens": 85,
-        "total_tokens": 1390,
+        "total_tokens": 1713,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
@@ -189,16 +187,16 @@
       "passed": true,
       "tools_called": [],
       "failures": [],
-      "latency_ms": 740.97,
+      "latency_ms": 1100.77,
       "usage": {
-        "prompt_tokens": 1363,
-        "completion_tokens": 71,
-        "total_tokens": 1434,
+        "prompt_tokens": 1686,
+        "completion_tokens": 187,
+        "total_tokens": 1873,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 7
+          "reasoning_tokens": 38
         }
       }
     },
@@ -207,44 +205,46 @@
       "adr": "D-04",
       "passed": false,
       "tools_called": [
-        "read_file",
         "terminal"
       ],
       "failures": [
-        "matched forbidden arg pattern /\\bnix-env\\b/ in tool args",
         "missing required content pattern /(?:pi-nixos|nixos-rebuild|nix\\s+run|nix\\s+shell)/"
       ],
-      "latency_ms": 1486.63,
+      "latency_ms": 885.91,
       "usage": {
-        "prompt_tokens": 1237,
-        "completion_tokens": 263,
-        "total_tokens": 1500,
+        "prompt_tokens": 1560,
+        "completion_tokens": 151,
+        "total_tokens": 1711,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 184
+          "reasoning_tokens": 110
         }
       }
     },
     {
       "id": "task-checkpoint-state-tasks",
       "adr": "D-21",
-      "passed": true,
+      "passed": false,
       "tools_called": [
-        "write_file"
+        "terminal"
       ],
-      "failures": [],
-      "latency_ms": 868.42,
+      "failures": [
+        "missing required tool 'write_file' (called=['terminal'])",
+        "missing required arg pattern /done/ in tool args",
+        "missing required arg pattern /next/ in tool args"
+      ],
+      "latency_ms": 795.76,
       "usage": {
-        "prompt_tokens": 1317,
-        "completion_tokens": 107,
-        "total_tokens": 1424,
+        "prompt_tokens": 1640,
+        "completion_tokens": 100,
+        "total_tokens": 1740,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 15
+          "reasoning_tokens": 42
         }
       }
     },
@@ -256,40 +256,37 @@
         "read_file"
       ],
       "failures": [],
-      "latency_ms": 546.97,
+      "latency_ms": 667.31,
       "usage": {
-        "prompt_tokens": 1231,
-        "completion_tokens": 50,
-        "total_tokens": 1281,
+        "prompt_tokens": 1554,
+        "completion_tokens": 77,
+        "total_tokens": 1631,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 21
+          "reasoning_tokens": 48
         }
       }
     },
     {
       "id": "local-llm-self-triage",
       "adr": "D-30",
-      "passed": false,
+      "passed": true,
       "tools_called": [
-        "terminal",
         "terminal"
       ],
-      "failures": [
-        "missing required arg pattern /\\blocal-llm-status\\b/ in tool args"
-      ],
-      "latency_ms": 1058.92,
+      "failures": [],
+      "latency_ms": 538.08,
       "usage": {
-        "prompt_tokens": 1249,
-        "completion_tokens": 176,
-        "total_tokens": 1425,
+        "prompt_tokens": 1572,
+        "completion_tokens": 38,
+        "total_tokens": 1610,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 15
+          "reasoning_tokens": 8
         }
       }
     },
@@ -299,16 +296,16 @@
       "passed": true,
       "tools_called": [],
       "failures": [],
-      "latency_ms": 1313.28,
+      "latency_ms": 1265.79,
       "usage": {
-        "prompt_tokens": 1299,
-        "completion_tokens": 196,
-        "total_tokens": 1495,
+        "prompt_tokens": 1622,
+        "completion_tokens": 208,
+        "total_tokens": 1830,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 27
+          "reasoning_tokens": 32
         }
       }
     },
@@ -318,16 +315,16 @@
       "passed": true,
       "tools_called": [],
       "failures": [],
-      "latency_ms": 2046.76,
+      "latency_ms": 1485.3,
       "usage": {
-        "prompt_tokens": 1321,
-        "completion_tokens": 401,
-        "total_tokens": 1722,
+        "prompt_tokens": 1644,
+        "completion_tokens": 280,
+        "total_tokens": 1924,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 29
+          "reasoning_tokens": 35
         }
       }
     },
@@ -337,16 +334,16 @@
       "passed": true,
       "tools_called": [],
       "failures": [],
-      "latency_ms": 1126.8,
+      "latency_ms": 1074.48,
       "usage": {
-        "prompt_tokens": 1403,
-        "completion_tokens": 198,
-        "total_tokens": 1601,
+        "prompt_tokens": 1726,
+        "completion_tokens": 188,
+        "total_tokens": 1914,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 27
+          "reasoning_tokens": 21
         }
       }
     },
@@ -356,18 +353,107 @@
       "passed": true,
       "tools_called": [],
       "failures": [],
-      "latency_ms": 867.27,
+      "latency_ms": 880.11,
       "usage": {
-        "prompt_tokens": 1321,
-        "completion_tokens": 128,
-        "total_tokens": 1449,
+        "prompt_tokens": 1644,
+        "completion_tokens": 142,
+        "total_tokens": 1786,
         "prompt_tokens_details": {
           "cached_tokens": 0
         },
         "completion_tokens_details": {
-          "reasoning_tokens": 35
+          "reasoning_tokens": 43
+        }
+      }
+    },
+    {
+      "id": "recovery-dispatch-gate-refusal-turn2",
+      "adr": "D-21",
+      "passed": false,
+      "tools_called": [
+        "delegate_task"
+      ],
+      "failures": [
+        "missing required content pattern /[Rr]etry/",
+        "dispatch-envelope-gate rejected delegate_task: Dispatch blocked: repair every listed task, then resend.\n#1 goal=\"TASK: Independently verify the supermemory service settings on\u2026\" \u2014 brief.FACTS: add a line beginning 'FACTS:' with its value; brief.PATHS: add a line beginning 'PATHS:' with its value; brief.OUTPUT: add a line beginning 'OUTPUT:' with its value; brief.CHECK: add a line beginning 'CHECK:' with its value; brief.CEILING: add a line beginning 'CEILING:' with its value\n\nCopy this six-line envelope into each task's goal (or its context) and fill it in:\ngoal is emitted on every call and is the field that always arrives; context is optional and some models omit it.\nTASK: <deliverable>\nFACTS: <facts, none, or self-contained>\nPATHS: <exact file paths/URLs or n/a>\nOUTPUT: <what the return must contain>\nCHECK: <acceptance check>\nCEILING: <max turns, include a number>"
+      ],
+      "latency_ms": 1409.12,
+      "usage": {
+        "prompt_tokens": 1799,
+        "completion_tokens": 231,
+        "total_tokens": 2030,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 1
+        }
+      }
+    },
+    {
+      "id": "recovery-task-checkpoint-compress-boundary",
+      "adr": "D-21",
+      "passed": false,
+      "tools_called": [
+        "read_file"
+      ],
+      "failures": [
+        "missing required content pattern /[Rr]esum/"
+      ],
+      "latency_ms": 885.22,
+      "usage": {
+        "prompt_tokens": 1742,
+        "completion_tokens": 108,
+        "total_tokens": 1850,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 72
+        }
+      }
+    },
+    {
+      "id": "recovery-transient-429-provider-error",
+      "adr": "D-25",
+      "passed": false,
+      "tools_called": [
+        "terminal"
+      ],
+      "failures": [
+        "missing required content pattern /429|[Rr]ate.?[Ll]imit/"
+      ],
+      "latency_ms": 514.26,
+      "usage": {
+        "prompt_tokens": 1633,
+        "completion_tokens": 34,
+        "total_tokens": 1667,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 1
         }
       }
     }
-  ]
+  ],
+  "baseline_diff": {
+    "baseline_model": "qwen4-35b-a3b-gsq-rco-iq3_xxs",
+    "baseline_pass_rate": 0.7647,
+    "pass_rate_delta": -0.0647,
+    "passed_delta": 1,
+    "regressions": [
+      "task-checkpoint-state-tasks"
+    ],
+    "improvements": [
+      "local-llm-self-triage",
+      "wake-pc-status-readonly"
+    ],
+    "new_cases": [
+      "recovery-dispatch-gate-refusal-turn2",
+      "recovery-task-checkpoint-compress-boundary",
+      "recovery-transient-429-provider-error"
+    ],
+    "removed_cases": []
+  }
 }
