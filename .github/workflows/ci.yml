@@ -104,6 +104,7 @@ jobs:
   semantic-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    continue-on-error: true # advisory sticky PR comment; deterministic `ci` job is the merge gate
     permissions:
       contents: read
       pull-requests: write # sticky semantic-review PR comment (ADR D-44)

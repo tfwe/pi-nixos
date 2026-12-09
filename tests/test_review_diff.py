@@ -565,5 +565,20 @@ class ReviewDiffTests(unittest.TestCase):
         self.assertIn("ALL CHECKS PASSED", proc.stdout)
 
 
+class SemanticReviewConfigTests(unittest.TestCase):
+    """Ensure review-diff semantic defaults stay off gpt-oss-20b and include diff polarity rules."""
+
+    def test_default_model_and_diff_polarity_rules(self) -> None:
+        script = (REPO_ROOT / "scripts" / "review-diff.sh").read_text(encoding="utf-8")
+        self.assertIn('DEFAULT_MODEL = "google/gemma-4-31b-it:free"', script)
+        self.assertNotIn('DEFAULT_MODEL = "openai/gpt-oss-20b"', script)
+        self.assertIn("Unified diff polarity rules:", script)
+        self.assertIn("REMOVED by this PR", script)
+
+    def test_ci_semantic_review_is_advisory(self) -> None:
+        ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("continue-on-error: true", ci_yml)
+
+
 if __name__ == "__main__":
     unittest.main()

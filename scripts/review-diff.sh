@@ -16,12 +16,16 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_MODEL = "openai/gpt-oss-20b"
+DEFAULT_MODEL = "google/gemma-4-31b-it:free"
 DEFAULT_API_KEY_ENV = "OPENROUTER_API_KEY"
 
 SEMANTIC_SYSTEM_PROMPT = """You are a strict, read-only fresh-context code reviewer for pi-nixos.
 You have no write tools and no access to decrypted secrets.
 Evaluate ONLY the provided git diff against the 5-point Review Checklist.
+Unified diff polarity rules:
+- Lines starting with '-' are REMOVED by this PR and do NOT exist after the patch. Never report a removed '-' line as still present.
+- Lines starting with '+' are ADDED by this PR; unchanged context lines begin with a single space.
+- Do not report hypothetical failures that contradict explicit guards, tests, or removals shown in the diff.
 Respond with a single JSON object (no surrounding prose) with this exact schema:
 {
   "verdict": "PASS" | "CHANGES_REQUESTED",
