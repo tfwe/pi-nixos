@@ -1054,4 +1054,15 @@ fi
 grep -q 'hooks\.autoPush' .githooks/post-commit || { echo "FAIL (D-46): .githooks/post-commit must be opt-in via hooks.autoPush"; exit 1; }
 grep -q 'Repository Provenance' CONTRIBUTING.md || { echo "FAIL (D-46): CONTRIBUTING.md must document pre-public issue provenance"; exit 1; }
 
+echo "[ratchet D-47] Verifying Issue #11 non-git test safety, baseline triage, and DR/build verification..."
+test -f tests/baselines/TRIAGE.md || { echo "FAIL (D-47): tests/baselines/TRIAGE.md missing"; exit 1; }
+test -f tests/test_dr_and_build_verification.py || { echo "FAIL (D-47): tests/test_dr_and_build_verification.py missing"; exit 1; }
+grep -qF 'nix eval --raw .#nixosConfigurations.pi.config.system.build.toplevel.drvPath' .github/workflows/ci.yml || { echo "FAIL (D-47): .github/workflows/ci.yml must instantiate Pi system toplevel.drvPath"; exit 1; }
+grep -q '^| \*\*D-47\*\* |' ARCHITECTURE.md || { echo "FAIL (D-47): ARCHITECTURE.md missing D-47 ADR row"; exit 1; }
+if [ "${SKIP_NIX_EVAL:-0}" != "1" ]; then
+  pi_drv="$(nix eval --raw .#nixosConfigurations.pi.config.system.build.toplevel.drvPath)"
+  test -n "$pi_drv" && test -f "$pi_drv" || { echo "FAIL (D-47): Pi system toplevel.drvPath instantiation failed"; exit 1; }
+  echo "D-47 Pi system drvPath instantiation OK: $pi_drv"
+fi
+
 echo "ALL CHECKS PASSED."

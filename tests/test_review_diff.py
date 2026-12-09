@@ -16,6 +16,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 REVIEW_SCRIPT = REPO_ROOT / "scripts" / "review-diff.sh"
 
 
+def _has_git_head(repo: Path) -> bool:
+    if not (repo / ".git").exists():
+        return False
+    proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
+        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", "HEAD"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
         ["git", "-C", str(repo), *args],  # noqa: S607  # fixed system binary resolved on PATH
@@ -560,9 +572,17 @@ class ReviewDiffTests(unittest.TestCase):
             self.assertIn("FAIL semantic:", proc.stderr)
 
     def test_smoke_on_live_repo_head(self) -> None:
+        if not _has_git_head(REPO_ROOT):
+            self.skipTest("REPO_ROOT is not a git checkout (no HEAD)")
         proc = self._run_review("--repo", str(REPO_ROOT), "--base", "HEAD", "--head", "HEAD")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("ALL CHECKS PASSED", proc.stdout)
+
+    def test_non_git_directory_fails_closed_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = self._run_review("--repo", tmp, "--base", "HEAD", "--head", "HEAD")
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("Base git ref not found: HEAD", proc.stdout + proc.stderr)
 
 
 class SemanticReviewConfigTests(unittest.TestCase):
