@@ -1,4 +1,4 @@
-{ config, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
   commsPython = pkgs.python3.withPackages (ps: [
@@ -54,7 +54,14 @@ in
     description = "Dedicated unprivileged jobsearch-serve account";
   };
 
-  users.users.carlo.extraGroups = [ "comms" "jobsearch" ];
+  users.groups.photoprism = { };
+  users.users.photoprism = {
+    isSystemUser = true;
+    group = "photoprism";
+    description = "Dedicated unprivileged PhotoPrism service account";
+  };
+
+  users.users.carlo.extraGroups = [ "comms" "jobsearch" "photoprism" ];
 
   environment.systemPackages = with pkgs; [
     nodejs
@@ -63,7 +70,7 @@ in
   ];
 
   systemd.tmpfiles.rules = [
-    "d /mnt/ssd/photoprism-storage 0777 root root -"
+    "d /mnt/ssd/photoprism-storage 0770 photoprism photoprism -"
     "d /var/lib/hermes/scripts 0750 hermes hermes -"
     "d /var/lib/hermes/skills/productivity 0750 hermes hermes -"
     "d /var/lib/comms 0750 comms comms -"
@@ -85,6 +92,15 @@ in
     mode = "0400";
     content = ''
       DIGEST_BOARD_HOST=${config.sops.placeholder.pi_tailscale_ip}
+    '';
+  };
+
+  sops.templates."jobsearch-serve.env" = {
+    owner = "jobsearch";
+    group = "jobsearch";
+    mode = "0400";
+    content = ''
+      JOBSEARCH_HOST=${config.sops.placeholder.pi_tailscale_ip}
     '';
   };
 
@@ -158,14 +174,17 @@ in
       User = "jobsearch";
       Group = "jobsearch";
       WorkingDirectory = "/var/lib/jobsearch/jobsearch";
-      EnvironmentFile = [ "-/var/lib/jobsearch/.config/jobsearch/serve.env" ];
+      EnvironmentFile = [
+        config.sops.templates."jobsearch-serve.env".path
+        "-/var/lib/jobsearch/.config/jobsearch/serve.env"
+      ];
       Environment = [
         "RESUME_FACTS_PATH=/var/lib/hermes-shared/resume/facts.yaml"
         "PYTHONPATH=/var/lib/jobsearch/jobsearch"
         "TECTONIC_BIN=${pkgs.tectonic}/bin/tectonic"
         "PATH=/run/current-system/sw/bin"
       ];
-      ExecStart = "${commsPython}/bin/python3 -m jobsearch.serve --host 0.0.0.0 --port 8770";
+      ExecStart = "${commsPython}/bin/python3 -m jobsearch.serve --host \${JOBSEARCH_HOST} --port 8770";
       Restart = "on-failure";
       RestartSec = 10;
       RestartPreventExitStatus = 78;
@@ -195,9 +214,17 @@ in
   systemd.services.photoprism = {
     after = [ "mnt-ssd.mount" "network-online.target" ];
     wants = [ "network-online.target" ];
-    serviceConfig.ExecStartPre = [
-      "${pkgs.util-linux}/bin/mountpoint -q /mnt/ssd"
-    ];
+    serviceConfig = {
+      # ADR D-43 (Issue #7): use static photoprism system user so /mnt/ssd/photoprism-storage
+      # can be 0770 photoprism:photoprism instead of world-writable root:root.
+      DynamicUser = lib.mkForce false;
+      User = lib.mkForce "photoprism";
+      Group = lib.mkForce "photoprism";
+      UMask = lib.mkForce "0027";
+      ExecStartPre = [
+        "${pkgs.util-linux}/bin/mountpoint -q /mnt/ssd"
+      ];
+    };
   };
 
   systemd.services.resume-drive-sync = {

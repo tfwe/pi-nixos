@@ -553,7 +553,7 @@ if ! grep -q 'usb-storage.quirks=0bda:9210:u' hosts/pi/configuration.nix; then
   echo "FAIL (D-16): hosts/pi/configuration.nix missing usb-storage.quirks=0bda:9210:u in boot.kernelParams" >&2
   exit 1
 fi
-if [ "$(grep -c 'after = \[ "network-online.target" "hermes-skills-mutable-init.service" "supermemory.service" \];' modules/hermes.nix)" -lt 2 ]; then
+if [ "$(grep -cE 'after = \[ "network-online\.target" ("tailscaled\.service" )?"hermes-skills-mutable-init\.service" "supermemory\.service" \];' modules/hermes.nix)" -lt 2 ]; then
   echo "FAIL (D-16): hermes-gateway and hermes-dashboard must order after supermemory.service" >&2
   exit 1
 fi
@@ -928,4 +928,56 @@ if ! grep -q 'D-40' ARCHITECTURE.md; then
   exit 1
 fi
 
+
+# Ratchet D-43 (Issue #7): explicit tailscale0 firewall, tailnet service binds, static photoprism 0770
+echo "[ratchet D-43] Verifying Issue #7 network, firewall, and storage hardening..."
+grep -q '| \*\*D-43\*\* |' ARCHITECTURE.md || { echo "FAIL: ADR D-43 missing in ARCHITECTURE.md"; exit 1; }
+if grep -rnE '^[^#]*\b0?777\b' hosts/pi/configuration.nix modules/*.nix; then
+  echo "FAIL: world-writable 0777 rule found in Nix configs (ADR D-43)"
+  exit 1
+fi
+if grep -q 'trustedInterfaces = \[ "tailscale0" \]' hosts/pi/configuration.nix; then
+  echo "FAIL: blanket tailscale0 trustedInterfaces must stay removed (ADR D-43)"
+  exit 1
+fi
+if grep -q 'jobsearch\.serve --host 0\.0\.0\.0' modules/comms.nix; then
+  echo "FAIL: jobsearch-serve must not bind to 0.0.0.0 (ADR D-43)"
+  exit 1
+fi
+if grep -q 'hermes dashboard --host 0\.0\.0\.0' modules/hermes.nix; then
+  echo "FAIL: hermes-dashboard must not bind to 0.0.0.0 (ADR D-43)"
+  exit 1
+fi
+if [ "${SKIP_NIX_EVAL:-0}" != "1" ]; then
+  nix eval --json .#nixosConfigurations.pi.config --apply 'cfg: {
+    trusted = cfg.networking.firewall.trustedInterfaces;
+    tsPorts = cfg.networking.firewall.interfaces.tailscale0.allowedTCPPorts;
+    tsFlags = cfg.services.tailscale.extraSetFlags;
+    sambaFw = cfg.services.samba.openFirewall;
+    jsExec = cfg.systemd.services.jobsearch-serve.serviceConfig.ExecStart;
+    hdExec = cfg.systemd.services.hermes-dashboard.serviceConfig.ExecStart;
+    ppDyn = cfg.systemd.services.photoprism.serviceConfig.DynamicUser;
+    ppUser = cfg.users.users.photoprism.isSystemUser;
+    badTmp = builtins.filter (r: builtins.match ".*(0777| 777 ).*" r != null) cfg.systemd.tmpfiles.rules;
+  }' | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+trusted = d["trusted"]
+ts_ports = d["tsPorts"]
+ts_flags = d["tsFlags"]
+js_exec = d["jsExec"]
+hd_exec = d["hdExec"]
+bad_tmp = d["badTmp"]
+assert "tailscale0" not in trusted, f"tailscale0 still trusted: {trusted}"
+for p in (445, 2342, 8770, 9119, 9130):
+    assert p in ts_ports, f"port {p} missing from tailscale0 allowedTCPPorts: {ts_ports}"
+assert "--netfilter-mode=nodivert" in ts_flags, f"missing nodivert: {ts_flags}"
+assert d["sambaFw"] is False, "samba openFirewall must stay false"
+assert "0.0.0.0" not in js_exec and "JOBSEARCH_HOST" in js_exec, f"bad jobsearch ExecStart: {js_exec}"
+assert "0.0.0.0" not in hd_exec and "HERMES_DASHBOARD_HOST" in hd_exec, f"bad hermes-dashboard ExecStart: {hd_exec}"
+assert d["ppDyn"] is False and d["ppUser"] is True, f"photoprism must use static system user: {d}"
+assert not bad_tmp, f"0777 tmpfiles rule found: {bad_tmp}"
+print("D-43 nix eval invariants OK")
+'
+fi
 echo "ALL CHECKS PASSED."
