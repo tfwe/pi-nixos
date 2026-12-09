@@ -3,7 +3,6 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    nixos-hardware.url = "github:NixOS/nixos-hardware/master";
     sops-nix = {
       url = "github:Mic92/sops-nix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -11,7 +10,7 @@
     hermes-agent.url = "github:NousResearch/hermes-agent";
   };
 
-  outputs = { self, nixpkgs, nixos-hardware, sops-nix, hermes-agent, ... }@inputs:
+  outputs = { self, nixpkgs, sops-nix, hermes-agent, ... }@inputs:
     let
       adminPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHNx18NSj3eSyULkt6szSC8a7Binsdon+SbCf9rOZRc2 carlo@pc";
     in {

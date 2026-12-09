@@ -1,13 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Skip auto-push during interactive rebases/merges or if explicitly bypassed
-if [ "${SKIP_AUTO_PUSH:-0}" = "1" ] || [ -d .git/rebase-merge ] || [ -d .git/rebase-apply ]; then
+# Opt-in auto-push hook (ADR D-46): disabled by default so local commits never
+# push unexpectedly when contributors enable core.hooksPath=.githooks.
+# Enable explicitly with `git config --bool hooks.autoPush true` or `AUTO_PUSH=1`.
+auto_push="${AUTO_PUSH:-}"
+if [ -z "$auto_push" ]; then
+  if [ "$(git config --bool --get hooks.autoPush 2>/dev/null || echo false)" = "true" ]; then
+    auto_push="1"
+  else
+    auto_push="0"
+  fi
+fi
+
+if [ "$auto_push" != "1" ] || [ "${SKIP_AUTO_PUSH:-0}" = "1" ] || [ -d .git/rebase-merge ] || [ -d .git/rebase-apply ]; then
   exit 0
 fi
 
 branch="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
-if [ -n "$branch" ]; then
-  echo "==> Auto-pushing '$branch' to origin..."
-  git push origin "$branch"
+case "$branch" in
+  ""|main|master)
+    exit 0
+    ;;
+esac
+
+if ! git remote get-url origin >/dev/null 2>&1; then
+  exit 0
 fi
+
+echo "==> Auto-pushing '$branch' to origin..."
+git push origin "$branch"

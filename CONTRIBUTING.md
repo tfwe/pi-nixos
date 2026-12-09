@@ -19,3 +19,15 @@ nix develop --command ./scripts/check.sh
 5. **CI & Merge:** Wait for all GitHub Actions checks (including `gitleaks`, static linters, `pytest`, and `review-diff.sh`) to pass, then squash-merge into `main`.
 
 If you are studying this repository for your own NixOS host, treat `ARCHITECTURE.md` and `modules/*.nix` as reference patterns rather than a drop-in flake—`.sops.yaml`, `secrets/pi.yaml`, and `hosts/pi/configuration.nix` are intentionally pinned to the maintainer's hardware.
+
+## Repository Provenance & Issue Numbering
+
+`tfwe/pi-nixos` was originally developed and hardened in a private bring-up repository before being published cleanly as a public repository with a fresh issue counter starting at `#1`. Historical references to higher issue numbers (such as `#58`–`#107`, including `#89`, `#100`, and `#107`) in `ARCHITECTURE.md`, `AGENTS.md`, `scripts/check.sh`, and unit tests refer to that pre-public bring-up tracker. **ADR IDs (`D-01`+)** in [ARCHITECTURE.md](ARCHITECTURE.md) are the canonical, self-contained cross-reference across both eras.
+
+## Optional Local Git Hooks (`.githooks/`)
+
+Local Git hooks are opt-in (`git config core.hooksPath .githooks`):
+
+- **`.githooks/pre-commit`:** Blocks commits when your local branch is behind `origin/<branch>` (bypass offline with `SKIP_SYNC_CHECK=1`).
+- **`.githooks/pre-push`:** Blocks accidental direct pushes to `main`/`master` to match the PR-only workflow.
+- **`.githooks/post-commit`:** Auto-pushing feature branches after commit is **disabled by default** (`D-46`). Opt in explicitly per clone with `git config --bool hooks.autoPush true` (or per command with `AUTO_PUSH=1`), and bypass anytime with `SKIP_AUTO_PUSH=1`. Protected branches (`main`/`master`) are never auto-pushed.
