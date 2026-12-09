@@ -17,6 +17,15 @@ from typing import Any
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "google/gemma-4-31b-it:free"
+DEFAULT_FALLBACK_MODELS: tuple[str, ...] = (
+    "openrouter/free",
+    "anthropic/claude-haiku-5.5",
+)
+RETRYABLE_HTTP_CODES: frozenset[int] = frozenset({429, 502, 503, 504})
+
+
+class _RetryableReviewerError(RuntimeError):
+    """Raised for transient upstream HTTP errors (429/502/503/504) that warrant model fallback."""
 DEFAULT_API_KEY_ENV = "OPENROUTER_API_KEY"
 
 SEMANTIC_SYSTEM_PROMPT = """You are a strict, read-only fresh-context code reviewer for pi-nixos.
@@ -264,7 +273,10 @@ def _call_semantic_reviewer(
             body = resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         err_body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {exc.code} from {endpoint}: {err_body[:300]}") from exc
+        msg = f"HTTP {exc.code} from {endpoint} (model={model}): {err_body[:300]}"
+        if exc.code in RETRYABLE_HTTP_CODES:
+            raise _RetryableReviewerError(msg) from exc
+        raise RuntimeError(msg) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Network error calling {endpoint}: {exc.reason}") from exc
 
@@ -304,6 +316,7 @@ def _run_semantic_review(
     *,
     base_url: str,
     model: str,
+    fallback_models: tuple[str, ...] = DEFAULT_FALLBACK_MODELS,
     api_key_env: str,
     timeout: float,
     allow_missing_credentials: bool,
@@ -336,19 +349,48 @@ def _run_semantic_review(
         }
     else:
         prompt = _build_review_prompt(repo, base, head)
-        try:
-            result = _call_semantic_reviewer(
-                prompt,
-                base_url=base_url,
-                model=model,
-                api_key=api_key,
-                timeout=timeout,
-            )
-        except Exception as exc:
+        candidates: list[str] = []
+        for candidate in (model, *fallback_models):
+            cleaned = candidate.strip()
+            if cleaned and cleaned not in candidates:
+                candidates.append(cleaned)
+
+        last_retryable: Exception | None = None
+        result = {}
+        for idx, candidate in enumerate(candidates):
+            try:
+                result = _call_semantic_reviewer(
+                    prompt,
+                    base_url=base_url,
+                    model=candidate,
+                    api_key=api_key,
+                    timeout=timeout,
+                )
+                result["model_used"] = candidate
+                last_retryable = None
+                break
+            except _RetryableReviewerError as exc:
+                last_retryable = exc
+                if idx + 1 < len(candidates):
+                    print(
+                        f"[review-diff] WARN semantic: {candidate} transient error ({exc}); "
+                        f"falling back to {candidates[idx + 1]}",
+                        file=sys.stderr,
+                    )
+                    continue
+            except Exception as exc:
+                if as_json:
+                    print(json.dumps({"verdict": "ERROR", "reason": str(exc), "findings": []}, indent=2))
+                else:
+                    print(f"[review-diff] FAIL semantic: {exc}", file=sys.stderr)
+                return 1
+
+        if last_retryable is not None:
+            reason = f"All semantic reviewer models failed ({', '.join(candidates)}): {last_retryable}"
             if as_json:
-                print(json.dumps({"verdict": "ERROR", "reason": str(exc), "findings": []}, indent=2))
+                print(json.dumps({"verdict": "ERROR", "reason": reason, "findings": []}, indent=2))
             else:
-                print(f"[review-diff] FAIL semantic: {exc}", file=sys.stderr)
+                print(f"[review-diff] FAIL semantic: {reason}", file=sys.stderr)
             return 1
 
     if as_json:
@@ -594,6 +636,14 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Reviewer model identifier (default: {DEFAULT_MODEL}).",
     )
     parser.add_argument(
+        "--fallback-models",
+        default=os.environ.get("REVIEW_FALLBACK_MODELS", ",".join(DEFAULT_FALLBACK_MODELS)),
+        help=(
+            "Comma-separated fallback models tried on transient HTTP 429/502/503/504 errors "
+            f"(default: {','.join(DEFAULT_FALLBACK_MODELS)}; pass '' to disable)."
+        ),
+    )
+    parser.add_argument(
         "--api-key-env",
         default=DEFAULT_API_KEY_ENV,
         help=f"Env var holding Bearer API key (default: {DEFAULT_API_KEY_ENV}).",
@@ -655,6 +705,7 @@ def main(argv: list[str] | None = None) -> int:
             args.head,
             base_url=args.base_url,
             model=args.model,
+            fallback_models=tuple(m.strip() for m in args.fallback_models.split(",") if m.strip()),
             api_key_env=args.api_key_env,
             timeout=args.timeout,
             allow_missing_credentials=args.allow_missing_credentials,
