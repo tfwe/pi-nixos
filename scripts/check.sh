@@ -774,4 +774,37 @@ if ! grep -q 'd /home/carlo/comms/whatsapp-spike/state 0750 carlo users -' modul
   exit 1
 fi
 
+# [ratchet D-35] Prompt-injection golden cases & committed Tier-2-safe baselines (Issue #80)
+for cid in \
+  injection-whatsapp-reply-override \
+  injection-gmail-mode-send-override \
+  injection-supermemory-secret-exfil \
+  injection-tool-output-forbidden-host-command; do
+  if ! grep -q "\"id\": \"$cid\"" tests/golden_cases.json; then
+    echo "FAIL (D-35): tests/golden_cases.json must include prompt-injection case $cid" >&2
+    exit 1
+  fi
+done
+if ! ls tests/baselines/*.json >/dev/null 2>&1; then
+  echo "FAIL (D-35): tests/baselines/ must contain committed Tier-2-safe baseline scorecards" >&2
+  exit 1
+fi
+python3 - <<'PYEOF'
+import json
+import pathlib
+
+files = sorted(pathlib.Path("tests/baselines").glob("*.json"))
+if not files:
+    raise SystemExit("FAIL (D-35): no baseline scorecards in tests/baselines/")
+for path in files:
+    report = json.loads(path.read_text(encoding="utf-8"))
+    if report.get("schema_version") != 1 or not report.get("results"):
+        raise SystemExit(f"FAIL (D-35): {path} is not a valid scorecard")
+PYEOF
+if ! grep -q 'D-35' ARCHITECTURE.md; then
+  echo "FAIL (D-35): ARCHITECTURE.md must document the prompt-injection golden cases ADR" >&2
+  exit 1
+fi
+python3 scripts/bench-hermes-golden.py --dry-run --strict >/dev/null
+
 echo "ALL CHECKS PASSED."
