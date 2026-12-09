@@ -445,7 +445,7 @@ assert cfg["hasHermesSharedSync"] is True, "hermes-shared-sync service missing"
 # D-34 / D-42 (Issue #81, Issue #6): systemd sandboxing & UID isolation for modules/comms.nix
 COMMS_SANDBOX_RW_PATHS = {
     "whatsapp-spike-listener": ["/var/lib/comms/whatsapp-spike"],
-    "digest-board": ["/var/lib/comms/digest-board", "/var/lib/hermes"],
+    "digest-board": ["/var/lib/comms/digest-board", "/var/lib/hermes/scripts", "/var/lib/hermes/state"],
     "jobsearch-serve": ["/var/lib/jobsearch/jobsearch", "/var/lib/jobsearch/.cache/Tectonic"],
     "resume-drive-sync": ["/var/lib/ai-memory"],
     "hermes-shared-sync": ["/var/lib/hermes-shared"],
@@ -991,5 +991,52 @@ grep -q '"flake.nix"' scripts/wsl/hermes-wsl-dispatch.py || { echo "FAIL (D-44):
 grep -q '^  semantic-review:' .github/workflows/ci.yml || { echo "FAIL (D-44): semantic-review must be isolated in its own CI job"; exit 1; }
 # shellcheck disable=SC2016
 grep -qF 'git show "origin/${{ github.base_ref }}:scripts/review-diff.sh"' .github/workflows/ci.yml || { echo "FAIL (D-44): semantic-review must load review-diff.sh from base_ref"; exit 1; }
+
+# Ratchet D-45 (Issue #17): narrow hermes group isolation, photoprism tailnet bind, age-encrypted backup, sudo doc
+echo "[ratchet D-45] Verifying Issue #17 host isolation, PhotoPrism bind, and backup encryption..."
+grep -q '| \*\*D-45\*\* |' ARCHITECTURE.md || { echo "FAIL: ADR D-45 missing in ARCHITECTURE.md"; exit 1; }
+grep -q 'security\.sudo\.wheelNeedsPassword = false' SECURITY.md || { echo "FAIL: SECURITY.md must document security.sudo.wheelNeedsPassword = false (ADR D-45)"; exit 1; }
+grep -q 'age-encryption\.org/v1' modules/ai-mem/ai-mem-backup-drive.py || { echo "FAIL: ai-mem-backup-drive.py must enforce age encryption (ADR D-45)"; exit 1; }
+if grep -q 'address = "0\.0\.0\.0";' modules/comms.nix; then
+  echo "FAIL: services.photoprism must not hardcode address = 0.0.0.0 (ADR D-45)"
+  exit 1
+fi
+if [ "${SKIP_NIX_EVAL:-0}" != "1" ]; then
+  nix eval --json .#nixosConfigurations.pi.config --apply 'cfg: {
+    hasHermesSharedGroup = cfg.users.groups ? hermes-shared;
+    commsGroups = cfg.users.users.comms.extraGroups;
+    jobsearchGroups = cfg.users.users.jobsearch.extraGroups;
+    aimemGroups = cfg.users.users.aimem.extraGroups;
+    sharedSyncGroup = cfg.systemd.services.hermes-shared-sync.serviceConfig.Group;
+    digestRw = cfg.systemd.services.digest-board.serviceConfig.ReadWritePaths;
+    ppHostEnv = cfg.systemd.services.photoprism.environment.PHOTOPRISM_HTTP_HOST or null;
+    ppEnvFiles = cfg.systemd.services.photoprism.serviceConfig.EnvironmentFile or [];
+    ppAfter = cfg.systemd.services.photoprism.after;
+    backupEnv = cfg.systemd.services.supermemory-backup.serviceConfig.Environment or [];
+  }' | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+js_groups = d["jobsearchGroups"]
+am_groups = d["aimemGroups"]
+sync_group = d["sharedSyncGroup"]
+digest_rw = d["digestRw"]
+pp_host = d["ppHostEnv"]
+pp_envs = d["ppEnvFiles"]
+pp_after = d["ppAfter"]
+bk_env = d["backupEnv"]
+assert d["hasHermesSharedGroup"] is True, "hermes-shared group missing"
+for svc in ("commsGroups", "jobsearchGroups", "aimemGroups"):
+    assert "hermes" not in d[svc], f"{svc} must not include hermes: {d[svc]}"
+assert "hermes-shared" in js_groups, f"jobsearch missing hermes-shared: {js_groups}"
+assert "hermes-shared" in am_groups, f"aimem missing hermes-shared: {am_groups}"
+assert sync_group == "hermes-shared", f"hermes-shared-sync group wrong: {sync_group}"
+assert "/var/lib/hermes" not in digest_rw, f"digest-board must not mount /var/lib/hermes rw: {digest_rw}"
+assert pp_host is None, f"photoprism static PHOTOPRISM_HTTP_HOST must be null: {pp_host}"
+assert any("photoprism.env" in str(p) for p in pp_envs), f"photoprism missing photoprism.env: {pp_envs}"
+assert "tailscaled.service" in pp_after, f"photoprism missing tailscaled.service in after: {pp_after}"
+assert any("SUPERMEMORY_BACKUP_SOPS_YAML=" in str(e) for e in bk_env), f"supermemory-backup missing SUPERMEMORY_BACKUP_SOPS_YAML: {bk_env}"
+print("D-45 nix eval invariants OK")
+'
+fi
 
 echo "ALL CHECKS PASSED."
