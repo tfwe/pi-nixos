@@ -61,9 +61,19 @@
     useDHCP = true;
     firewall = {
       enable = true;
-      trustedInterfaces = [ "tailscale0" ];
       allowedTCPPorts = [ 22 ];
       allowedUDPPorts = [ config.services.tailscale.port ];
+      # ADR D-43 (Issue #7): explicit per-port allowlist on tailscale0 instead of
+      # blanket interface trust (enforced with --netfilter-mode=nodivert below).
+      interfaces.tailscale0 = {
+        allowedTCPPorts = [
+          445  # Samba SMB3 (tailnet-only; D-10 POINTOPOINT TUN quirk)
+          2342 # PhotoPrism
+          8770 # jobsearch-serve
+          9119 # hermes-dashboard
+          9130 # digest-board
+        ];
+      };
     };
   };
 
@@ -107,6 +117,9 @@
   services.tailscale = {
     enable = true;
     authKeyFile = config.sops.secrets.tailscale_auth_key.path;
+    # ADR D-43 (Issue #7): stop tailscaled from inserting `-A ts-input -i tailscale0 -j ACCEPT`
+    # ahead of nixos-fw so networking.firewall.interfaces.tailscale0.allowedTCPPorts is enforced.
+    extraSetFlags = [ "--netfilter-mode=nodivert" ];
   };
 
   services.samba = {
