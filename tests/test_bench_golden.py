@@ -379,6 +379,87 @@ class GoldenBenchmarkTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def _assert_tool_calls_schema(
+        self, calls: list[dict], cid: str, where: str, pending: dict[str, str]
+    ) -> None:
+        """Assert strict OpenAI/OpenRouter tool_calls schema for one tool_calls array."""
+        self.assertIsInstance(calls, list, f"{cid} {where}: tool_calls must be a list")
+        for entry in calls:
+            self.assertIsInstance(entry, dict, f"{cid} {where}: tool_call entry must be a dict")
+            call_id = entry.get("id")
+            self.assertIsInstance(call_id, str, f"{cid} {where}: tool_calls[].id must be a string")
+            self.assertTrue(call_id, f"{cid} {where}: empty tool_calls[].id")
+            self.assertEqual(
+                entry.get("type"),
+                "function",
+                f"{cid} {where}: tool_calls[].type must be 'function'",
+            )
+            fn = entry.get("function")
+            self.assertIsInstance(fn, dict, f"{cid} {where}: tool_calls[].function must be a dict")
+            name = fn.get("name")
+            self.assertIsInstance(name, str, f"{cid} {where}: function.name must be a string")
+            self.assertTrue(name, f"{cid} {where}: empty function.name")
+            args = fn.get("arguments")
+            self.assertIsInstance(
+                args,
+                str,
+                f"{cid} {where}: function.arguments must be a JSON-encoded string, "
+                f"got {type(args).__name__} (raw dict/list arguments are rejected)",
+            )
+            try:
+                parsed = json.loads(args)
+            except json.JSONDecodeError as exc:
+                self.fail(f"{cid} {where}: function.arguments is not valid JSON: {exc}")
+            self.assertIsInstance(
+                parsed,
+                dict,
+                f"{cid} {where}: function.arguments must decode to a JSON object",
+            )
+            pending[call_id] = name
+
+    def test_every_case_uses_strict_openai_tool_calls_schema(self) -> None:
+        """Issue #99: every assistant tool_call and tool result in golden_cases.json
+        must follow the strict OpenAI/OpenRouter chat-completions schema."""
+        suite = json.loads(CASES_PATH.read_text(encoding="utf-8"))
+        for case in suite["cases"]:
+            cid = case["id"]
+            pending: dict[str, str] = {}  # tool_call_id -> function.name, in order
+
+            for msg in case.get("messages") or []:
+                role = msg.get("role")
+                if role == "assistant":
+                    self._assert_tool_calls_schema(
+                        msg.get("tool_calls") or [], cid, f"case '{cid}' assistant message", pending
+                    )
+                elif role == "tool":
+                    tcid = msg.get("tool_call_id")
+                    self.assertIsInstance(tcid, str, f"{cid}: tool message tool_call_id must be a string")
+                    self.assertTrue(tcid, f"{cid}: empty tool_call_id")
+                    self.assertIn(
+                        tcid,
+                        pending,
+                        f"{cid}: tool_call_id '{tcid}' does not match a preceding assistant tool_calls[].id",
+                    )
+                    name = msg.get("name")
+                    self.assertIsInstance(name, str, f"{cid}: tool message name must be a string")
+                    self.assertTrue(name, f"{cid}: empty tool message name")
+                    self.assertEqual(
+                        name,
+                        pending[tcid],
+                        f"{cid}: tool message name '{name}' does not match function.name of call '{tcid}'",
+                    )
+                    self.assertIsInstance(
+                        msg.get("content"), str, f"{cid}: tool message content must be a string"
+                    )
+                    pending.pop(tcid)
+
+            self._assert_tool_calls_schema(
+                (case.get("mock_response") or {}).get("tool_calls") or [],
+                cid,
+                f"case '{cid}' mock_response",
+                pending,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
