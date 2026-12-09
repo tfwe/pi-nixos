@@ -64,6 +64,7 @@ install_runner() {
 
   echo "==> Installing root-owned ForceCommand dispatcher at $DISPATCH_DST..."
   install -o root -g root -m 0755 "$SCRIPT_DIR/hermes-wsl-dispatch.py" "$DISPATCH_DST"
+  install -o root -g root -m 0644 "$SCRIPT_DIR/redactor_gate.py" "/usr/local/bin/redactor_gate.py"
 
   echo "==> Installing sshd drop-in at $SSHD_DROPIN_DST..."
   install -o root -g root -m 0644 "$SCRIPT_DIR/90-hermes-runner.conf" "$SSHD_DROPIN_DST"

@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+REVIEW_DIFF_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export REVIEW_DIFF_SCRIPT_DIR
 exec python3 - "$@" <<'PY'
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -587,6 +590,32 @@ def _check_tier1_hygiene(repo: Path, base: str, head: str) -> tuple[bool, str]:
     return True, "No Tier 1 secrets or network identifiers in added diff lines"
 
 
+def _check_redactor_corruption(repo: Path, base: str, head: str) -> tuple[bool, str]:
+    diff_out = _git(repo, "diff", "-U0", f"{base}...{head}").stdout
+    if not diff_out.strip():
+        return True, "No diff lines to scan for redactor/truncation corruption"
+
+    candidates = [repo / "scripts" / "wsl" / "redactor_gate.py"]
+    script_dir = os.environ.get("REVIEW_DIFF_SCRIPT_DIR", "").strip()
+    if script_dir:
+        candidates.append(Path(script_dir) / "wsl" / "redactor_gate.py")
+
+    gate_path = next((p for p in candidates if p.is_file()), None)
+    if gate_path is None:
+        return False, "Missing shared redactor gate module: scripts/wsl/redactor_gate.py"
+
+    spec = importlib.util.spec_from_file_location("redactor_gate", gate_path)
+    if spec is None or spec.loader is None:
+        return False, f"Unable to load redactor gate module: {gate_path}"
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    findings = mod.scan_diff_for_redactor_corruption(diff_out)
+    if findings:
+        return False, "Redactor/truncation corruption in added diff lines: " + "; ".join(findings[:5])
+    return True, "No redactor/truncation corruption in added diff lines"
+
+
 def _check_new_scripts_have_tests(repo: Path, base: str, head: str) -> tuple[bool, str]:
     added = _changed_files(repo, base, head, diff_filter="A")
     new_py_scripts = [p for p in added if p.startswith("scripts/") and p.endswith(".py")]
@@ -722,6 +751,7 @@ def main(argv: list[str] | None = None) -> int:
         ("soul-skills-sync", _check_soul_and_skills_sync(repo, base, args.head, changed)),
         ("plugin-parity", _check_plugin_parity(repo)),
         ("tier1-hygiene", _check_tier1_hygiene(repo, base, args.head)),
+        ("redactor-gate", _check_redactor_corruption(repo, base, args.head)),
         ("new-scripts-tests", _check_new_scripts_have_tests(repo, base, args.head)),
     ]
 
