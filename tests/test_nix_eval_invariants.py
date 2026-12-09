@@ -283,11 +283,39 @@ class NixEvalInvariantsTest(unittest.TestCase):
                 "protectKernelTunables",
                 "protectKernelModules",
                 "protectControlGroups",
+                "protectKernelLogs",
+                "protectClock",
+                "protectHostname",
                 "lockPersonality",
                 "restrictSUIDSGID",
+                "restrictNamespaces",
+                "restrictRealtime",
             ):
                 assert c[flag] is True, f"{unit} {flag} must be true"
+            assert c["systemCallArchitectures"] == "native"
+            assert c["capabilityBoundingSet"] == ""
+            assert c["ambientCapabilities"] == ""
+            assert c["umask"] == "0027"
             assert c["readWritePaths"] == rw, f"{unit} ReadWritePaths={c['readWritePaths']}"
+
+        # D-49: typed external workload contracts + read-only entrypoint locks + OnFailure alerts
+        workloads = self.cfg["piCommsWorkloads"]
+        expected_entrypoints = {
+            "whatsapp-spike-listener": ("whatsappSpike", "/var/lib/comms/whatsapp-spike/listen.mjs"),
+            "digest-board": ("digestBoard", "/var/lib/comms/digest-board/server.py"),
+            "jobsearch-serve": ("jobsearchServe", "/var/lib/jobsearch/jobsearch/jobsearch/serve.py"),
+            "resume-drive-sync": ("resumeDriveSync", "/var/lib/ai-memory/resume/sync_drive.py"),
+        }
+        for unit, (opt_key, entrypoint) in expected_entrypoints.items():
+            w = workloads[opt_key]
+            assert w["enable"] is True
+            assert w["entrypoint"] == entrypoint
+            assert not entrypoint.startswith("/home/")
+            assert entrypoint in comms[unit]["readOnlyPaths"], (
+                f"{unit} must pin entrypoint read-only (D-49): {comms[unit]['readOnlyPaths']}"
+            )
+        for oneshot in ("resume-drive-sync", "hermes-shared-sync"):
+            assert "watchdog-alert@%n.service" in comms[oneshot]["onFailure"]
 
         wa_env = comms["whatsapp-spike-listener"]["environment"]
         assert "WHATSAPP_READ_ONLY=1" in wa_env

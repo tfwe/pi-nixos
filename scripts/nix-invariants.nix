@@ -180,14 +180,27 @@ in
         protectKernelTunables = cfg.systemd.services.${name}.serviceConfig.ProtectKernelTunables;
         protectKernelModules = cfg.systemd.services.${name}.serviceConfig.ProtectKernelModules;
         protectControlGroups = cfg.systemd.services.${name}.serviceConfig.ProtectControlGroups;
+        protectKernelLogs = cfg.systemd.services.${name}.serviceConfig.ProtectKernelLogs or false;
+        protectClock = cfg.systemd.services.${name}.serviceConfig.ProtectClock or false;
+        protectHostname = cfg.systemd.services.${name}.serviceConfig.ProtectHostname or false;
         lockPersonality = cfg.systemd.services.${name}.serviceConfig.LockPersonality;
         restrictSUIDSGID = cfg.systemd.services.${name}.serviceConfig.RestrictSUIDSGID;
+        restrictNamespaces = cfg.systemd.services.${name}.serviceConfig.RestrictNamespaces or false;
+        restrictRealtime = cfg.systemd.services.${name}.serviceConfig.RestrictRealtime or false;
+        systemCallArchitectures = cfg.systemd.services.${name}.serviceConfig.SystemCallArchitectures or null;
+        capabilityBoundingSet = cfg.systemd.services.${name}.serviceConfig.CapabilityBoundingSet or null;
+        ambientCapabilities = cfg.systemd.services.${name}.serviceConfig.AmbientCapabilities or null;
+        umask = cfg.systemd.services.${name}.serviceConfig.UMask or null;
         readWritePaths = cfg.systemd.services.${name}.serviceConfig.ReadWritePaths;
+        readOnlyPaths = cfg.systemd.services.${name}.serviceConfig.ReadOnlyPaths or [ ];
+        onFailure = cfg.systemd.services.${name}.unitConfig.OnFailure or [ ];
         environment = cfg.systemd.services.${name}.serviceConfig.Environment or [ ];
         execStart = cfg.systemd.services.${name}.serviceConfig.ExecStart or "";
       };
     }) commsUnits
   );
+
+  piCommsWorkloads = cfg.piComms.workloads;
 
   photoprism = {
     inherit (cfg.systemd.services.photoprism) after;
