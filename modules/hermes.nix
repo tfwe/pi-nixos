@@ -51,14 +51,15 @@ let
     exec ${pkgs.python3}/bin/python3 ${./hermes/local-llm-status.py} "$@"
   '';
 
-  # Declarative SSH-to-WSL2 bash runner for Hermes (avoids nested fish/bash quoting).
-  wslBash = pkgs.writeShellScriptBin "wsl-bash" ''
+  # Restricted SSH-to-WSL2 subcommand runner for Hermes (Issue #5, ADR D-41).
+  # Targets unprivileged `hermes-runner` enforced by SSH ForceCommand allowlist.
+  wslRun = pkgs.writeShellScriptBin "wsl-run" ''
     set -euo pipefail
-    if [ "$#" -gt 0 ]; then
-      printf '%s\n' "$*" | exec ${pkgs.openssh}/bin/ssh -F ${config.sops.templates."hermes-ssh-config".path} wsl "bash -ls"
-    else
-      exec ${pkgs.openssh}/bin/ssh -F ${config.sops.templates."hermes-ssh-config".path} wsl "bash -ls"
+    if [ "$#" -eq 0 ]; then
+      echo "Usage: wsl-run <allowlisted-subcommand> [args...]" >&2
+      exit 2
     fi
+    exec ${pkgs.openssh}/bin/ssh -F ${config.sops.templates."hermes-ssh-config".path} wsl -- "$@"
   '';
 
   # Issue #60 (D-24): Kernel-level systemd mount-namespace sandboxing for
@@ -77,7 +78,7 @@ let
 
 in
 {
-  environment.systemPackages = [ hermesPkg localLlmStatus wslBash ];
+  environment.systemPackages = [ hermesPkg localLlmStatus wslRun ];
 
   nix.registry.nixpkgs.flake = inputs.nixpkgs;
 
@@ -106,7 +107,7 @@ in
 - Command: `local-llm-status` (zero-token, read-only check of `wake-pc --status` + `GET /v1/models` on `llm-arbiter` `:8081` and `lmstudio-local` `:1234`; classifies `ok`, `pc_offline`, `port_refused`, `models_empty`, `chat_stalled`). Pass `--probe-chat` only when diagnosing a suspected stream stall.
 
 ## WSL2 PC Build Host SSH
-- Command: `wsl-bash '<command>'` (or `wsl-bash << 'EOF' ... EOF`) runs bash commands directly on the x86_64 WSL2 PC build host over SOPS-managed SSH (`Host wsl`, pinned host key, dedicated `hermes@pi-wsl` key). Plain `ssh wsl` also uses `/var/lib/hermes/.ssh/config`.
+- Command: `wsl-run <subcommand> [args...]` runs allowlisted repo/CI/Draft-PR subcommands on the x86_64 WSL2 PC build host as unprivileged `hermes-runner` over SOPS-managed SSH (`Host wsl`, pinned host key, `ForceCommand /usr/local/bin/hermes-wsl-dispatch`, zero access to `carlo` credentials or arbitrary shells).
 '';
 
   users.groups.hermes = {};
@@ -157,7 +158,7 @@ in
       Host wsl
         HostName ${config.sops.placeholder.pc_tailscale_ip}
         Port ${config.sops.placeholder.pc_ssh_port}
-        User carlo
+        User hermes-runner
         IdentityFile ${config.sops.secrets.hermes_wsl_ssh_key.path}
         IdentitiesOnly yes
         BatchMode yes
