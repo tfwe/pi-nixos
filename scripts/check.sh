@@ -888,4 +888,22 @@ if ! grep -q 'D-39' ARCHITECTURE.md; then
   exit 1
 fi
 
+# [ratchet D-40] 7-day trace-eval regression alerts via watchdog-alert (Issue #82)
+if ! grep -q -- '--fail-on-regression' scripts/eval-hermes-traces.py; then
+  echo "FAIL (D-40): eval-hermes-traces.py must expose the opt-in --fail-on-regression flag" >&2
+  exit 1
+fi
+if ! grep -q -- '--trend-days 7 --fail-on-regression' modules/watchdogs.nix; then
+  echo "FAIL (D-40): hermes-trace-eval ExecStart must pass --trend-days 7 --fail-on-regression" >&2
+  exit 1
+fi
+if ! grep -q 'test_fail_on_regression' tests/test_harness_evals.py; then
+  echo "FAIL (D-40): test_harness_evals.py must cover --fail-on-regression exit codes" >&2
+  exit 1
+fi
+if ! grep -q 'D-40' ARCHITECTURE.md; then
+  echo "FAIL (D-40): ARCHITECTURE.md must document the trace-regression alerting ADR" >&2
+  exit 1
+fi
+
 echo "ALL CHECKS PASSED."

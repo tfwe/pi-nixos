@@ -237,7 +237,7 @@ in
       ProtectHome = true;
       PrivateTmp = true;
       ReadWritePaths = [ "/var/lib/hermes" ];
-      ExecStart = "${evalHermesTraces}/bin/eval-hermes-traces --log-dir /var/lib/hermes/logs --state-db /var/lib/hermes/state.db --since-hours 24 --require-traces --strict --output-dir /var/lib/hermes/state/eval-scorecards";
+      ExecStart = "${evalHermesTraces}/bin/eval-hermes-traces --log-dir /var/lib/hermes/logs --state-db /var/lib/hermes/state.db --since-hours 24 --require-traces --strict --trend-days 7 --fail-on-regression --output-dir /var/lib/hermes/state/eval-scorecards";
     };
   };
 

@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -104,6 +105,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--strict",
         action="store_true",
         help="Exit 1 when status is FAIL (violations or threshold breach).",
+    )
+    parser.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help=(
+            "With --trend-days, exit 2 when the trend diff reports regressions; "
+            "the daily scorecard is persisted first, insufficient history exits 0."
+        ),
     )
     parser.add_argument(
         "--max-context-blocks",
@@ -760,6 +769,27 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(format_scorecard(report))
 
+    trend = report.get("trend")
+    if args.fail_on_regression:
+        if args.trend_days is None:
+            print(
+                "warning: --fail-on-regression requires --trend-days; no trend computed, exiting 0",
+                file=sys.stderr,
+            )
+        elif isinstance(trend, dict) and trend.get("status") == "ok" and trend.get("regressions"):
+            parts = []
+            for metric in trend["regressions"]:
+                delta = trend.get("deltas", {}).get(metric, {})
+                parts.append(
+                    f"{metric} {int(delta.get('delta', 0)):+d} "
+                    f"({delta.get('first_date')}={delta.get('first_value')} -> "
+                    f"{delta.get('last_date')}={delta.get('last_value')})"
+                )
+            print(
+                f"TREND REGRESSION ({trend['window_days']}d window): " + "; ".join(parts),
+                file=sys.stderr,
+            )
+            return 2
     if args.strict and report["status"] != "PASS":
         return 1
     return 0

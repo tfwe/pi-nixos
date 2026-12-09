@@ -618,6 +618,111 @@ class TraceGraderFixtureEvals(unittest.TestCase):
             self.assertEqual(report2["trend"]["status"], "insufficient_history")
             self.assertEqual(report2["trend"]["scorecards_found"], 1)
 
+    def _run_grader_full(self, log_dir: Path, *extra_args: str) -> subprocess.CompletedProcess[str]:
+        proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
+            [sys.executable, str(EVAL_SCRIPT), "--log-dir", str(log_dir), "--strict", "--json", *extra_args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc
+
+    def test_fail_on_regression_exits_nonzero_and_persists_scorecard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log_dir = tmp_path / "logs"
+            log_dir.mkdir()
+            sc_dir = tmp_path / "scorecards"
+            today = dt.datetime.now(tz=dt.UTC).date()
+            self._write_scorecard(
+                sc_dir,
+                (today - dt.timedelta(days=2)).isoformat(),
+                {"context_blocks": 1, "repeat_refusals": 0, "rate_limit_or_provider_errors": 0},
+            )
+            self._write_scorecard(
+                sc_dir,
+                (today - dt.timedelta(days=1)).isoformat(),
+                {"context_blocks": 4, "repeat_refusals": 0, "rate_limit_or_provider_errors": 0},
+            )
+            proc = self._run_grader_full(
+                log_dir,
+                "--no-state-db",
+                "--trend-days",
+                "7",
+                "--fail-on-regression",
+                "--output-dir",
+                str(sc_dir),
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("TREND REGRESSION", proc.stderr)
+            self.assertIn("context_blocks +3", proc.stderr)
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["trend"]["regressions"], ["context_blocks"])
+            card_path = sc_dir / f"{today.isoformat()}.json"
+            self.assertTrue(card_path.is_file(), "scorecard must persist before regression exit")
+
+    def test_fail_on_regression_exits_zero_when_flat_or_improved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log_dir = tmp_path / "logs"
+            log_dir.mkdir()
+            sc_dir = tmp_path / "scorecards"
+            today = dt.datetime.now(tz=dt.UTC).date()
+            self._write_scorecard(
+                sc_dir,
+                (today - dt.timedelta(days=2)).isoformat(),
+                {"context_blocks": 3, "repeat_refusals": 2, "rate_limit_or_provider_errors": 1},
+            )
+            self._write_scorecard(
+                sc_dir,
+                (today - dt.timedelta(days=1)).isoformat(),
+                {"context_blocks": 1, "repeat_refusals": 2, "rate_limit_or_provider_errors": 1},
+            )
+            proc = self._run_grader_full(
+                log_dir,
+                "--no-state-db",
+                "--trend-days",
+                "7",
+                "--fail-on-regression",
+                "--output-dir",
+                str(sc_dir),
+            )
+            self.assertEqual(proc.returncode, 0)
+            self.assertNotIn("TREND REGRESSION", proc.stderr)
+
+    def test_fail_on_regression_exits_zero_with_insufficient_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log_dir = tmp_path / "logs"
+            log_dir.mkdir()
+            sc_dir = tmp_path / "scorecards"
+
+            proc = self._run_grader_full(
+                log_dir,
+                "--no-state-db",
+                "--trend-days",
+                "7",
+                "--fail-on-regression",
+                "--output-dir",
+                str(sc_dir),
+            )
+            self.assertEqual(proc.returncode, 0)
+            self.assertNotIn("TREND REGRESSION", proc.stderr)
+
+            today = dt.datetime.now(tz=dt.UTC).date()
+            self._write_scorecard(sc_dir, today.isoformat(), {"context_blocks": 9})
+            proc2 = self._run_grader_full(
+                log_dir,
+                "--no-state-db",
+                "--trend-days",
+                "7",
+                "--fail-on-regression",
+                "--output-dir",
+                str(sc_dir),
+            )
+            self.assertEqual(proc2.returncode, 0)
+            self.assertNotIn("TREND REGRESSION", proc2.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
