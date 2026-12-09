@@ -139,7 +139,7 @@ class VerifyPiUiTests(unittest.TestCase):
         )
         urls = {t.name: t.url for t in targets}
         self.assertEqual(urls["hermes-dashboard"], "http://pi-example.invalid:9119/")
-        self.assertEqual(urls["digest-board"], "http://pi-example.invalid:8765/")
+        self.assertEqual(urls["digest-board"], "http://pi-example.invalid:9130/")
         self.assertEqual(urls["jobsearch-serve"], "http://pi-example.invalid:8770/")
         self.assertEqual(urls["photoprism"], "http://pi-example.invalid:2342/")
         self.assertEqual(targets[0].username, "admin")
@@ -192,7 +192,7 @@ class VerifyPiUiTests(unittest.TestCase):
                 browser=_FakeBrowser({"digest-board": bad_http}),
                 target=verify_pi_ui.ResolvedTarget(
                     name="digest-board",
-                    url="http://pi-example.invalid:8765/",
+                    url="http://pi-example.invalid:9130/",
                     landmark_selectors=("main",),
                 ),
                 screenshot_path=Path(tmp) / "http.png",
@@ -211,7 +211,7 @@ class VerifyPiUiTests(unittest.TestCase):
                 browser=_FakeBrowser({"digest-board": bad_console}),
                 target=verify_pi_ui.ResolvedTarget(
                     name="digest-board",
-                    url="http://pi-example.invalid:8765/",
+                    url="http://pi-example.invalid:9130/",
                     landmark_selectors=("main",),
                 ),
                 screenshot_path=Path(tmp) / "console.png",
@@ -226,7 +226,7 @@ class VerifyPiUiTests(unittest.TestCase):
                 browser=_FakeBrowser({"digest-board": missing_landmark}),
                 target=verify_pi_ui.ResolvedTarget(
                     name="digest-board",
-                    url="http://pi-example.invalid:8765/",
+                    url="http://pi-example.invalid:9130/",
                     landmark_selectors=("main", "h1"),
                 ),
                 screenshot_path=Path(tmp) / "landmark.png",

@@ -1039,4 +1039,19 @@ print("D-45 nix eval invariants OK")
 '
 fi
 
+# Ratchet D-46 (Issue #18): digest-board port 9130 alignment, unused nixos-hardware removed, opt-in post-commit, provenance docs
+echo "[ratchet D-46] Verifying Issue #18 port alignment, flake hygiene, opt-in post-commit, and provenance docs..."
+grep -q '| \*\*D-46\*\* |' ARCHITECTURE.md || { echo "FAIL: ADR D-46 missing in ARCHITECTURE.md"; exit 1; }
+if grep -q 'nixos-hardware' flake.nix flake.lock; then
+  echo "FAIL (D-46): unused nixos-hardware input must remain removed from flake.nix and flake.lock"
+  exit 1
+fi
+grep -q 'default_port=9130,' scripts/verify-pi-ui.py || { echo "FAIL (D-46): verify-pi-ui.py must use port 9130 for digest-board"; exit 1; }
+if grep -q '8765' scripts/verify-pi-ui.py tests/test_verify_pi_ui.py; then
+  echo "FAIL (D-46): stale digest-board port 8765 must not appear in verify-pi-ui.py or tests/test_verify_pi_ui.py"
+  exit 1
+fi
+grep -q 'hooks\.autoPush' .githooks/post-commit || { echo "FAIL (D-46): .githooks/post-commit must be opt-in via hooks.autoPush"; exit 1; }
+grep -q 'Repository Provenance' CONTRIBUTING.md || { echo "FAIL (D-46): CONTRIBUTING.md must document pre-public issue provenance"; exit 1; }
+
 echo "ALL CHECKS PASSED."

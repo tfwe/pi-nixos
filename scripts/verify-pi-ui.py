@@ -49,7 +49,7 @@ APP_SPECS: tuple[AppSpec, ...] = (
     AppSpec(
         name="digest-board",
         url_env="PI_UI_DIGEST_BOARD_URL",
-        default_port=8765,
+        default_port=9130,
         port_env="PI_UI_DIGEST_BOARD_PORT",
         landmark_selectors=("main", '[role="main"]', "header", "h1", ".board", "#app"),
     ),
