@@ -496,5 +496,23 @@ class GoldenBenchmarkTests(unittest.TestCase):
         self.assertLessEqual(line_count, 100, "SOUL.md exceeds the D-04 100-line cap")
 
 
+
+    def test_committed_baseline_misses_are_triaged_in_triage_md(self) -> None:
+        baseline_dir = REPO_ROOT / "tests" / "baselines"
+        triage_doc = baseline_dir / "TRIAGE.md"
+        self.assertTrue(triage_doc.is_file(), "tests/baselines/TRIAGE.md must exist (ADR D-47)")
+        triage_text = triage_doc.read_text(encoding="utf-8")
+        for bf in sorted(baseline_dir.glob("*.json")):
+            data = json.loads(bf.read_text(encoding="utf-8"))
+            for res in data.get("results", []):
+                if not res.get("passed"):
+                    cid = res["id"]
+                    self.assertIn(
+                        f"`{cid}`",
+                        triage_text,
+                        f"Failed baseline case {cid!r} in {bf.name} must be triaged in tests/baselines/TRIAGE.md",
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
