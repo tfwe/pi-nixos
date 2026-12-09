@@ -483,6 +483,18 @@ class GoldenBenchmarkTests(unittest.TestCase):
                 pending,
             )
 
+    def test_delegate_goal_schema_documents_six_envelope_labels(self) -> None:
+        data = json.loads(CASES_PATH.read_text(encoding="utf-8"))
+        goal_schema = data["tools"]["delegate_task"]["function"]["parameters"]["properties"]["tasks"]["items"]["properties"]["goal"]
+        description = goal_schema.get("description", "")
+        for label in ("TASK:", "FACTS:", "PATHS:", "OUTPUT:", "CHECK:", "CEILING:"):
+            self.assertIn(label, description, f"delegate_task goal schema missing {label}")
+
+    def test_soul_md_stays_under_line_cap(self) -> None:
+        soul = REPO_ROOT / "modules" / "hermes" / "SOUL.md"
+        line_count = len(soul.read_text(encoding="utf-8").splitlines())
+        self.assertLessEqual(line_count, 100, "SOUL.md exceeds the D-04 100-line cap")
+
 
 if __name__ == "__main__":
     unittest.main()

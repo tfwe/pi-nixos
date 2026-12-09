@@ -59,7 +59,10 @@
               "items": {
                 "type": "object",
                 "properties": {
-                  "goal": {"type": "string"},
+                  "goal": {
+                    "type": "string",
+                    "description": "Task goal. Must contain all 6 labeled lines, one per line: TASK:, FACTS:, PATHS:, OUTPUT:, CHECK:, CEILING:."
+                  },
                   "option": {"type": "string"}
                 },
                 "required": ["goal", "option"]
@@ -74,11 +77,14 @@
       "type": "function",
       "function": {
         "name": "terminal",
-        "description": "Run a shell command on the Pi host.",
+        "description": "Run a shell command on the Pi host. Host diagnostics: wake-pc --status for read-only PC reachability (never send WoL unless asked to wake it); local-llm-status for llm-arbiter or local inference failures. NixOS boundaries: never nix-env, nix profile, or /nix/store scans; use nix run nixpkgs#<pkg> or nix shell for ephemeral tools.",
         "parameters": {
           "type": "object",
           "properties": {
-            "command": {"type": "string"}
+            "command": {
+              "type": "string",
+              "description": "Shell command to run. Diagnostics: wake-pc --status (read-only PC reachability), local-llm-status (llm-arbiter/local inference failures). Never nix-env, nix profile, or grep/find /nix/store/."
+            }
           },
           "required": ["command"]
         }
