@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_MODEL = "upstage/solar-mini4:free"
+DEFAULT_MODEL = "openai/gpt-oss-20b"
 DEFAULT_API_KEY_ENV = "OPENROUTER_API_KEY"
 
 SEMANTIC_SYSTEM_PROMPT = """You are a strict, read-only fresh-context code reviewer for pi-nixos.
