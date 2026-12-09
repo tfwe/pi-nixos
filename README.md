@@ -9,7 +9,7 @@
 Running a persistent AI agent on edge hardware exposes failure modes that rarely surface in short-lived chat sessions:
 
 - **Prompt and skill entropy:** Production telemetry from the legacy Debian host revealed ~1:1 skill auto-patch churn (174 edits across 211 uses) and a 24 KB `SOUL.md` system prompt burning token budget on every turn (`D-04`).
-- **Runaway token and API spend:** Marathon threads, unbounded tool outputs (`file_read_max_chars: 100000`), and paid delegation defaults drove ~$3.20–$3.42/day in unbudgeted API spend, while a 513k-token compaction failure showed that stalled compression loops can keep re-billing (`D-05`, `D-39`).
+- **Runaway token and API spend:** Marathon threads (100–575 messages, up to 10.3M tokens/session, 835 compactions in 14 days), unbounded tool outputs (`file_read_max_chars: 100000`), and paid delegation defaults drove ~$3.20–$3.42/day in unbudgeted API spend, while a 513k-token compaction failure showed that stalled compression loops can keep re-billing (`D-05`, `D-39`).
 - **Silent host drift and storage fragility:** Hand-maintained systemd units, upstream permission resets (`0700` breaking cross-service sync silently), and USB-NVMe autosuspend wedges caused cascading failures without operator alerts (`D-16`, `D-20`, `D-22`).
 - **Over-privileged agent execution:** Giving an LLM agent shell access on the same host as personal photos, local memory stores, and messaging accounts creates an unacceptable blast radius without kernel-level filesystem isolation and structural write guards (`D-06`, `D-24`, `D-34`).
 
@@ -22,6 +22,11 @@ Running a persistent AI agent on edge hardware exposes failure modes that rarely
 ## 2. System Topology & Custody Boundaries
 
 The Pi 4B is strictly a **declarative deployment target**—Nix closures are never built natively on its 3.7 GiB RAM (`D-01`). All evaluation, static analysis, `pytest` suites, and `aarch64-linux` builds execute on an `x86_64` Ubuntu WSL2 build host using Determinate Nix + `qemu-user-binfmt` and the cached mainline `nixpkgs` kernel (`D-02`), then deploy atomically over Tailscale.
+
+![Two-Host Deployment Overview: WSL2 PC Build Host deploying atomically over Tailscale to Raspberry Pi 4B Runtime Host](docs/assets/topology-overview.jpg)
+
+<details>
+<summary>Detailed Service & Module Topology (Mermaid)</summary>
 
 ```mermaid
 flowchart TB
@@ -76,6 +81,8 @@ flowchart TB
     NIX -- "nixos-rebuild test/switch --target-host pi --sudo (Tailscale)" --> OS
 ```
 
+</details>
+
 ### Hardware & Storage Design Choices
 
 - **Cached mainline kernel over `nixos-hardware`:** Importing `nixos-hardware.nixosModules.raspberry-pi-4` pins a downstream `linux-rpi` kernel that misses `cache.nixos.org` and triggers multi-hour QEMU builds. Using the mainline `nixpkgs` kernel with `boot.loader.generic-extlinux-compatible` boots headless cleanly from 100% prebuilt binary cache (`D-02`).
@@ -85,7 +92,9 @@ flowchart TB
 
 ## 3. The 4-Layer Agent Harness
 
-Autonomous self-improvement is bounded by a closed four-layer engineering harness (**Learn → Guard → Review → Score**) that replaces prompt-only wishful thinking with deterministic enforcement.
+Autonomous self-improvement is bounded by a closed four-layer loop-engineering harness (**Learn → Guard → Review → Score**), adapted from Google Cloud Tech's [*How Google engineers build production AI agent loops*](https://x.com/GoogleCloudTech/status/2129999268446400616) and extended for an edge NixOS host with kernel-level systemd mount-namespace sandboxing, live API spend circuit breakers, and ADR-to-`check.sh` ratchets.
+
+![Bounded-Autonomy 4-Layer Control Loop: Learn, Guard, Review, Score](docs/assets/bounded-autonomy-loop.jpg)
 
 | Layer | Responsibility | Key Mechanisms | Primary ADRs |
 | :--- | :--- | :--- | :--- |
@@ -144,6 +153,7 @@ pi-nixos/
 ├── flake.nix                  # Pins nixpkgs (nixos-26.11), sops-nix, hermes-agent + WSL2 devShell
 ├── .sops.yaml                 # age public keys (WSL2 operator + Pi ed25519 host key)
 ├── secrets/pi.yaml            # SOPS-encrypted Tier-1 secrets
+├── docs/assets/               # Conceptual architecture diagrams referenced by README.md
 ├── hosts/pi/configuration.nix # Pi 4B base OS, extlinux, /mnt/ssd, zramSwap, Samba, Tailscale, sops-nix
 ├── modules/
 │   ├── memory.nix             # Supermemory (:6767, nix-ld) + ai-mem/ ingest, publish & backup timers
@@ -172,3 +182,10 @@ pi-nixos/
 - **Full ADR ledger (`D-01..D-40`) & keep/cut scope:** [ARCHITECTURE.md](ARCHITECTURE.md)
 - **Strict coding-agent rules & bounce-back protocol:** [AGENTS.md](AGENTS.md)
 - **Security policy & reporting:** [SECURITY.md](SECURITY.md) | **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) | **License:** [LICENSE](LICENSE) (MIT)
+
+## 7. References & Design Lineage
+
+- **Loop Engineering Framework:** Logan Hennessy & Smitha Kolan (Google Cloud Tech), [*How Google engineers build production AI agent loops*](https://x.com/GoogleCloudTech/status/2129999268446400616) (Dec 2026) — establishes the 4-layer `Learn -> Guard -> Review -> Score` harness model and core premise (*"A decent model with a great harness consistently beats a great model with a bad harness"*).
+- **Agent Runtime & Hook Architecture:** [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) — managed runtime, `pre_llm_call` / `pre_tool_call` / `register_system_prompt_section` plugin hooks, and Telegram gateway/dashboard.
+- **Declarative OS & Secret Custody:** [NixOS](https://nixos.org) (`nixos-26.11` flakes) and [Mic92/sops-nix](https://github.com/Mic92/sops-nix) (`age`-encrypted runtime templates and systemd `LoadCredential`).
+- **Private Mesh & Deterministic Gates:** [Tailscale](https://tailscale.com) (WireGuard tailnet isolation), [Ruff](https://docs.astral.sh/ruff/) (`flake8-bandit` SAST), [Mypy](https://mypy-lang.org/), [Statix](https://github.com/oppiliappan/statix), [ShellCheck](https://www.shellcheck.net/), and [Gitleaks](https://github.com/gitleaks/gitleaks).
