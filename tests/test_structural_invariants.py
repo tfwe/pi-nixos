@@ -298,7 +298,9 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "mypy",
             "toplevel.drvPath",
             """--jq '.[] | select(.body | contains("<!-- pi-nixos-semantic-review -->")) | .id'""",
-            '## Semantic review: {verdict}',
+            '## Semantic review: VIOLATION',
+            '## Semantic review: NEEDS-HUMAN',
+            '## Semantic review: PASS',
         ):
             assert required in ci_yml, f".github/workflows/ci.yml missing {required!r}"
 
@@ -307,7 +309,10 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "--semantic",
             "--allow-missing-credentials",
             "--fallback-models",
-            "CHANGES_REQUESTED",
+            "VIOLATION",
+            "NEEDS-HUMAN",
+            "_load_trusted_constitution",
+            "_detect_constitution_touches",
             '"anthropic/claude-haiku-5.5"',
         ):
             assert token in review_sh

@@ -136,7 +136,7 @@ Autonomous self-improvement is bounded by a closed four-layer loop-engineering h
 
 ### Layer 3 — Review (Author-Independent Verification)
 - `scripts/review-diff.sh` validates cross-file invariants on every pull request: monotonic `ARCHITECTURE.md` ADR numbering, `modules/*.nix` systemd unit coverage in `scripts/check.sh`, `SOUL.md`/`skills-core/` test parity, 4-plugin parity, test coverage for new Python scripts, and Tier-1 diff leak scanning (`D-26`).
-- With `OPENROUTER_API_KEY` configured in CI, `--semantic` runs a decoupled, zero-tool read-only LLM reviewer against the 5-point checklist and diff, emitting deterministic JSON diagnostics (`--emit-remediation`) with a hard 1-retry auto-remediation cap and updating a single sticky PR comment on `CHANGES_REQUESTED` (`D-30`).
+- With `OPENROUTER_API_KEY` configured in CI, `--semantic` runs a decoupled, zero-tool read-only Constitution Gatekeeper against the base-branch `ARCHITECTURE.md` ADRs, 5-point checklist, and diff, returning `PASS` (exit `0`), `VIOLATION [D-XX]` (exit `1`, emitting `--emit-remediation` JSON with a hard 1-retry cap), or `NEEDS-HUMAN` (exit `2`, protected-path escalation with no auto-retry) and updating or clearing a single sticky PR comment across verdicts (`D-30`, `D-55`).
 - `scripts/verify-pi-ui.py` provides WSL2/PC Playwright smoke tests for Pi web UIs, with an opt-in `--vision` flag for strict-JSON multimodal screenshot grading of blank renders, clipped text, and error banners (`D-38`).
 
 ### Layer 4 — Score (Quantitative Regression Detection)

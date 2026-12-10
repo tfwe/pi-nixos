@@ -35,9 +35,13 @@ jobs:
       - name: Fast repo checks (static greps, no nix eval)
         run: SKIP_NIX_EVAL=1 ./scripts/check.sh
 
-      - name: Automated PR diff review (cross-file invariants)
+      - name: Automated PR diff review (cross-file invariants, trusted base-ref script)
         if: github.event_name == 'pull_request'
-        run: ./scripts/review-diff.sh --base "origin/${{ github.base_ref }}"
+        run: |
+          set -euo pipefail
+          git show "origin/${{ github.base_ref }}:scripts/review-diff.sh" > /tmp/trusted-ci-review-diff.sh
+          chmod +x /tmp/trusted-ci-review-diff.sh
+          /tmp/trusted-ci-review-diff.sh --base "origin/${{ github.base_ref }}"
 
 
       - name: Gitleaks (no plaintext secrets in history or working tree)
@@ -133,34 +137,61 @@ jobs:
           rc=0
           /tmp/trusted-review-diff.sh --base "origin/${{ github.base_ref }}" --semantic --allow-missing-credentials --format json > /tmp/semantic-review.json || rc=$?
           cat /tmp/semantic-review.json
-          # ADR D-44: run trusted base-ref review script in isolated job; fail-open on missing creds/API errors.
+          # ADR D-44 / D-55: run trusted base-ref review script in isolated job; fail-open on missing creds/API errors.
           if [ -n "${OPENROUTER_API_KEY:-}" ]; then
             verdict=$(python3 -c 'import json; print(json.load(open("/tmp/semantic-review.json")).get("verdict", ""))' 2>/dev/null || true)
             findings_count=$(python3 -c 'import json; print(len(json.load(open("/tmp/semantic-review.json")).get("findings") or []))' 2>/dev/null || echo 0)
+            marker="<!-- pi-nixos-semantic-review -->"
             existing=$(gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" --paginate --jq '.[] | select(.body | contains("<!-- pi-nixos-semantic-review -->")) | .id' 2>/dev/null | head -n1 || true)
-            if [ "$verdict" = "CHANGES_REQUESTED" ] || { [ "$verdict" = "PASS" ] && { [ "$findings_count" -gt 0 ] || [ -n "$existing" ]; }; }; then
+            if [ "$verdict" = "VIOLATION" ] || [ "$verdict" = "NEEDS-HUMAN" ] || { [ "$verdict" = "PASS" ] && { [ "$findings_count" -gt 0 ] || [ -n "$existing" ]; }; }; then
               python3 - <<'PYEOF' > /tmp/semantic-comment.md
           import json
           with open("/tmp/semantic-review.json") as fh:
               data = json.load(fh)
-          verdict = data.get("verdict", "UNKNOWN")
-          out = ["<!-- pi-nixos-semantic-review -->", f"## Semantic review: {verdict}", ""]
-          out.append(data.get("summary") or "(no summary provided)")
+          verdict = data.get("verdict", "")
           findings = data.get("findings") or []
-          if findings:
-              out += ["", "| File | Line | Severity | Finding | Fix |", "| :--- | :--- | :--- | :--- | :--- |"]
+          protected = data.get("protected_paths") or []
+          def cell(v):
+              return "-" if v is None or v == "" else str(v).replace("|", r"\|")
+          if verdict == "VIOLATION":
+              adrs = []
+              for raw in findings:
+                  if isinstance(raw, dict):
+                      aid = str(raw.get("adr_id") or "").strip()
+                      if aid and aid not in adrs:
+                          adrs.append(aid)
+              header = f"## Semantic review: VIOLATION [{', '.join(adrs)}]" if adrs else "## Semantic review: VIOLATION"
+              out = ["<!-- pi-nixos-semantic-review -->", header, ""]
+              if data.get("needs_human"):
+                  out.append("> **Needs human review:** Protected custody or constitution paths were also touched.")
+                  out.append("")
+          elif verdict == "NEEDS-HUMAN":
+              out = ["<!-- pi-nixos-semantic-review -->", "## Semantic review: NEEDS-HUMAN", ""]
+          else:
+              out = ["<!-- pi-nixos-semantic-review -->", "## Semantic review: PASS", ""]
+          out.append(data.get("summary") or "(no summary provided)")
+          if protected:
+              out += ["", "### Protected Paths Touched", "| Path | Tier | Classification |", "| :--- | :--- | :--- |"]
+              for p in protected:
+                  if isinstance(p, dict):
+                      out.append("| {} | {} | {} |".format(
+                          cell(p.get("path")),
+                          cell(p.get("tier")),
+                          cell(p.get("classification")),
+                      ))
+          if findings or verdict == "VIOLATION":
+              out += ["", "| File | Line | Severity | ADR | Finding | Fix |", "| :--- | :--- | :--- | :--- | :--- | :--- |"]
               for raw in findings:
                   f = raw if isinstance(raw, dict) else {"message": str(raw)}
-                  def cell(v):
-                      return "-" if v is None else str(v).replace("|", r"\|")
-                  out.append("| {} | {} | {} | {} | {} |".format(
+                  out.append("| {} | {} | {} | {} | {} | {} |".format(
                       cell(f.get("file", "<unknown>")),
                       cell(f.get("line")),
                       cell(f.get("severity", "error")),
+                      cell(f.get("adr_id")),
                       cell(f.get("message")),
                       cell(f.get("remediation")),
                   ))
-          else:
+          elif verdict == "PASS":
               out += ["", "No findings."]
           print("\n".join(out))
           PYEOF
