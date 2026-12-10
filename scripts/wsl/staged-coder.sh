@@ -376,9 +376,19 @@ agent:
   max_turns: 18
 EOF
 
-  HERMES_HOME="$eph_home" \
-  OPENAI_API_KEY="$ARBITER_API_KEY" \
-  OPENAI_BASE_URL="$ARBITER_BASE_URL" \
+  env -i \
+    PATH="$PATH" \
+    HOME="$eph_home" \
+    XDG_CONFIG_HOME="$eph_home/.config" \
+    XDG_CACHE_HOME="$eph_home/.cache" \
+    TMPDIR="$WORKDIR" \
+    GH_CONFIG_DIR="$eph_home/no-gh" \
+    GIT_CONFIG_NOSYSTEM=1 \
+    GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_TERMINAL_PROMPT=0 \
+    HERMES_HOME="$eph_home" \
+    OPENAI_API_KEY="$ARBITER_API_KEY" \
+    OPENAI_BASE_URL="$ARBITER_BASE_URL" \
     "$HERMES_BIN" chat \
       --query-file "$prompt_file" \
       --oneshot \

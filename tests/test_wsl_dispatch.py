@@ -477,6 +477,10 @@ class TestWslDispatch(unittest.TestCase):
             "chmod -R u+w",
             "scan_diff_for_redactor_corruption",
             "no output produced",
+            "env -i",
+            'HOME="$eph_home"',
+            'GH_CONFIG_DIR="$eph_home/no-gh"',
+            "GIT_CONFIG_GLOBAL=/dev/null",
         ):
             self.assertIn(required, text)
 
