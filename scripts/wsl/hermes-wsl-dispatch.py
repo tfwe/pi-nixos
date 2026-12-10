@@ -306,7 +306,7 @@ def build_command(
             )
         if verb == "pr-checks":
             return (["gh", "pr", "checks", *pr_args], False)
-        return (["gh", "pr", "view", *pr_args, "--comments"], False)
+        return (["gh", "pr", "view", *pr_args, "--json", "title,state,url,comments,reviews"], False)
 
     raise DispatchRejectedError(f"command not in allowlist: {verb}")
 
