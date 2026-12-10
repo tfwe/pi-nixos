@@ -92,6 +92,17 @@ def _load_nix_eval_json() -> dict[str, Any]:
     return json.loads(proc.stdout)
 
 
+
+def _assert_hermes_group_invariants(cfg: dict[str, Any]) -> None:
+    """Assert ADR D-52 user extraGroups and unit SupplementaryGroups invariants."""
+    hermes_extra = cfg["users"]["hermes"]["extraGroups"]
+    for group in ("hermes-shared", "systemd-journal"):
+        assert group in hermes_extra, f"hermes user extraGroups missing {group!r}"
+    for unit in ("hermes-gateway", "hermes-dashboard"):
+        unit_groups = cfg["hermes"][unit]["supplementaryGroups"]
+        for group in ("hermes-shared", "systemd-journal"):
+            assert group in unit_groups, f"{unit} SupplementaryGroups missing {group!r}"
+
 class NixEvalInvariantsTest(unittest.TestCase):
     cfg: dict[str, Any]
 
@@ -223,6 +234,7 @@ class NixEvalInvariantsTest(unittest.TestCase):
         hd_exec = self.cfg["hermes"]["hermes-dashboard"]["execStart"]
         assert "0.0.0.0" not in hd_exec and "HERMES_DASHBOARD_HOST" in hd_exec  # noqa: S104
         assert self.cfg["hermesHomePermsPath"] == "/var/lib/hermes"
+        _assert_hermes_group_invariants(self.cfg)
 
     def test_watchdogs_snapshot_spend_breaker_and_trace_eval(self) -> None:
         wd = self.cfg["watchdogs"]
@@ -359,6 +371,56 @@ class NixEvalInvariantsTest(unittest.TestCase):
         bad_777 = [r for r in rules if re.search(r"(?:0777|\s777\s)", r)]
         assert not bad_777, f"world-writable tmpfiles rule found: {bad_777}"
 
+
+
+class HermesGroupInvariantFailureModeTest(unittest.TestCase):
+    """Negative tests ensuring ADR D-52 group assertions reject missing groups."""
+
+    @staticmethod
+    def _valid_fixture() -> dict[str, Any]:
+        return {
+            "users": {
+                "hermes": {"extraGroups": ["hermes-shared", "systemd-journal"]},
+            },
+            "hermes": {
+                "hermes-gateway": {
+                    "supplementaryGroups": ["hermes-shared", "systemd-journal"],
+                },
+                "hermes-dashboard": {
+                    "supplementaryGroups": ["hermes-shared", "systemd-journal"],
+                },
+            },
+        }
+
+    def test_valid_fixture_passes(self) -> None:
+        _assert_hermes_group_invariants(self._valid_fixture())
+
+    def test_missing_supplementary_or_extra_groups_rejected(self) -> None:
+        cases: list[tuple[str, dict[str, Any]]] = []
+
+        stripped_dash_shared = self._valid_fixture()
+        stripped_dash_shared["hermes"]["hermes-dashboard"]["supplementaryGroups"] = [
+            "systemd-journal",
+        ]
+        cases.append(("dashboard_missing_hermes_shared", stripped_dash_shared))
+
+        stripped_dash_journal = self._valid_fixture()
+        stripped_dash_journal["hermes"]["hermes-dashboard"]["supplementaryGroups"] = [
+            "hermes-shared",
+        ]
+        cases.append(("dashboard_missing_systemd_journal", stripped_dash_journal))
+
+        stripped_gw_all = self._valid_fixture()
+        stripped_gw_all["hermes"]["hermes-gateway"]["supplementaryGroups"] = []
+        cases.append(("gateway_missing_all_supplementary_groups", stripped_gw_all))
+
+        stripped_user_journal = self._valid_fixture()
+        stripped_user_journal["users"]["hermes"]["extraGroups"] = ["hermes-shared"]
+        cases.append(("hermes_user_missing_systemd_journal", stripped_user_journal))
+
+        for case_name, fixture in cases:
+            with self.subTest(case=case_name), self.assertRaises(AssertionError):
+                _assert_hermes_group_invariants(fixture)
 
 if __name__ == "__main__":
     unittest.main()
