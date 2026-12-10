@@ -72,10 +72,10 @@ weaken host sandboxing.
 
 ## 6. Invariant parity enforcement
 
-`tfwe/pi-nixos` continues evaluating `scripts/nix-invariants.nix` against
-the composed `nixosConfigurations.pi.config`, so every imported app module
-is checked by `tests/test_nix_eval_invariants.py` (positive plus negative
-failure-mode tests) on every `./scripts/check.sh` run.
+Once an app flake is imported, `tfwe/pi-nixos` must evaluate
+`scripts/nix-invariants.nix` against the composed
+`nixosConfigurations.pi.config` and call `assert_app_flake_service_sandbox_parity`
+on each app unit.
 
 ## 7. Infra-vs-app boundary
 

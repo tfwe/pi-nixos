@@ -104,6 +104,17 @@ def _assert_hermes_group_invariants(cfg: dict[str, Any]) -> None:
             assert group in unit_groups, f"{unit} SupplementaryGroups missing {group!r}"
 
 
+def _svc_setting(svc_cfg: dict[str, Any], key: str) -> Any:
+    """Case-insensitive setting lookup so PascalCase systemd keys
+    (``ProtectSystem``) and camelCase ``scripts/nix-invariants.nix`` keys
+    (``protectSystem``) both resolve to the same value."""
+    target = key.lower()
+    for name, value in svc_cfg.items():
+        if name.lower() == target:
+            return value
+    return None
+
+
 def assert_app_flake_service_sandbox_parity(
     unit_name: str,
     svc_cfg: dict[str, Any],
@@ -112,36 +123,48 @@ def assert_app_flake_service_sandbox_parity(
 ) -> None:
     """Assert the ADR D-42/D-45/D-49 sandbox parity baseline for an extracted
     app-flake service (``svc_cfg`` is a NixOS service eval dict)."""
-    user = svc_cfg.get("User")
+    user = _svc_setting(svc_cfg, "User")
     assert user is not None and user != "carlo", (
         f"{unit_name}: User must be a dedicated unprivileged account, not carlo"
     )
-    assert svc_cfg.get("ProtectSystem") == "strict", (
+    assert _svc_setting(svc_cfg, "ProtectSystem") == "strict", (
         f"{unit_name}: ProtectSystem must be 'strict'"
     )
-    assert svc_cfg.get("ProtectHome") is True, f"{unit_name}: ProtectHome must be true"
-    assert svc_cfg.get("PrivateTmp") is True, f"{unit_name}: PrivateTmp must be true"
-    private_devices = svc_cfg.get("PrivateDevices")
+    assert _svc_setting(svc_cfg, "ProtectHome") is True, f"{unit_name}: ProtectHome must be true"
+    assert _svc_setting(svc_cfg, "PrivateTmp") is True, f"{unit_name}: PrivateTmp must be true"
+    private_devices = _svc_setting(svc_cfg, "PrivateDevices")
     assert private_devices is True or (
         allow_private_devices_false and private_devices is False
     ), f"{unit_name}: PrivateDevices must be true or explicitly exempted"
-    assert svc_cfg.get("NoNewPrivileges") is True, (
+    assert _svc_setting(svc_cfg, "NoNewPrivileges") is True, (
         f"{unit_name}: NoNewPrivileges must be true"
     )
-    assert svc_cfg.get("UMask") == "0027", f"{unit_name}: UMask must be '0027'"
-    assert svc_cfg.get("CapabilityBoundingSet") == "", (
+    assert _svc_setting(svc_cfg, "UMask") == "0027", f"{unit_name}: UMask must be '0027'"
+    assert _svc_setting(svc_cfg, "CapabilityBoundingSet") == "", (
         f"{unit_name}: CapabilityBoundingSet must be empty"
     )
-    assert svc_cfg.get("AmbientCapabilities") == "", (
+    assert _svc_setting(svc_cfg, "AmbientCapabilities") == "", (
         f"{unit_name}: AmbientCapabilities must be empty"
     )
-    assert svc_cfg.get("RestrictNamespaces") is True, (
+    assert _svc_setting(svc_cfg, "RestrictNamespaces") is True, (
         f"{unit_name}: RestrictNamespaces must be true"
     )
-    assert svc_cfg.get("SystemCallArchitectures") == "native", (
+    assert _svc_setting(svc_cfg, "RestrictRealtime") is True, (
+        f"{unit_name}: RestrictRealtime must be true"
+    )
+    assert _svc_setting(svc_cfg, "ProtectKernelLogs") is True, (
+        f"{unit_name}: ProtectKernelLogs must be true"
+    )
+    assert _svc_setting(svc_cfg, "ProtectClock") is True, (
+        f"{unit_name}: ProtectClock must be true"
+    )
+    assert _svc_setting(svc_cfg, "ProtectHostname") is True, (
+        f"{unit_name}: ProtectHostname must be true"
+    )
+    assert _svc_setting(svc_cfg, "SystemCallArchitectures") == "native", (
         f"{unit_name}: SystemCallArchitectures must be 'native'"
     )
-    assert "watchdog-alert@%n.service" in (svc_cfg.get("OnFailure") or []), (
+    assert "watchdog-alert@%n.service" in (_svc_setting(svc_cfg, "OnFailure") or []), (
         f"{unit_name}: OnFailure must include watchdog-alert@%n.service"
     )
 
@@ -483,6 +506,10 @@ class AppFlakeInvariantParityBaselineTest(unittest.TestCase):
             "CapabilityBoundingSet": "",
             "AmbientCapabilities": "",
             "RestrictNamespaces": True,
+            "RestrictRealtime": True,
+            "ProtectKernelLogs": True,
+            "ProtectClock": True,
+            "ProtectHostname": True,
             "SystemCallArchitectures": "native",
             "OnFailure": ["watchdog-alert@%n.service"],
         }
@@ -518,9 +545,40 @@ class AppFlakeInvariantParityBaselineTest(unittest.TestCase):
         caps["CapabilityBoundingSet"] = "CAP_NET_BIND_SERVICE"
         cases.append(("nonempty_capability_bounding_set", caps))
 
+        for key in ("RestrictRealtime", "ProtectKernelLogs", "ProtectClock", "ProtectHostname"):
+            false_case = self._valid_fixture()
+            false_case[key] = False
+            cases.append((f"{key.lower()}_false", false_case))
+            omitted_case = self._valid_fixture()
+            del omitted_case[key]
+            cases.append((f"missing_{key.lower()}", omitted_case))
+
         for case_name, fixture in cases:
             with self.subTest(case=case_name), self.assertRaises(AssertionError):
                 assert_app_flake_service_sandbox_parity("digest-board", fixture)
+
+    def test_camel_case_nix_invariants_keys_pass(self) -> None:
+        # scripts/nix-invariants.nix emits camelCase keys; the parity helper must
+        # resolve them case-insensitively against the PascalCase systemd baseline.
+        camel_case = {
+            "user": "digestboard",
+            "protectSystem": "strict",
+            "protectHome": True,
+            "privateTmp": True,
+            "privateDevices": True,
+            "noNewPrivileges": True,
+            "uMask": "0027",
+            "capabilityBoundingSet": "",
+            "ambientCapabilities": "",
+            "restrictNamespaces": True,
+            "restrictRealtime": True,
+            "protectKernelLogs": True,
+            "protectClock": True,
+            "protectHostname": True,
+            "systemCallArchitectures": "native",
+            "onFailure": ["watchdog-alert@%n.service"],
+        }
+        assert_app_flake_service_sandbox_parity("digest-board", camel_case)
 
 
 if __name__ == "__main__":
