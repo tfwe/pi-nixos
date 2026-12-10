@@ -1,4 +1,4 @@
-# Standalone App-Flake Contract (ADR D-53)
+# Standalone App-Flake Contract (ADR D-54)
 
 Canonical contract for extracting `tfwe/*` Pi services into standalone app
 flakes: `digest-board`, `jobsearch-serve`, `whatsapp-spike-listener`, and

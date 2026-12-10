@@ -355,7 +355,7 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
 
 
 class AppFlakeContractDocsTest(unittest.TestCase):
-    """ADR D-53: the standalone app-flake contract doc must exist, carry the
+    """ADR D-54: the standalone app-flake contract doc must exist, carry the
     required clauses, and be referenced from AGENTS.md and ARCHITECTURE.md."""
 
     REQUIRED_CLAUSES = (
@@ -372,7 +372,7 @@ class AppFlakeContractDocsTest(unittest.TestCase):
 
     def test_contract_doc_exists_with_required_clauses(self) -> None:
         contract = REPO_ROOT / "docs" / "app-flake-contract.md"
-        assert contract.is_file(), "docs/app-flake-contract.md must exist (ADR D-53)"
+        assert contract.is_file(), "docs/app-flake-contract.md must exist (ADR D-54)"
         text = contract.read_text(encoding="utf-8")
         for clause in self.REQUIRED_CLAUSES:
             assert clause in text, f"docs/app-flake-contract.md missing clause {clause!r}"
@@ -386,7 +386,7 @@ class AppFlakeContractDocsTest(unittest.TestCase):
         assert "docs/app-flake-contract.md" in arch_text, (
             "ARCHITECTURE.md must reference docs/app-flake-contract.md"
         )
-        assert "D-53" in arch_text, "ARCHITECTURE.md must record ADR D-53"
+        assert re.search(r"\*\*D-54\*\*", arch_text), "ARCHITECTURE.md must record ADR D-54"
 
 
 if __name__ == "__main__":
