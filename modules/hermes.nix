@@ -117,7 +117,7 @@ in
   users.users.hermes = {
     isSystemUser = true;
     group = "hermes";
-    extraGroups = [ "hermes-shared" ];
+    extraGroups = [ "hermes-shared" "systemd-journal" ];
     home = "/var/lib/hermes";
     createHome = false;
     shell = pkgs.bashInteractive;
@@ -437,6 +437,7 @@ in
       Type = "simple";
       User = "hermes";
       Group = "hermes";
+      SupplementaryGroups = [ "hermes-shared" "systemd-journal" ];
       UMask = "0027";
       WorkingDirectory = "/var/lib/hermes";
       ExecStartPre = [
@@ -490,6 +491,7 @@ in
       Type = "simple";
       User = "hermes";
       Group = "hermes";
+      SupplementaryGroups = [ "hermes-shared" "systemd-journal" ];
       UMask = "0027";
       WorkingDirectory = "/var/lib/hermes";
       ExecStartPre = [
