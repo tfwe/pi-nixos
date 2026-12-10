@@ -310,6 +310,14 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
         ):
             assert token in review_sh
         assert '"openrouter/free"' not in review_sh
+        assert "redactor-gate" in review_sh
+        assert "REVIEW_DIFF_SCRIPT_DIR" in review_sh
+
+        dispatch_py = (REPO_ROOT / "scripts/wsl/hermes-wsl-dispatch.py").read_text(encoding="utf-8")
+        assert "scan_diff_for_redactor_corruption" in dispatch_py
+
+        setup_sh = (REPO_ROOT / "scripts/wsl/setup-hermes-runner.sh").read_text(encoding="utf-8")
+        assert "redactor_gate.py" in setup_sh
 
         post_commit = (REPO_ROOT / ".githooks/post-commit").read_text(encoding="utf-8")
         assert "hooks.autoPush" in post_commit
