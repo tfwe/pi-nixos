@@ -590,25 +590,38 @@ def _check_tier1_hygiene(repo: Path, base: str, head: str) -> tuple[bool, str]:
     return True, "No Tier 1 secrets or network identifiers in added diff lines"
 
 
+def _load_trusted_redactor_gate(repo: Path, base: str) -> Any:
+    base_proc = _git(repo, "show", f"{base}:scripts/wsl/redactor_gate.py", check=False)
+    if base_proc.returncode == 0 and base_proc.stdout.strip():
+        ns: dict[str, Any] = {"__name__": "redactor_gate_base"}
+        exec(compile(base_proc.stdout, f"{base}:scripts/wsl/redactor_gate.py", "exec"), ns)  # noqa: S102
+        return ns["scan_diff_for_redactor_corruption"]
+
+    script_dir = os.environ.get("REVIEW_DIFF_SCRIPT_DIR", "").strip()
+    if not script_dir:
+        raise RuntimeError("REVIEW_DIFF_SCRIPT_DIR is unset; cannot locate trusted redactor_gate.py")
+    gate_path = (Path(script_dir) / "wsl" / "redactor_gate.py").resolve()
+    if not gate_path.is_file():
+        raise RuntimeError(f"Missing trusted redactor gate module: {gate_path}")
+    spec = importlib.util.spec_from_file_location("redactor_gate", gate_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load redactor gate module: {gate_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.scan_diff_for_redactor_corruption
+
+
 def _check_redactor_corruption(repo: Path, base: str, head: str) -> tuple[bool, str]:
     diff_out = _git(repo, "diff", "-U0", f"{base}...{head}").stdout
     if not diff_out.strip():
         return True, "No diff lines to scan for redactor/truncation corruption"
 
-    script_dir = os.environ.get("REVIEW_DIFF_SCRIPT_DIR", "").strip()
-    if not script_dir:
-        return False, "REVIEW_DIFF_SCRIPT_DIR is unset; cannot locate trusted redactor_gate.py"
-    gate_path = (Path(script_dir) / "wsl" / "redactor_gate.py").resolve()
-    if not gate_path.is_file():
-        return False, f"Missing trusted redactor gate module: {gate_path}"
+    try:
+        scanner = _load_trusted_redactor_gate(repo, base)
+    except Exception as exc:
+        return False, str(exc)
 
-    spec = importlib.util.spec_from_file_location("redactor_gate", gate_path)
-    if spec is None or spec.loader is None:
-        return False, f"Unable to load redactor gate module: {gate_path}"
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-
-    findings = mod.scan_diff_for_redactor_corruption(diff_out)
+    findings = scanner(diff_out)
     if findings:
         return False, "Redactor/truncation corruption in added diff lines: " + "; ".join(findings[:5])
     return True, "No redactor/truncation corruption in added diff lines"

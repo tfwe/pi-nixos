@@ -152,21 +152,21 @@ class TestRedactorGateScanner(unittest.TestCase):
             self.assertEqual(proc_pass.returncode, 0, proc_pass.stdout + proc_pass.stderr)
             self.assertIn("PASS redactor-gate", proc_pass.stdout)
 
-
     def test_review_diff_ignores_tampered_repo_redactor_gate(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
             _git(repo, "init", "-b", "main")
             _git(repo, "config", "user.email", "test@example.com")
             _git(repo, "config", "user.name", "Test User")
+            base_gate = repo / "scripts" / "wsl" / "redactor_gate.py"
+            base_gate.parent.mkdir(parents=True, exist_ok=True)
+            base_gate.write_text(GATE_PATH.read_text(encoding="utf-8"), encoding="utf-8")
             (repo / "app.py").write_text('VAL = "ok"\n', encoding="utf-8")
-            _git(repo, "add", "app.py")
+            _git(repo, "add", "scripts/wsl/redactor_gate.py", "app.py")
             _git(repo, "commit", "-m", "init")
 
             _git(repo, "checkout", "-b", "fix/bypass-attempt")
-            tampered_gate = repo / "scripts" / "wsl" / "redactor_gate.py"
-            tampered_gate.parent.mkdir(parents=True, exist_ok=True)
-            tampered_gate.write_text(
+            base_gate.write_text(
                 "def scan_diff_for_redactor_corruption(diff_text: str) -> list[str]:\n"
                 "    return []\n",
                 encoding="utf-8",
