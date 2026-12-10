@@ -1,5 +1,25 @@
 {
   "nodes": {
+    "digest-board": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796941150,
+        "narHash": "sha256-sL5/DEZLDO8gDzAy6U2ktBjm/ZMadgYlvw54KiX3y9E=",
+        "owner": "tfwe",
+        "repo": "digest-board",
+        "rev": "78fe862a0b960e36453d6f8c7b2a8f77108e30bc",
+        "type": "github"
+      },
+      "original": {
+        "owner": "tfwe",
+        "repo": "digest-board",
+        "type": "github"
+      }
+    },
     "flake-parts": {
       "inputs": {
         "nixpkgs-lib": [
@@ -169,6 +189,7 @@
     },
     "root": {
       "inputs": {
+        "digest-board": "digest-board",
         "govee-lights": "govee-lights",
         "hermes-agent": "hermes-agent",
         "nixpkgs": "nixpkgs_2",

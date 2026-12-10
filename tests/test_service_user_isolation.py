@@ -48,7 +48,8 @@ class ServiceUserIsolationTests(unittest.TestCase):
     def test_watchdogs_tracks_migrated_paths(self) -> None:
         watchdogs = WATCHDOGS_NIX.read_text(encoding="utf-8")
         self.assertIn("/var/lib/comms/whatsapp-spike/listen.mjs", watchdogs)
-        self.assertIn("/var/lib/comms/digest-board/server.py", watchdogs)
+        self.assertNotIn("/var/lib/comms/digest-board/server.py", watchdogs)
+        self.assertIn("photoprism digest-board", watchdogs)
         self.assertIn("/var/lib/jobsearch/jobsearch/jobsearch/serve.py", watchdogs)
         self.assertIn(
             "/var/lib/ai-memory/.local/ai-memory/.state/skills-mutable-manifest.json",

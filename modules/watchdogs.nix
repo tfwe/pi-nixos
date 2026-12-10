@@ -111,7 +111,7 @@ in
         FAILED=1
       fi
 
-      for unit in supermemory samba-smbd hermes-gateway hermes-dashboard photoprism; do
+      for unit in supermemory samba-smbd hermes-gateway hermes-dashboard photoprism digest-board; do
         if ! ${pkgs.systemd}/bin/systemctl is-active --quiet "$unit"; then
           echo "WATCHDOG FAIL: $unit is not active" >&2
           FAILED=1
@@ -127,7 +127,6 @@ in
       }
 
       check_if_staged /var/lib/comms/whatsapp-spike/listen.mjs whatsapp-spike-listener
-      check_if_staged /var/lib/comms/digest-board/server.py digest-board
       check_if_staged /var/lib/jobsearch/jobsearch/jobsearch/serve.py jobsearch-serve
 
 

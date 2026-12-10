@@ -443,7 +443,6 @@ class NixEvalInvariantsTest(unittest.TestCase):
         workloads = self.cfg["piCommsWorkloads"]
         expected_entrypoints = {
             "whatsapp-spike-listener": ("whatsappSpike", "/var/lib/comms/whatsapp-spike/listen.mjs"),
-            "digest-board": ("digestBoard", "/var/lib/comms/digest-board/server.py"),
             "jobsearch-serve": ("jobsearchServe", "/var/lib/jobsearch/jobsearch/jobsearch/serve.py"),
             "resume-drive-sync": ("resumeDriveSync", "/var/lib/ai-memory/resume/sync_drive.py"),
         }
@@ -504,6 +503,20 @@ class NixEvalInvariantsTest(unittest.TestCase):
         ) == ("govee", "govee", "0400")
         assert "bluetooth" in cfg["users"]["govee"]["extraGroups"]
         assert "hermes" not in cfg["users"]["govee"]["extraGroups"]
+
+    def test_digest_board_live_module_parity(self) -> None:
+        db = self.cfg["digestBoard"]
+        assert_digest_board_service_parity("digest-board", db)
+        assert db["user"] == "comms" and db["group"] == "comms"
+        assert "DIGEST_BOARD_PORT=9130" in db["environment"]
+        assert any("digest-board.env" in str(p) for p in db["envFiles"])
+        assert "tailscaled.service" in db["after"]
+        assert "supermemory.service" in db["after"]
+        assert (db["sopsEnv"]["owner"], db["sopsEnv"]["group"], db["sopsEnv"]["mode"]) == (
+            "comms",
+            "comms",
+            "0400",
+        )
 
     def test_tmpfiles_rules_invariants(self) -> None:
         rules = [str(r) for r in self.cfg["tmpfilesRules"]]

@@ -80,16 +80,6 @@ in
       workingDirectory = "/var/lib/comms/whatsapp-spike";
       readWritePaths = [ "/var/lib/comms/whatsapp-spike" ];
     };
-    digestBoard = mkWorkloadOption {
-      description = "daily action digest board";
-      entrypoint = "/var/lib/comms/digest-board/server.py";
-      workingDirectory = "/var/lib/comms/digest-board";
-      readWritePaths = [
-        "/var/lib/comms/digest-board"
-        "/var/lib/hermes/scripts"
-        "/var/lib/hermes/state"
-      ];
-    };
     jobsearchServe = mkWorkloadOption {
       description = "jobsearch local service";
       entrypoint = "/var/lib/jobsearch/jobsearch/jobsearch/serve.py";
@@ -149,7 +139,6 @@ in
       "d /var/lib/comms 0750 comms comms -"
       "d /var/lib/comms/whatsapp-spike 0750 comms comms -"
       "d /var/lib/comms/whatsapp-spike/state 0750 comms comms -"
-      "d /var/lib/comms/digest-board 0750 comms comms -"
       "d /var/lib/jobsearch 0750 jobsearch jobsearch -"
       "d /var/lib/jobsearch/.config 0750 jobsearch jobsearch -"
       "d /var/lib/jobsearch/.config/jobsearch 0700 jobsearch jobsearch -"
@@ -215,38 +204,10 @@ in
       };
     };
 
-    systemd.services.digest-board = lib.mkIf workloads.digestBoard.enable {
-      description = "Daily action digest board (draft-only Gmail + read-only WhatsApp)";
-      after = [ "network-online.target" "tailscaled.service" "supermemory.service" ];
-      wants = [ "network-online.target" ];
-      wantedBy = [ "multi-user.target" ];
-      unitConfig.ConditionPathExists = workloads.digestBoard.entrypoint;
-      serviceConfig = commsSandboxBase // {
-        Type = "simple";
-        User = "comms";
-        Group = "comms";
-        WorkingDirectory = workloads.digestBoard.workingDirectory;
-        EnvironmentFile = [
-          config.sops.templates."digest-board.env".path
-        ];
-        Environment = [
-          "GMAIL_MODE=draft-only"
-          "WHATSAPP_READ_ONLY=1"
-          "WHATSAPP_SPIKE=/var/lib/comms/whatsapp-spike"
-          "HERMES_HOME=/var/lib/hermes"
-          "PATH=/run/current-system/sw/bin"
-        ];
-        ExecStart = "${commsPython}/bin/python3 ${workloads.digestBoard.entrypoint}";
-        Restart = "on-failure";
-        RestartSec = 15;
-        StandardOutput = "journal";
-        StandardError = "journal";
-        # ADR D-45 (Issue #17): narrow writable scope to digest-board + only the
-        # two HERMES_HOME subpaths it writes (scripts/*_ack.json and state/*.json);
-        # entrypoint script is pinned read-only (D-49).
-        ReadWritePaths = workloads.digestBoard.readWritePaths;
-        ReadOnlyPaths = [ workloads.digestBoard.entrypoint ];
-      };
+    services.digest-board = {
+      enable = true;
+      port = 9130;
+      environmentFile = config.sops.templates."digest-board.env".path;
     };
 
     systemd.services.jobsearch-serve = lib.mkIf workloads.jobsearchServe.enable {
