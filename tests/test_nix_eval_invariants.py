@@ -553,6 +553,34 @@ class AppFlakeInvariantParityBaselineTest(unittest.TestCase):
             del omitted_case[key]
             cases.append((f"missing_{key.lower()}", omitted_case))
 
+        missing_user = self._valid_fixture()
+        del missing_user["User"]
+        cases.append(("missing_user", missing_user))
+
+        protect_system_full = self._valid_fixture()
+        protect_system_full["ProtectSystem"] = "full"
+        cases.append(("protect_system_full", protect_system_full))
+
+        umask_0022 = self._valid_fixture()
+        umask_0022["UMask"] = "0022"
+        cases.append(("umask_0022", umask_0022))
+
+        no_new_privileges_false = self._valid_fixture()
+        no_new_privileges_false["NoNewPrivileges"] = False
+        cases.append(("no_new_privileges_false", no_new_privileges_false))
+
+        private_devices_false = self._valid_fixture()
+        private_devices_false["PrivateDevices"] = False
+        cases.append(("private_devices_false_without_opt_in", private_devices_false))
+
+        empty_on_failure = self._valid_fixture()
+        empty_on_failure["OnFailure"] = []
+        cases.append(("empty_on_failure", empty_on_failure))
+
+        system_call_x86_64 = self._valid_fixture()
+        system_call_x86_64["SystemCallArchitectures"] = "x86-64"
+        cases.append(("system_call_architectures_x86_64", system_call_x86_64))
+
         for case_name, fixture in cases:
             with self.subTest(case=case_name), self.assertRaises(AssertionError):
                 assert_app_flake_service_sandbox_parity("digest-board", fixture)

@@ -2,9 +2,9 @@
 
 Canonical contract for extracting `tfwe/*` Pi services into standalone app
 flakes: `digest-board`, `jobsearch-serve`, `whatsapp-spike-listener`, and
-`govee-lights`. `tests/test_structural_invariants.py` and
-`tests/test_nix_eval_invariants.py` enforce this baseline, and `tfwe/pi-nixos`
-consumes every extracted app through it.
+`govee-lights`. `tests/test_structural_invariants.py` checks that this contract doc exists and
+contains the required clauses; `tests/test_nix_eval_invariants.py` validates
+the sandbox-parity fixture baseline.
 
 ## 1. Required flake outputs
 
@@ -65,10 +65,10 @@ Every extracted service module must set, at minimum:
 | `SystemCallArchitectures` | `"native"` |
 | `OnFailure` | `[ "watchdog-alert@%n.service" ]` |
 
-`tests/test_nix_eval_invariants.py` helper
-`assert_app_flake_service_sandbox_parity` enforces this baseline on the
-composed host eval, so an imported `nixosModules.default` cannot silently
-weaken host sandboxing.
+The helper `assert_app_flake_service_sandbox_parity` in
+`tests/test_nix_eval_invariants.py` currently validates this baseline against
+fixtures only; it is wired to composed `nixosConfigurations.pi.config` evals
+when each app flake is imported (see section 6).
 
 ## 6. Invariant parity enforcement
 
