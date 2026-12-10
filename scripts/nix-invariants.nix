@@ -215,6 +215,7 @@ in
   };
 
   bluetoothEnable = cfg.hardware.bluetooth.enable;
+  hasBluetoothGroup = cfg.users.groups ? bluetooth;
 
   goveeLights = {
     user = cfg.systemd.services.govee-lights.serviceConfig.User;

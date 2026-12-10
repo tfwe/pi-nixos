@@ -8,6 +8,7 @@
     govee_right_ble = { };
     govee_latitude = { };
     govee_longitude = { };
+    govee_timezone = { };
   };
 
   sops.templates."govee-lights.env" = {
@@ -19,6 +20,7 @@
       GOVEE_PUBLIC_URL=http://${config.sops.placeholder.pi_tailscale_ip}:8900
       GOVEE_LATITUDE=${config.sops.placeholder.govee_latitude}
       GOVEE_LONGITUDE=${config.sops.placeholder.govee_longitude}
+      GOVEE_TIMEZONE=${config.sops.placeholder.govee_timezone}
     '';
   };
 

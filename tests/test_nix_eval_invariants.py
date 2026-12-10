@@ -438,6 +438,7 @@ class NixEvalInvariantsTest(unittest.TestCase):
     def test_govee_lights_live_module_parity(self) -> None:
         cfg = self.cfg
         assert cfg["bluetoothEnable"] is True
+        assert cfg["hasBluetoothGroup"] is True
         gl = cfg["goveeLights"]
         assert_govee_lights_service_parity("govee-lights", gl)
         assert gl["privateNetwork"] is False
