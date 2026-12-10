@@ -25,7 +25,7 @@ from typing import Any
 DEFAULT_REPO_ROOT = Path("/home/hermes-runner/pi-nixos")
 EXIT_REJECTED = 126
 
-FORBIDDEN_SHELL_CHARS = frozenset(";|&$`><()\n\r")
+FORBIDDEN_SHELL_CHARS = frozenset(";|&$`><\n\r")
 
 BRANCH_RE = re.compile(
     r"^(feat|fix|docs|refactor|test|chore|security)/[a-z0-9][a-z0-9._-]{0,79}$"
@@ -48,6 +48,10 @@ PROTECTED_PATCH_FILES = frozenset(
         "flake.lock",
     }
 )
+READ_DENIED_PREFIXES = ("secrets/", ".git/")
+READ_DENIED_SUFFIXES = (".age", ".key", ".pem")
+MAX_READ_LINES = 2000
+MAX_PR_NUMBER = 999_999
 
 
 class DispatchRejectedError(Exception):
@@ -73,6 +77,25 @@ def _resolve_repo_relpath(repo_root: Path, rel: str) -> Path:
     except ValueError as exc:
         raise DispatchRejectedError(f"path escapes repo root: {rel}") from exc
     return candidate
+
+
+def _validate_read_relpath(repo_root: Path, rel: str) -> str:
+    resolved = _resolve_repo_relpath(repo_root, rel)
+    resolved_rel = resolved.relative_to(repo_root).as_posix()
+    raw_norm = rel.replace("\\", "/").lstrip("./")
+    for candidate in (raw_norm, resolved_rel):
+        if any(candidate.startswith(prefix) for prefix in READ_DENIED_PREFIXES):
+            raise DispatchRejectedError(f"protected read path denied: {rel}")
+        name = Path(candidate).name
+        if (
+            name == ".env"
+            or name.startswith(".env.")
+            or any(name.endswith(suffix) for suffix in READ_DENIED_SUFFIXES)
+        ):
+            raise DispatchRejectedError(f"sensitive read target denied: {rel}")
+    if resolved.exists() and not resolved.is_file():
+        raise DispatchRejectedError(f"read-file target is not a regular file: {rel}")
+    return resolved_rel
 
 
 def _validate_branch_name(branch: str) -> str:
@@ -224,16 +247,34 @@ def build_command(
             raise DispatchRejectedError("git-log accepts at most one numeric count")
         return (["git", "log", f"-n{count}", "--oneline"], False)
 
+    if verb == "read-file":
+        if len(args) not in (1, 3):
+            raise DispatchRejectedError("read-file requires <relpath> or <relpath> <start> <end>")
+        rel = _validate_read_relpath(repo_root, args[0])
+        if len(args) == 1:
+            return (["cat", "--", rel], False)
+        start_s, end_s = args[1], args[2]
+        if not (start_s.isdigit() and end_s.isdigit()):
+            raise DispatchRejectedError("read-file line range must be positive integers")
+        start, end = int(start_s), int(end_s)
+        if start < 1 or end < start:
+            raise DispatchRejectedError("read-file requires 1 <= start <= end")
+        if (end - start + 1) > MAX_READ_LINES:
+            raise DispatchRejectedError(f"read-file range exceeds {MAX_READ_LINES} lines")
+        return (["sed", "-n", f"{start},{end}p", "--", rel], False)
+
     if verb == "apply-patch":
         if args:
             raise DispatchRejectedError("apply-patch reads unified diff from stdin; takes no args")
         return (["git", "apply", "--index", "--whitespace=nowarn", "-"], True)
 
     if verb == "git-commit":
-        if len(args) != 1 or not args[0].strip():
-            raise DispatchRejectedError("git-commit requires exactly one non-empty message")
         if current_branch in PROTECTED_BRANCHES:
             raise DispatchRejectedError(f"cannot commit directly on protected branch: {current_branch}")
+        if args == ["--stdin"]:
+            return (["git", "commit", "-F", "-"], True)
+        if len(args) != 1 or not args[0].strip():
+            raise DispatchRejectedError("git-commit requires one non-empty message or --stdin")
         return (["git", "commit", "-m", args[0]], False)
 
     if verb == "git-push":
@@ -250,6 +291,22 @@ def build_command(
         if not current_branch or current_branch in PROTECTED_BRANCHES:
             raise DispatchRejectedError(f"cannot open PR from protected branch: {current_branch!r}")
         return (["gh", "pr", "create", "--draft", "--title", args[0], "--body-file", "-"], True)
+
+    if verb in ("pr-checks", "pr-comments"):
+        if len(args) > 1:
+            raise DispatchRejectedError(f"{verb} accepts at most one numeric PR number")
+        pr_args: list[str] = []
+        if len(args) == 1:
+            if not args[0].isdigit() or not (1 <= int(args[0]) <= MAX_PR_NUMBER):
+                raise DispatchRejectedError(f"{verb} PR number must be 1..{MAX_PR_NUMBER}")
+            pr_args = [args[0]]
+        elif not current_branch or current_branch in PROTECTED_BRANCHES:
+            raise DispatchRejectedError(
+                f"{verb} without PR number requires a feature branch (got {current_branch!r})"
+            )
+        if verb == "pr-checks":
+            return (["gh", "pr", "checks", *pr_args], False)
+        return (["gh", "pr", "view", *pr_args, "--comments"], False)
 
     raise DispatchRejectedError(f"command not in allowlist: {verb}")
 
@@ -290,6 +347,9 @@ def main(argv: list[str] | None = None) -> int:
             except DispatchRejectedError as exc:
                 print(f"hermes-wsl-dispatch: REJECTED: {exc}", file=sys.stderr)
                 return EXIT_REJECTED
+        elif cmd[:3] == ["git", "commit", "-F"] and not stdin_payload.strip():
+            print("hermes-wsl-dispatch: REJECTED: empty commit message on stdin", file=sys.stderr)
+            return EXIT_REJECTED
 
     proc = subprocess.run(  # noqa: S603
         cmd,
