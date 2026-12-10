@@ -184,6 +184,50 @@ def assert_govee_lights_service_parity(unit_name: str, svc_cfg: dict[str, Any]) 
     )
 
 
+def assert_digest_board_service_parity(unit_name: str, svc_cfg: dict[str, Any]) -> None:
+    """Assert ADR D-42/D-45/D-49/D-54 parity plus the digest-board comms
+    contract: a dedicated unprivileged user (never carlo, never in the
+    supplementary group hermes), draft-only Gmail and read-only WhatsApp
+    guardrails, narrow ReadWritePaths scoping, and a Nix-store ExecStart.
+    """
+    # Baseline enforces a dedicated unprivileged User (never carlo) and
+    # PrivateDevices = true with zero hardware exemptions for digest-board.
+    assert_app_flake_service_sandbox_parity(unit_name, svc_cfg, allow_private_devices_false=False)
+    supplementary = _svc_setting(svc_cfg, "SupplementaryGroups") or []
+    assert "hermes" not in supplementary, (
+        f"{unit_name}: 'hermes' must not be a supplementary group (ADR D-45)"
+    )
+    env = _svc_setting(svc_cfg, "Environment")
+    env_items: list[str] = []
+    if isinstance(env, list):
+        env_items = [str(item) for item in env]
+    elif isinstance(env, str):
+        env_items = env.split()
+    for required in ("GMAIL_MODE=draft-only", "WHATSAPP_READ_ONLY=1"):
+        assert required in env_items, f"{unit_name}: Environment must include {required!r}"
+    for forbidden in ("GMAIL_MODE=send", "WHATSAPP_READ_ONLY=0"):
+        assert forbidden not in env_items, f"{unit_name}: Environment must not include {forbidden!r}"
+    read_write = _svc_setting(svc_cfg, "ReadWritePaths") or []
+    assert "/var/lib/comms/digest-board" in read_write, (
+        f"{unit_name}: ReadWritePaths must include /var/lib/comms/digest-board"
+    )
+    assert "/var/lib/hermes" not in read_write, (
+        f"{unit_name}: ReadWritePaths must not include broad /var/lib/hermes (ADR D-45)"
+    )
+    exec_start = _svc_setting(svc_cfg, "ExecStart")
+    if exec_start is not None:
+        exec_str = exec_start if isinstance(exec_start, str) else " ".join(map(str, exec_start))
+        assert exec_str.startswith("/nix/store/"), (
+            f"{unit_name}: ExecStart must resolve to an immutable Nix store path"
+        )
+        assert "/var/lib/" not in exec_str, (
+            f"{unit_name}: ExecStart must not reference /var/lib/ app code"
+        )
+        assert "0.0.0.0" not in exec_str, (  # noqa: S104
+            f"{unit_name}: ExecStart must not bind 0.0.0.0"
+        )
+
+
 class NixEvalInvariantsTest(unittest.TestCase):
     cfg: dict[str, Any]
 
@@ -712,6 +756,94 @@ class GoveeLightsFixtureParityTest(unittest.TestCase):
         for case_name, fixture in cases:
             with self.subTest(case=case_name), self.assertRaises(AssertionError):
                 assert_govee_lights_service_parity("govee-lights", fixture)
+
+
+class DigestBoardFixtureParityTest(unittest.TestCase):
+    """ADR D-54 digest-board fixture: pass mode and negative failure modes."""
+
+    @staticmethod
+    def _valid_fixture() -> dict[str, Any]:
+        return {
+            "User": "comms",
+            "ProtectSystem": "strict",
+            "ProtectHome": True,
+            "PrivateTmp": True,
+            "PrivateDevices": True,  # no hardware exemption for digest-board
+            "NoNewPrivileges": True,
+            "UMask": "0027",
+            "CapabilityBoundingSet": "",
+            "AmbientCapabilities": "",
+            "RestrictNamespaces": True,
+            "RestrictRealtime": True,
+            "ProtectKernelLogs": True,
+            "ProtectClock": True,
+            "ProtectHostname": True,
+            "SystemCallArchitectures": "native",
+            "OnFailure": ["watchdog-alert@%n.service"],
+            "Environment": [
+                "GMAIL_MODE=draft-only",
+                "WHATSAPP_READ_ONLY=1",
+                "WHATSAPP_SPIKE=/var/lib/comms/whatsapp-spike",
+                "HERMES_HOME=/var/lib/hermes",
+            ],
+            "ReadWritePaths": [
+                "/var/lib/comms/digest-board",
+                "/var/lib/hermes/scripts",
+                "/var/lib/hermes/state",
+            ],
+            "ExecStart": "/nix/store/00000000000000000000000000000000-digest-board/bin/digest-board",
+        }
+
+    def test_valid_fixture_passes(self) -> None:
+        assert_digest_board_service_parity("digest-board", self._valid_fixture())
+
+    def test_regressions_rejected(self) -> None:
+        cases: list[tuple[str, dict[str, Any]]] = []
+
+        user_carlo = self._valid_fixture()
+        user_carlo["User"] = "carlo"
+        cases.append(("user_carlo", user_carlo))
+
+        hermes_group = self._valid_fixture()
+        hermes_group["SupplementaryGroups"] = ["hermes"]
+        cases.append(("hermes_supplementary_group", hermes_group))
+
+        private_devices_false = self._valid_fixture()
+        private_devices_false["PrivateDevices"] = False
+        cases.append(("private_devices_false", private_devices_false))
+
+        gmail_send = self._valid_fixture()
+        gmail_send["Environment"] = [*gmail_send["Environment"], "GMAIL_MODE=send"]
+        cases.append(("gmail_mode_send", gmail_send))
+
+        missing_gmail = self._valid_fixture()
+        missing_gmail["Environment"] = [
+            item for item in missing_gmail["Environment"] if not item.startswith("GMAIL_MODE=")
+        ]
+        cases.append(("missing_gmail_draft_only", missing_gmail))
+
+        whatsapp_off = self._valid_fixture()
+        whatsapp_off["Environment"] = [*whatsapp_off["Environment"], "WHATSAPP_READ_ONLY=0"]
+        cases.append(("whatsapp_read_only_disabled", whatsapp_off))
+
+        broad_rw = self._valid_fixture()
+        broad_rw["ReadWritePaths"] = [*broad_rw["ReadWritePaths"], "/var/lib/hermes"]
+        cases.append(("broad_var_lib_hermes_rw", broad_rw))
+
+        imperative_exec = self._valid_fixture()
+        imperative_exec["ExecStart"] = (
+            "/nix/store/00000000000000000000000000000000-python3/bin/python3 "
+            "/var/lib/comms/digest-board/server.py"
+        )
+        cases.append(("imperative_var_lib_execstart", imperative_exec))
+
+        no_watchdog = self._valid_fixture()
+        no_watchdog["OnFailure"] = []
+        cases.append(("missing_on_failure", no_watchdog))
+
+        for case_name, fixture in cases:
+            with self.subTest(case=case_name), self.assertRaises(AssertionError):
+                assert_digest_board_service_parity("digest-board", fixture)
 
 
 if __name__ == "__main__":
