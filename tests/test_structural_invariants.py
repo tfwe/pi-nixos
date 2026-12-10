@@ -326,13 +326,32 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
 
         dispatch_py = (REPO_ROOT / "scripts/wsl/hermes-wsl-dispatch.py").read_text(encoding="utf-8")
         assert "scan_diff_for_redactor_corruption" in dispatch_py
-        for token in ("READ_DENIED_PREFIXES", '"read-file"', '"pr-checks"', '"pr-comments"'):
+        for token in (
+            "READ_DENIED_PREFIXES",
+            '"read-file"',
+            '"pr-checks"',
+            '"pr-comments"',
+            '"staged-run"',
+            '"staged-status"',
+            '"staged-logs"',
+            '"staged-cancel"',
+        ):
             assert token in dispatch_py, f"hermes-wsl-dispatch.py missing {token}"
+        staged_sh = (REPO_ROOT / "scripts/wsl/staged-coder.sh").read_text(encoding="utf-8")
+        assert "/mnt/c/Users/" not in staged_sh
+        for token in (
+            "sport = :8081",
+            "chmod -R u+w",
+            "enable_thinking: false",
+            "scan_diff_for_redactor_corruption",
+        ):
+            assert token in staged_sh, f"staged-coder.sh missing {token}"
         hermes_nix = (REPO_ROOT / "modules/hermes.nix").read_text(encoding="utf-8")
         assert "printf -v q '%q'" in hermes_nix
 
         setup_sh = (REPO_ROOT / "scripts/wsl/setup-hermes-runner.sh").read_text(encoding="utf-8")
         assert "redactor_gate.py" in setup_sh
+        assert "staged-coder.sh" in setup_sh
 
         post_commit = (REPO_ROOT / ".githooks/post-commit").read_text(encoding="utf-8")
         assert "hooks.autoPush" in post_commit

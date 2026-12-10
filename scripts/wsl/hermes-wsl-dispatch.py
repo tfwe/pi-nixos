@@ -13,16 +13,22 @@ scripts/wsl/ are rejected fail-closed (exit 126).
 
 from __future__ import annotations
 
+import datetime as dt
+import fcntl
 import importlib.util
+import json
 import os
 import re
+import secrets
 import shlex
+import signal
 import subprocess  # noqa: S404
 import sys
 from pathlib import Path
 from typing import Any
 
 DEFAULT_REPO_ROOT = Path("/home/hermes-runner/pi-nixos")
+DEFAULT_STAGED_CODER_BIN = Path("/usr/local/bin/staged-coder")
 EXIT_REJECTED = 126
 
 FORBIDDEN_SHELL_CHARS = frozenset(";|&$`><\n\r")
@@ -30,6 +36,8 @@ FORBIDDEN_SHELL_CHARS = frozenset(";|&$`><\n\r")
 BRANCH_RE = re.compile(
     r"^(feat|fix|docs|refactor|test|chore|security)/[a-z0-9][a-z0-9._-]{0,79}$"
 )
+JOB_ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}$")
+REPO_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 PROTECTED_BRANCHES = frozenset({"main", "master"})
 
 PROTECTED_PATCH_PREFIXES = (
@@ -52,6 +60,9 @@ READ_DENIED_PREFIXES = ("secrets/", ".git/")
 READ_DENIED_SUFFIXES = (".age", ".key", ".pem")
 MAX_READ_LINES = 2000
 MAX_PR_NUMBER = 999_999
+MAX_PROMPT_BYTES = 32_768
+MAX_LOG_LINES = 200
+DEFAULT_LOG_LINES = 50
 
 
 class DispatchRejectedError(Exception):
@@ -60,6 +71,47 @@ class DispatchRejectedError(Exception):
 
 def _repo_root() -> Path:
     return Path(os.environ.get("HERMES_RUNNER_REPO", str(DEFAULT_REPO_ROOT))).resolve()
+
+
+def _staged_coder_bin() -> Path:
+    return Path(os.environ.get("HERMES_STAGED_CODER_BIN", str(DEFAULT_STAGED_CODER_BIN)))
+
+
+def _staged_state_root() -> Path:
+    default = Path.home() / ".local" / "state" / "staged-coder"
+    return Path(os.environ.get("HERMES_STAGED_STATE_DIR", str(default))).resolve()
+
+
+def _allowed_staged_repos(repo_root: Path) -> dict[str, Path]:
+    repos: dict[str, Path] = {"pi-nixos": repo_root.resolve()}
+    extra = os.environ.get("HERMES_STAGED_REPOS", "").strip()
+    if extra:
+        for entry in extra.split(","):
+            entry = entry.strip()
+            if not entry or "=" not in entry:
+                continue
+            name, path_s = entry.split("=", 1)
+            name = name.strip()
+            if REPO_NAME_RE.fullmatch(name) and path_s.strip():
+                repos[name] = Path(path_s.strip()).resolve()
+    return repos
+
+
+def resolve_staged_repo(repo_root: Path, repo_name: str) -> Path:
+    if not REPO_NAME_RE.fullmatch(repo_name):
+        raise DispatchRejectedError(f"invalid repo name: {repo_name}")
+    allowed = _allowed_staged_repos(repo_root)
+    if repo_name not in allowed:
+        raise DispatchRejectedError(
+            f"repo not in staged-run allowlist: {repo_name} (allowed: {', '.join(sorted(allowed))})"
+        )
+    return allowed[repo_name]
+
+
+def _validate_job_id(job_id: str) -> str:
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise DispatchRejectedError(f"invalid job_id format: {job_id}")
+    return job_id
 
 
 def _reject_shell_metachars(raw: str) -> None:
@@ -163,6 +215,40 @@ def _load_redactor_gate() -> Any:
     except Exception as exc:
         raise DispatchRejectedError(f"failed to load redactor gate module: {exc}") from exc
     return mod
+
+
+def _parse_staged_run_args(args: list[str], repo_root: Path) -> list[str]:
+    repo_name = "pi-nixos"
+    issue_num = ""
+    idx = 0
+    while idx < len(args) and args[idx].startswith("--"):
+        flag = args[idx]
+        if flag == "--repo":
+            if idx + 1 >= len(args):
+                raise DispatchRejectedError("staged-run --repo requires a repo name")
+            repo_name = args[idx + 1]
+            idx += 2
+        elif flag == "--issue":
+            if idx + 1 >= len(args):
+                raise DispatchRejectedError("staged-run --issue requires a numeric issue id")
+            issue_val = args[idx + 1]
+            if not issue_val.isdigit() or not (1 <= int(issue_val) <= MAX_PR_NUMBER):
+                raise DispatchRejectedError(f"staged-run --issue must be 1..{MAX_PR_NUMBER}")
+            issue_num = issue_val
+            idx += 2
+        else:
+            raise DispatchRejectedError(f"unsupported staged-run flag: {flag}")
+    positional = args[idx:]
+    if len(positional) != 2:
+        raise DispatchRejectedError(
+            "staged-run requires [--repo <name>] [--issue <num>] <branch> <pr-title> (prompt on stdin)"
+        )
+    branch_raw, title = positional[0], positional[1]
+    resolve_staged_repo(repo_root, repo_name)
+    branch = _validate_branch_name(branch_raw)
+    if not title.strip() or len(title) > 200:
+        raise DispatchRejectedError("staged-run requires a non-empty PR title (<= 200 chars)")
+    return ["__staged_run__", repo_name, issue_num, branch, title]
 
 
 def build_command(
@@ -308,7 +394,268 @@ def build_command(
             return (["gh", "pr", "checks", *pr_args], False)
         return (["gh", "pr", "view", *pr_args, "--json", "title,state,url,comments,reviews"], False)
 
+    if verb == "staged-run":
+        return (_parse_staged_run_args(args, repo_root), True)
+
+    if verb == "staged-status":
+        if len(args) > 1:
+            raise DispatchRejectedError("staged-status accepts at most one job_id")
+        job_id = _validate_job_id(args[0]) if args else ""
+        return (["__staged_status__", job_id], False)
+
+    if verb == "staged-logs":
+        if len(args) > 2:
+            raise DispatchRejectedError("staged-logs accepts [<job_id>] [<lines>]")
+        job_id = ""
+        lines = DEFAULT_LOG_LINES
+        if len(args) == 1:
+            if args[0].isdigit():
+                lines = int(args[0])
+            else:
+                job_id = _validate_job_id(args[0])
+        elif len(args) == 2:
+            job_id = _validate_job_id(args[0])
+            if not args[1].isdigit():
+                raise DispatchRejectedError("staged-logs line count must be a positive integer")
+            lines = int(args[1])
+        if not (1 <= lines <= MAX_LOG_LINES):
+            raise DispatchRejectedError(f"staged-logs lines must be 1..{MAX_LOG_LINES}")
+        return (["__staged_logs__", job_id, str(lines)], False)
+
+    if verb == "staged-cancel":
+        if len(args) != 1:
+            raise DispatchRejectedError("staged-cancel requires exactly one job_id")
+        return (["__staged_cancel__", _validate_job_id(args[0])], False)
+
     raise DispatchRejectedError(f"command not in allowlist: {verb}")
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _resolve_job_dir(state_root: Path, job_id: str) -> tuple[str, Path]:
+    if not job_id:
+        latest_file = state_root / "latest"
+        if not latest_file.is_file():
+            raise DispatchRejectedError("no staged-coder jobs found")
+        job_id = _validate_job_id(latest_file.read_text(encoding="utf-8").strip())
+    else:
+        job_id = _validate_job_id(job_id)
+    jobs_root = (state_root / "jobs").resolve()
+    job_dir = (jobs_root / job_id).resolve()
+    try:
+        job_dir.relative_to(jobs_root)
+    except ValueError as exc:
+        raise DispatchRejectedError(f"job path escapes state root: {job_id}") from exc
+    if not job_dir.is_dir():
+        raise DispatchRejectedError(f"unknown job_id: {job_id}")
+    return (job_id, job_dir)
+
+
+def _read_optional_text(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    return path.read_text(encoding="utf-8", errors="replace").strip()
+
+
+def start_staged_job(
+    repo_root: Path,
+    repo_name: str,
+    issue_num: str,
+    branch: str,
+    title: str,
+    prompt_text: str,
+    *,
+    state_root: Path | None = None,
+    coder_bin: Path | None = None,
+) -> dict[str, Any]:
+    """Validate prompt, enforce single-flight lock, and spawn staged-coder detached."""
+    if not prompt_text.strip():
+        raise DispatchRejectedError("staged-run requires a non-empty task prompt on stdin")
+    if len(prompt_text.encode("utf-8")) > MAX_PROMPT_BYTES:
+        raise DispatchRejectedError(f"staged-run prompt exceeds {MAX_PROMPT_BYTES} bytes")
+
+    target_repo = resolve_staged_repo(repo_root, repo_name)
+    branch = _validate_branch_name(branch)
+    bin_path = coder_bin if coder_bin is not None else _staged_coder_bin()
+    if not bin_path.is_file() or not os.access(bin_path, os.X_OK):
+        raise DispatchRejectedError(f"staged-coder binary not executable: {bin_path}")
+
+    root = (state_root if state_root is not None else _staged_state_root()).resolve()
+    jobs_dir = root / "jobs"
+    jobs_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = root / f"active-{repo_name}.lock"
+    active_meta_path = root / f"active-{repo_name}.json"
+
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        if active_meta_path.is_file():
+            try:
+                active = json.loads(active_meta_path.read_text(encoding="utf-8"))
+            except ValueError:
+                active = {}
+            active_pid = int(active.get("pid", 0) or 0)
+            active_id = str(active.get("job_id", ""))
+            if active_id and _pid_alive(active_pid):
+                active_exit = _read_optional_text(jobs_dir / active_id / "exit_code.txt")
+                if not active_exit:
+                    raise DispatchRejectedError(
+                        f"staged-run already active for {repo_name}: job_id={active_id} (pid={active_pid})"
+                    )
+
+        now = dt.datetime.now(dt.UTC)
+        job_id = f"{now.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(4)}"
+        job_dir = jobs_dir / job_id
+        job_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
+
+        prompt_path = job_dir / "prompt.md"
+        prompt_path.write_text(prompt_text, encoding="utf-8")
+        os.chmod(prompt_path, 0o600)
+
+        log_path = job_dir / "run.log"
+        cmd = [
+            str(bin_path),
+            "--repo",
+            str(target_repo),
+            "--flake-dir",
+            str(repo_root.resolve()),
+            "--branch",
+            branch,
+            "--title",
+            title,
+            "--prompt-file",
+            str(prompt_path),
+            "--state-dir",
+            str(job_dir),
+        ]
+        if issue_num:
+            cmd.extend(["--issue", issue_num])
+
+        with log_path.open("wb") as log_fh:
+            proc = subprocess.Popen(  # noqa: S603
+                cmd,
+                cwd=target_repo,
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                close_fds=True,
+            )
+
+        meta: dict[str, Any] = {
+            "job_id": job_id,
+            "repo": repo_name,
+            "branch": branch,
+            "title": title,
+            "issue": issue_num or None,
+            "pid": proc.pid,
+            "pgid": proc.pid,
+            "started_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "state": "running",
+        }
+        (job_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        active_meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        (root / "latest").write_text(job_id + "\n", encoding="utf-8")
+        return meta
+
+
+def get_staged_status(job_id: str, *, state_root: Path | None = None) -> dict[str, Any]:
+    root = (state_root if state_root is not None else _staged_state_root()).resolve()
+    resolved_id, job_dir = _resolve_job_dir(root, job_id)
+    meta_path = job_dir / "meta.json"
+    if not meta_path.is_file():
+        raise DispatchRejectedError(f"missing job metadata for {resolved_id}")
+    meta: dict[str, Any] = json.loads(meta_path.read_text(encoding="utf-8"))
+
+    exit_s = _read_optional_text(job_dir / "exit_code.txt")
+    stage = _read_optional_text(job_dir / "stage.txt") or "starting"
+    pr_url = _read_optional_text(job_dir / "pr_url.txt") or None
+    finished_at = _read_optional_text(job_dir / "finished_at.txt") or None
+    cancelled = (job_dir / "cancelled").is_file()
+    pid = int(meta.get("pid", 0) or 0)
+
+    exit_code: int | None = int(exit_s) if exit_s.lstrip("-").isdigit() else None
+    if cancelled:
+        state = "cancelled"
+    elif exit_code is not None:
+        state = "succeeded" if exit_code == 0 else "failed"
+    elif _pid_alive(pid):
+        state = "running"
+    else:
+        state = "failed"
+
+    started_s = str(meta.get("started_at", ""))
+    elapsed_s: int | None = None
+    if started_s:
+        try:
+            start_dt = dt.datetime.strptime(started_s, "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=dt.UTC
+            )
+            end_dt = (
+                dt.datetime.strptime(finished_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.UTC)
+                if finished_at
+                else dt.datetime.now(dt.UTC)
+            )
+            elapsed_s = max(0, int((end_dt - start_dt).total_seconds()))
+        except ValueError:
+            elapsed_s = None
+
+    return {
+        "job_id": resolved_id,
+        "state": state,
+        "stage": stage,
+        "repo": meta.get("repo"),
+        "branch": meta.get("branch"),
+        "title": meta.get("title"),
+        "issue": meta.get("issue"),
+        "started_at": started_s or None,
+        "finished_at": finished_at,
+        "elapsed_s": elapsed_s,
+        "exit_code": exit_code,
+        "pr_url": pr_url,
+    }
+
+
+def get_staged_logs(
+    job_id: str, lines: int = DEFAULT_LOG_LINES, *, state_root: Path | None = None
+) -> str:
+    root = (state_root if state_root is not None else _staged_state_root()).resolve()
+    _, job_dir = _resolve_job_dir(root, job_id)
+    log_path = job_dir / "run.log"
+    if not log_path.is_file():
+        return ""
+    all_lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    return "\n".join(all_lines[-lines:]) + ("\n" if all_lines else "")
+
+
+def cancel_staged_job(job_id: str, *, state_root: Path | None = None) -> dict[str, Any]:
+    root = (state_root if state_root is not None else _staged_state_root()).resolve()
+    resolved_id, job_dir = _resolve_job_dir(root, job_id)
+    meta_path = job_dir / "meta.json"
+    if not meta_path.is_file():
+        raise DispatchRejectedError(f"missing job metadata for {resolved_id}")
+    meta: dict[str, Any] = json.loads(meta_path.read_text(encoding="utf-8"))
+    pgid = int(meta.get("pgid", 0) or 0)
+    signaled = False
+    if pgid > 0 and _pid_alive(pgid):
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+            signaled = True
+        except ProcessLookupError:
+            signaled = False
+    (job_dir / "cancelled").write_text(
+        dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ") + "\n", encoding="utf-8"
+    )
+    return {"job_id": resolved_id, "state": "cancelled", "signaled": signaled}
 
 
 def _get_current_branch(repo_root: Path) -> str | None:
@@ -350,6 +697,49 @@ def main(argv: list[str] | None = None) -> int:
         elif cmd[:3] == ["git", "commit", "-F"] and not stdin_payload.strip():
             print("hermes-wsl-dispatch: REJECTED: empty commit message on stdin", file=sys.stderr)
             return EXIT_REJECTED
+
+    if cmd[0] == "__staged_run__":
+        try:
+            res = start_staged_job(
+                repo_root,
+                cmd[1],
+                cmd[2],
+                cmd[3],
+                cmd[4],
+                stdin_payload or "",
+            )
+        except DispatchRejectedError as exc:
+            print(f"hermes-wsl-dispatch: REJECTED: {exc}", file=sys.stderr)
+            return EXIT_REJECTED
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if cmd[0] == "__staged_status__":
+        try:
+            res = get_staged_status(cmd[1])
+        except DispatchRejectedError as exc:
+            print(f"hermes-wsl-dispatch: REJECTED: {exc}", file=sys.stderr)
+            return EXIT_REJECTED
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if cmd[0] == "__staged_logs__":
+        try:
+            out = get_staged_logs(cmd[1], int(cmd[2]))
+        except DispatchRejectedError as exc:
+            print(f"hermes-wsl-dispatch: REJECTED: {exc}", file=sys.stderr)
+            return EXIT_REJECTED
+        sys.stdout.write(out)
+        return 0
+
+    if cmd[0] == "__staged_cancel__":
+        try:
+            res = cancel_staged_job(cmd[1])
+        except DispatchRejectedError as exc:
+            print(f"hermes-wsl-dispatch: REJECTED: {exc}", file=sys.stderr)
+            return EXIT_REJECTED
+        print(json.dumps(res, indent=2))
+        return 0
 
     proc = subprocess.run(  # noqa: S603
         cmd,
