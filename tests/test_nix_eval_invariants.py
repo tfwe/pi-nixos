@@ -169,6 +169,18 @@ def assert_app_flake_service_sandbox_parity(
     )
 
 
+def assert_govee_lights_service_parity(unit_name: str, svc_cfg: dict[str, Any]) -> None:
+    """Assert ADR D-42/D-45/D-49 parity plus the govee-lights Bluetooth host
+    contract: dedicated user, bluetooth supplementary group, and the documented
+    PrivateDevices=false BLE hardware exemption."""
+    assert "bluetooth" in (_svc_setting(svc_cfg, "SupplementaryGroups") or []), (
+        f"{unit_name}: SupplementaryGroups must include 'bluetooth'"
+    )
+    assert_app_flake_service_sandbox_parity(
+        unit_name, svc_cfg, allow_private_devices_false=True
+    )
+
+
 class NixEvalInvariantsTest(unittest.TestCase):
     cfg: dict[str, Any]
 
@@ -607,6 +619,70 @@ class AppFlakeInvariantParityBaselineTest(unittest.TestCase):
             "onFailure": ["watchdog-alert@%n.service"],
         }
         assert_app_flake_service_sandbox_parity("digest-board", camel_case)
+
+
+class GoveeLightsFixtureParityTest(unittest.TestCase):
+    """ADR D-54 govee-lights fixture: pass mode and negative failure modes."""
+
+    @staticmethod
+    def _valid_fixture() -> dict[str, Any]:
+        return {
+            "User": "govee",
+            "SupplementaryGroups": ["bluetooth"],
+            "ProtectSystem": "strict",
+            "ProtectHome": True,
+            "PrivateTmp": True,
+            "PrivateDevices": False,  # documented BLE hardware exemption
+            "NoNewPrivileges": True,
+            "UMask": "0027",
+            "CapabilityBoundingSet": "",
+            "AmbientCapabilities": "",
+            "RestrictNamespaces": True,
+            "RestrictRealtime": True,
+            "ProtectKernelLogs": True,
+            "ProtectClock": True,
+            "ProtectHostname": True,
+            "SystemCallArchitectures": "native",
+            "OnFailure": ["watchdog-alert@%n.service"],
+        }
+
+    def test_valid_fixture_passes(self) -> None:
+        assert_govee_lights_service_parity("govee-lights", self._valid_fixture())
+
+    def test_regressions_rejected(self) -> None:
+        cases: list[tuple[str, dict[str, Any]]] = []
+
+        carlo_user = self._valid_fixture()
+        carlo_user["User"] = "carlo"
+        cases.append(("user_carlo", carlo_user))
+
+        no_bluetooth_group = self._valid_fixture()
+        no_bluetooth_group["SupplementaryGroups"] = []
+        cases.append(("missing_bluetooth_group", no_bluetooth_group))
+
+        missing_group_key = self._valid_fixture()
+        del missing_group_key["SupplementaryGroups"]
+        cases.append(("missing_supplementary_groups_key", missing_group_key))
+
+        weakened_home = self._valid_fixture()
+        weakened_home["ProtectHome"] = False
+        cases.append(("protect_home_false", weakened_home))
+
+        weakened_system = self._valid_fixture()
+        weakened_system["ProtectSystem"] = "full"
+        cases.append(("protect_system_full", weakened_system))
+
+        weakened_nnp = self._valid_fixture()
+        weakened_nnp["NoNewPrivileges"] = False
+        cases.append(("no_new_privileges_false", weakened_nnp))
+
+        weakened_tmppriv = self._valid_fixture()
+        weakened_tmppriv["PrivateTmp"] = False
+        cases.append(("private_tmp_false", weakened_tmppriv))
+
+        for case_name, fixture in cases:
+            with self.subTest(case=case_name), self.assertRaises(AssertionError):
+                assert_govee_lights_service_parity("govee-lights", fixture)
 
 
 if __name__ == "__main__":
