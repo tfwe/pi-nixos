@@ -313,7 +313,11 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "NEEDS-HUMAN",
             "_load_trusted_constitution",
             "_detect_constitution_touches",
+            "_build_head_file_context",
+            "--escalation-model",
             '"anthropic/claude-haiku-5.5"',
+            '"deepseek/deepseek-v4.1-flash"',
+            '"anthropic/claude-sonnet-5.5"',
         ):
             assert token in review_sh
         assert '"openrouter/free"' not in review_sh

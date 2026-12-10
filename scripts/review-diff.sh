@@ -19,11 +19,40 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_MODEL = "google/gemma-4-31b-it:free"
+DEFAULT_MODEL = "anthropic/claude-haiku-5.5"
 DEFAULT_FALLBACK_MODELS: tuple[str, ...] = (
-    "anthropic/claude-haiku-5.5",
+    "deepseek/deepseek-v4.1-flash",
 )
+DEFAULT_ESCALATION_MODEL = "anthropic/claude-sonnet-5.5"
 RETRYABLE_HTTP_CODES: frozenset[int] = frozenset({429, 502, 503, 504})
+HEAD_CONTEXT_MAX_CHARS = 60_000
+HEAD_CONTEXT_PER_FILE_MAX_CHARS = 15_000
+HEAD_CONTEXT_SKIP_NAMES: frozenset[str] = frozenset(
+    {
+        "flake.lock",
+        "uv.lock",
+        "package-lock.json",
+        "Cargo.lock",
+        "poetry.lock",
+    }
+)
+HEAD_CONTEXT_SKIP_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".ico",
+        ".pdf",
+        ".zip",
+        ".tar",
+        ".gz",
+        ".age",
+        ".enc",
+        ".lock",
+    }
+)
 
 
 class _RetryableReviewerError(RuntimeError):
@@ -62,6 +91,10 @@ CUSTODY_FILES: frozenset[str] = frozenset(
         ".sops.yaml",
         "scripts/review-diff.sh",
         "scripts/check.sh",
+    }
+)
+FLAKE_FILES: frozenset[str] = frozenset(
+    {
         "flake.nix",
         "flake.lock",
     }
@@ -72,6 +105,13 @@ CONSTITUTION_FILES: dict[str, tuple[str, str]] = {
     "tests/test_nix_eval_invariants.py": ("invariant-weakening", "invariant-addition"),
     "tests/test_structural_invariants.py": ("invariant-weakening", "invariant-addition"),
 }
+ESCALATING_CLASSIFICATIONS: frozenset[str] = frozenset(
+    {
+        "custody-path",
+        "constitution-mutation",
+        "invariant-weakening",
+    }
+)
 
 SEMANTIC_SYSTEM_PROMPT = """You are a strict, read-only fresh-context code reviewer and constitution gatekeeper for pi-nixos.
 You have no write tools and no access to decrypted secrets.
@@ -80,6 +120,7 @@ Unified diff polarity rules:
 - Lines starting with '-' are REMOVED by this PR and do NOT exist after the patch. Never report a removed '-' line as still present.
 - Lines starting with '+' are ADDED by this PR; unchanged context lines begin with a single space.
 - Do not report hypothetical failures that contradict explicit guards, tests, or removals shown in the diff.
+- Deterministic CI boundary: The separate deterministic CI job already runs ruff, mypy, statix, shellcheck, nix eval, and pytest. Never flag symbols, imports, fixtures, or helpers outside a diff hunk as undefined or missing unless you have verified their absence in "## Touched File Context (HEAD)".
 Respond with a single JSON object (no surrounding prose) with this exact schema:
 {
   "verdict": "PASS" | "VIOLATION" | "NEEDS-HUMAN",
@@ -235,6 +276,8 @@ def _detect_constitution_touches(
         seen.add(rel)
         if rel in CUSTODY_FILES or any(rel.startswith(pref) for pref in CUSTODY_PREFIXES):
             touches.append({"path": rel, "tier": "A", "classification": "custody-path"})
+        elif rel in FLAKE_FILES:
+            touches.append({"path": rel, "tier": "B", "classification": "flake-dependency"})
         elif rel in CONSTITUTION_FILES:
             diff_out = _git(repo, "diff", "-U0", f"{base}...{head}", "--", rel, check=False).stdout
             has_removal = any(
@@ -252,6 +295,39 @@ def _detect_constitution_touches(
     return touches
 
 
+def _build_head_file_context(repo: Path, head: str, changed: list[str]) -> str:
+    """Include budgeted HEAD file contents for touched non-lock, non-secret text files."""
+    sections: list[str] = []
+    remaining = HEAD_CONTEXT_MAX_CHARS
+    for rel in changed:
+        if remaining <= 256:
+            sections.append("... [remaining touched files omitted due to context budget]")
+            break
+        p = Path(rel)
+        if (
+            rel.startswith("secrets/")
+            or p.name in HEAD_CONTEXT_SKIP_NAMES
+            or p.suffix.lower() in HEAD_CONTEXT_SKIP_SUFFIXES
+        ):
+            continue
+        proc = _git(repo, "show", f"{head}:{rel}", check=False)
+        if proc.returncode != 0:
+            continue
+        content = proc.stdout
+        if not content.strip() or "\x00" in content:
+            continue
+        limit = min(HEAD_CONTEXT_PER_FILE_MAX_CHARS, remaining)
+        if len(content) > limit:
+            suffix = "\n... [file truncated to budget]"
+            content = content[: max(0, limit - len(suffix))].rstrip() + suffix
+        block = f"### {rel}\n```\n{content.rstrip()}\n```"
+        sections.append(block)
+        remaining -= len(block) + 2
+    if not sections:
+        return ""
+    return "## Touched File Context (HEAD)\n" + "\n\n".join(sections)
+
+
 def _build_review_prompt_and_adrs(
     repo: Path, base: str, head: str
 ) -> tuple[str, frozenset[str]]:
@@ -259,6 +335,7 @@ def _build_review_prompt_and_adrs(
     stat = _git(repo, "diff", "--stat", f"{base}...{head}").stdout.strip()
     diff = _git(repo, "diff", f"{base}...{head}").stdout
     constitution_block, valid_adrs = _load_trusted_constitution(repo, base, changed)
+    head_context_block = _build_head_file_context(repo, head, changed)
 
     checklist = [
         "1. Cross-file consistency: Nix units/paths, structural/nix-eval tests (tests/test_structural_invariants.py, tests/test_nix_eval_invariants.py, scripts/nix-invariants.nix per ADR D-48), CI workflow, docs, and tests agree.",
@@ -289,6 +366,12 @@ def _build_review_prompt_and_adrs(
             "",
             "## Diff Stat",
             stat or "(empty diff)",
+        ]
+    )
+    if head_context_block:
+        lines.extend(["", head_context_block])
+    lines.extend(
+        [
             "",
             "## Full Diff",
             diff.rstrip() if diff.strip() else "(empty diff)",
@@ -505,6 +588,22 @@ def _write_remediation(path: Path, result: dict[str, Any]) -> None:
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
+def _should_escalate_result(result: dict[str, Any]) -> bool:
+    """Escalate to a stronger reasoning model when the primary model is uncertain."""
+    verdict = str(result.get("verdict") or "").upper()
+    if verdict == "NEEDS-HUMAN":
+        return True
+    if verdict == "VIOLATION":
+        errors = [
+            f
+            for f in (result.get("findings") or [])
+            if isinstance(f, dict) and str(f.get("severity") or "error").lower() == "error"
+        ]
+        if errors and not any(str(f.get("confidence") or "").lower() == "high" for f in errors):
+            return True
+    return False
+
+
 def _run_semantic_review(
     repo: Path,
     base: str,
@@ -513,6 +612,7 @@ def _run_semantic_review(
     base_url: str,
     model: str,
     fallback_models: tuple[str, ...] = DEFAULT_FALLBACK_MODELS,
+    escalation_model: str = DEFAULT_ESCALATION_MODEL,
     api_key_env: str,
     timeout: float,
     allow_missing_credentials: bool,
@@ -591,10 +691,40 @@ def _run_semantic_review(
                 print(f"[review-diff] FAIL semantic: {reason}", file=sys.stderr)
             return 1
 
+        esc_model = escalation_model.strip()
+        if (
+            esc_model
+            and result.get("model_used")
+            and esc_model != result["model_used"]
+            and _should_escalate_result(result)
+        ):
+            primary_model = str(result["model_used"])
+            try:
+                escalated = _call_semantic_reviewer(
+                    prompt,
+                    base_url=base_url,
+                    model=esc_model,
+                    api_key=api_key,
+                    timeout=timeout,
+                    valid_adrs=valid_adrs,
+                )
+                escalated["model_used"] = esc_model
+                escalated["escalated_from"] = primary_model
+                result = escalated
+            except Exception as exc:
+                print(
+                    f"[review-diff] WARN semantic: escalation to {esc_model} failed ({exc}); "
+                    f"keeping {primary_model} verdict",
+                    file=sys.stderr,
+                )
+
     result["protected_paths"] = protected_paths
-    if result["verdict"] == "PASS" and protected_paths:
+    escalating_touches = [
+        t for t in protected_paths if t.get("classification") in ESCALATING_CLASSIFICATIONS
+    ]
+    if result["verdict"] == "PASS" and escalating_touches:
         result["verdict"] = "NEEDS-HUMAN"
-    result["needs_human"] = bool(protected_paths) or result["verdict"] == "NEEDS-HUMAN"
+    result["needs_human"] = bool(escalating_touches) or result["verdict"] == "NEEDS-HUMAN"
 
     if as_json:
         print(json.dumps(result, indent=2))
@@ -904,6 +1034,15 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--escalation-model",
+        default=os.environ.get("REVIEW_ESCALATION_MODEL", DEFAULT_ESCALATION_MODEL),
+        help=(
+            "Stronger reasoning model invoked for a second pass when the primary reviewer "
+            f"returns NEEDS-HUMAN or medium-confidence VIOLATION (default: {DEFAULT_ESCALATION_MODEL}; "
+            "pass '' to disable)."
+        ),
+    )
+    parser.add_argument(
         "--api-key-env",
         default=DEFAULT_API_KEY_ENV,
         help=f"Env var holding Bearer API key (default: {DEFAULT_API_KEY_ENV}).",
@@ -966,6 +1105,7 @@ def main(argv: list[str] | None = None) -> int:
             base_url=args.base_url,
             model=args.model,
             fallback_models=tuple(m.strip() for m in args.fallback_models.split(",") if m.strip()),
+            escalation_model=args.escalation_model,
             api_key_env=args.api_key_env,
             timeout=args.timeout,
             allow_missing_credentials=args.allow_missing_credentials,
