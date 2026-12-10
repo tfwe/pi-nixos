@@ -51,6 +51,9 @@ EXPECTED_SERVICE_USERS: dict[str, str] = {
     "digest-board": "comms",
     "jobsearch-serve": "jobsearch",
     "hermes-shared-sync": "carlo",
+    "govee-lights": "govee",
+    "govee-lights-off": "govee",
+    "govee-lights-astral": "govee",
 }
 
 
@@ -210,7 +213,7 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert "100.64.0.0/10" in str(cfg["sambaGlobal"].get("hosts allow", ""))
 
         assert "tailscale0" not in cfg["firewallTrusted"]
-        for port in (445, 2342, 8770, 9119, 9130):
+        for port in (445, 2342, 8770, 8900, 9119, 9130):
             assert port in cfg["tailscalePorts"], f"port {port} missing from tailscale0"
         assert "--netfilter-mode=nodivert" in cfg["tailscaleFlags"]
 
@@ -225,7 +228,7 @@ class NixEvalInvariantsTest(unittest.TestCase):
 
     def test_service_users_and_group_isolation(self) -> None:
         users = self.cfg["users"]
-        for acct in ("hermes", "aimem", "comms", "jobsearch", "photoprism"):
+        for acct in ("hermes", "aimem", "comms", "jobsearch", "photoprism", "govee"):
             assert users[acct]["isSystemUser"] is True, f"{acct} must be a system user"
 
         assert self.cfg["hasHermesSharedGroup"] is True
@@ -431,6 +434,32 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert pp["hostEnv"] is None
         assert any("photoprism.env" in str(p) for p in pp["envFiles"])
         assert "tailscaled.service" in pp["after"]
+
+    def test_govee_lights_live_module_parity(self) -> None:
+        cfg = self.cfg
+        assert cfg["bluetoothEnable"] is True
+        assert cfg["hasBluetoothGroup"] is True
+        gl = cfg["goveeLights"]
+        assert_govee_lights_service_parity("govee-lights", gl)
+        assert gl["privateNetwork"] is False
+        for fam in ("AF_BLUETOOTH", "AF_UNIX", "AF_INET"):
+            assert fam in gl["restrictAddressFamilies"], f"govee-lights missing {fam}"
+        assert "0.0.0.0" not in gl["execStart"]  # noqa: S104
+        assert any("govee-lights.env" in str(p) for p in gl["envFiles"])
+        assert gl["offTimerUnit"] == "govee-lights-off.service"
+        assert gl["astralTimerUnit"] == "govee-lights-astral.service"
+        assert (gl["sopsEnv"]["owner"], gl["sopsEnv"]["group"], gl["sopsEnv"]["mode"]) == (
+            "govee",
+            "govee",
+            "0400",
+        )
+        assert (
+            gl["sopsDevices"]["owner"],
+            gl["sopsDevices"]["group"],
+            gl["sopsDevices"]["mode"],
+        ) == ("govee", "govee", "0400")
+        assert "bluetooth" in cfg["users"]["govee"]["extraGroups"]
+        assert "hermes" not in cfg["users"]["govee"]["extraGroups"]
 
     def test_tmpfiles_rules_invariants(self) -> None:
         rules = [str(r) for r in self.cfg["tmpfilesRules"]]

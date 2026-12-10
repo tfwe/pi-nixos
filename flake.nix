@@ -8,9 +8,13 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     hermes-agent.url = "github:NousResearch/hermes-agent";
+    govee-lights = {
+      url = "github:tfwe/govee-lights";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { self, nixpkgs, sops-nix, hermes-agent, ... }@inputs:
+  outputs = { self, nixpkgs, sops-nix, hermes-agent, govee-lights, ... }@inputs:
     let
       adminPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHNx18NSj3eSyULkt6szSC8a7Binsdon+SbCf9rOZRc2 carlo@pc";
     in {
@@ -50,6 +54,8 @@
           ./modules/hermes.nix
           ./modules/watchdogs.nix
           ./modules/comms.nix
+          govee-lights.nixosModules.default
+          ./modules/govee-lights.nix
         ];
       };
 

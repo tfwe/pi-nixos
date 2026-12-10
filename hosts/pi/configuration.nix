@@ -70,6 +70,7 @@
           445  # Samba SMB3 (tailnet-only; D-10 POINTOPOINT TUN quirk)
           2342 # PhotoPrism
           8770 # jobsearch-serve
+          8900 # govee-lights
           9119 # hermes-dashboard
           9130 # digest-board
         ];
@@ -190,6 +191,8 @@
       options = "--delete-older-than 14d";
     };
   };
+
+  hardware.bluetooth.enable = true;
 
   environment.systemPackages = with pkgs; [ vim git htop usbutils ];
   system.stateVersion = "26.11";
