@@ -400,5 +400,29 @@ class AppFlakeContractDocsTest(unittest.TestCase):
         assert re.search(r"\*\*D-54\*\*", arch_text), "ARCHITECTURE.md must record ADR D-54"
 
 
+class DigestBoardSpecStructuralTest(unittest.TestCase):
+    """ADR D-54: docs/digest-board-flake-spec.md must exist and carry the
+    required clauses (mirrors AppFlakeContractDocsTest)."""
+
+    REQUIRED_CLAUSES = (
+        "inputs.digest-board.inputs.nixpkgs.follows = \"nixpkgs\"",
+        "GMAIL_MODE=draft-only",
+        "WHATSAPP_READ_ONLY=1",
+        "9130",
+        "PrivateDevices",
+        "watchdog-alert@%n.service",
+        "/var/lib/comms/digest-board",
+    )
+
+    def test_spec_doc_exists_with_required_clauses(self) -> None:
+        spec = REPO_ROOT / "docs" / "digest-board-flake-spec.md"
+        assert spec.is_file(), (
+            "docs/digest-board-flake-spec.md must exist (ADR D-54, Issue #34)"
+        )
+        text = spec.read_text(encoding="utf-8")
+        for clause in self.REQUIRED_CLAUSES:
+            assert clause in text, f"docs/digest-board-flake-spec.md missing clause {clause!r}"
+
+
 if __name__ == "__main__":
     unittest.main()
