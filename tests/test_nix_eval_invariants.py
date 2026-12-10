@@ -103,6 +103,72 @@ def _assert_hermes_group_invariants(cfg: dict[str, Any]) -> None:
         for group in ("hermes-shared", "systemd-journal"):
             assert group in unit_groups, f"{unit} SupplementaryGroups missing {group!r}"
 
+
+def _svc_setting(svc_cfg: dict[str, Any], key: str) -> Any:
+    """Case-insensitive setting lookup so PascalCase systemd keys
+    (``ProtectSystem``) and camelCase ``scripts/nix-invariants.nix`` keys
+    (``protectSystem``) both resolve to the same value."""
+    target = key.lower()
+    for name, value in svc_cfg.items():
+        if name.lower() == target:
+            return value
+    return None
+
+
+def assert_app_flake_service_sandbox_parity(
+    unit_name: str,
+    svc_cfg: dict[str, Any],
+    *,
+    allow_private_devices_false: bool = False,
+) -> None:
+    """Assert the ADR D-42/D-45/D-49 sandbox parity baseline for an extracted
+    app-flake service (``svc_cfg`` is a NixOS service eval dict)."""
+    user = _svc_setting(svc_cfg, "User")
+    assert user is not None and user != "carlo", (
+        f"{unit_name}: User must be a dedicated unprivileged account, not carlo"
+    )
+    assert _svc_setting(svc_cfg, "ProtectSystem") == "strict", (
+        f"{unit_name}: ProtectSystem must be 'strict'"
+    )
+    assert _svc_setting(svc_cfg, "ProtectHome") is True, f"{unit_name}: ProtectHome must be true"
+    assert _svc_setting(svc_cfg, "PrivateTmp") is True, f"{unit_name}: PrivateTmp must be true"
+    private_devices = _svc_setting(svc_cfg, "PrivateDevices")
+    assert private_devices is True or (
+        allow_private_devices_false and private_devices is False
+    ), f"{unit_name}: PrivateDevices must be true or explicitly exempted"
+    assert _svc_setting(svc_cfg, "NoNewPrivileges") is True, (
+        f"{unit_name}: NoNewPrivileges must be true"
+    )
+    assert _svc_setting(svc_cfg, "UMask") == "0027", f"{unit_name}: UMask must be '0027'"
+    assert _svc_setting(svc_cfg, "CapabilityBoundingSet") == "", (
+        f"{unit_name}: CapabilityBoundingSet must be empty"
+    )
+    assert _svc_setting(svc_cfg, "AmbientCapabilities") == "", (
+        f"{unit_name}: AmbientCapabilities must be empty"
+    )
+    assert _svc_setting(svc_cfg, "RestrictNamespaces") is True, (
+        f"{unit_name}: RestrictNamespaces must be true"
+    )
+    assert _svc_setting(svc_cfg, "RestrictRealtime") is True, (
+        f"{unit_name}: RestrictRealtime must be true"
+    )
+    assert _svc_setting(svc_cfg, "ProtectKernelLogs") is True, (
+        f"{unit_name}: ProtectKernelLogs must be true"
+    )
+    assert _svc_setting(svc_cfg, "ProtectClock") is True, (
+        f"{unit_name}: ProtectClock must be true"
+    )
+    assert _svc_setting(svc_cfg, "ProtectHostname") is True, (
+        f"{unit_name}: ProtectHostname must be true"
+    )
+    assert _svc_setting(svc_cfg, "SystemCallArchitectures") == "native", (
+        f"{unit_name}: SystemCallArchitectures must be 'native'"
+    )
+    assert "watchdog-alert@%n.service" in (_svc_setting(svc_cfg, "OnFailure") or []), (
+        f"{unit_name}: OnFailure must include watchdog-alert@%n.service"
+    )
+
+
 class NixEvalInvariantsTest(unittest.TestCase):
     cfg: dict[str, Any]
 
@@ -421,6 +487,127 @@ class HermesGroupInvariantFailureModeTest(unittest.TestCase):
         for case_name, fixture in cases:
             with self.subTest(case=case_name), self.assertRaises(AssertionError):
                 _assert_hermes_group_invariants(fixture)
+
+
+class AppFlakeInvariantParityBaselineTest(unittest.TestCase):
+    """Positive and negative failure-mode tests for the ADR D-53 app-flake
+    sandbox parity baseline (mirrors HermesGroupInvariantFailureModeTest)."""
+
+    @staticmethod
+    def _valid_fixture() -> dict[str, Any]:
+        return {
+            "User": "digestboard",
+            "ProtectSystem": "strict",
+            "ProtectHome": True,
+            "PrivateTmp": True,
+            "PrivateDevices": True,
+            "NoNewPrivileges": True,
+            "UMask": "0027",
+            "CapabilityBoundingSet": "",
+            "AmbientCapabilities": "",
+            "RestrictNamespaces": True,
+            "RestrictRealtime": True,
+            "ProtectKernelLogs": True,
+            "ProtectClock": True,
+            "ProtectHostname": True,
+            "SystemCallArchitectures": "native",
+            "OnFailure": ["watchdog-alert@%n.service"],
+        }
+
+    def test_valid_fixture_passes(self) -> None:
+        assert_app_flake_service_sandbox_parity("digest-board", self._valid_fixture())
+
+    def test_private_devices_false_requires_explicit_opt_in(self) -> None:
+        fixture = self._valid_fixture()
+        fixture["PrivateDevices"] = False
+        with self.assertRaises(AssertionError):
+            assert_app_flake_service_sandbox_parity("govee-lights", fixture)
+        assert_app_flake_service_sandbox_parity(
+            "govee-lights", fixture, allow_private_devices_false=True
+        )
+
+    def test_regressions_rejected(self) -> None:
+        cases: list[tuple[str, dict[str, Any]]] = []
+
+        carlo_user = self._valid_fixture()
+        carlo_user["User"] = "carlo"
+        cases.append(("user_carlo", carlo_user))
+
+        no_protect_home = self._valid_fixture()
+        no_protect_home["ProtectHome"] = False
+        cases.append(("protect_home_false", no_protect_home))
+
+        missing_on_failure = self._valid_fixture()
+        del missing_on_failure["OnFailure"]
+        cases.append(("missing_on_failure", missing_on_failure))
+
+        caps = self._valid_fixture()
+        caps["CapabilityBoundingSet"] = "CAP_NET_BIND_SERVICE"
+        cases.append(("nonempty_capability_bounding_set", caps))
+
+        for key in ("RestrictRealtime", "ProtectKernelLogs", "ProtectClock", "ProtectHostname"):
+            false_case = self._valid_fixture()
+            false_case[key] = False
+            cases.append((f"{key.lower()}_false", false_case))
+            omitted_case = self._valid_fixture()
+            del omitted_case[key]
+            cases.append((f"missing_{key.lower()}", omitted_case))
+
+        missing_user = self._valid_fixture()
+        del missing_user["User"]
+        cases.append(("missing_user", missing_user))
+
+        protect_system_full = self._valid_fixture()
+        protect_system_full["ProtectSystem"] = "full"
+        cases.append(("protect_system_full", protect_system_full))
+
+        umask_0022 = self._valid_fixture()
+        umask_0022["UMask"] = "0022"
+        cases.append(("umask_0022", umask_0022))
+
+        no_new_privileges_false = self._valid_fixture()
+        no_new_privileges_false["NoNewPrivileges"] = False
+        cases.append(("no_new_privileges_false", no_new_privileges_false))
+
+        private_devices_false = self._valid_fixture()
+        private_devices_false["PrivateDevices"] = False
+        cases.append(("private_devices_false_without_opt_in", private_devices_false))
+
+        empty_on_failure = self._valid_fixture()
+        empty_on_failure["OnFailure"] = []
+        cases.append(("empty_on_failure", empty_on_failure))
+
+        system_call_x86_64 = self._valid_fixture()
+        system_call_x86_64["SystemCallArchitectures"] = "x86-64"
+        cases.append(("system_call_architectures_x86_64", system_call_x86_64))
+
+        for case_name, fixture in cases:
+            with self.subTest(case=case_name), self.assertRaises(AssertionError):
+                assert_app_flake_service_sandbox_parity("digest-board", fixture)
+
+    def test_camel_case_nix_invariants_keys_pass(self) -> None:
+        # scripts/nix-invariants.nix emits camelCase keys; the parity helper must
+        # resolve them case-insensitively against the PascalCase systemd baseline.
+        camel_case = {
+            "user": "digestboard",
+            "protectSystem": "strict",
+            "protectHome": True,
+            "privateTmp": True,
+            "privateDevices": True,
+            "noNewPrivileges": True,
+            "uMask": "0027",
+            "capabilityBoundingSet": "",
+            "ambientCapabilities": "",
+            "restrictNamespaces": True,
+            "restrictRealtime": True,
+            "protectKernelLogs": True,
+            "protectClock": True,
+            "protectHostname": True,
+            "systemCallArchitectures": "native",
+            "onFailure": ["watchdog-alert@%n.service"],
+        }
+        assert_app_flake_service_sandbox_parity("digest-board", camel_case)
+
 
 if __name__ == "__main__":
     unittest.main()

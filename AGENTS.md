@@ -15,6 +15,7 @@
 | Run offline trace grader or Layer 4 behavioral evals | `scripts/eval-hermes-traces.py`, `tests/` |
 | Run golden behavioral replay benchmark for model swaps / `SOUL.md` edits | `scripts/bench-hermes-golden.py`, `tests/golden_cases.json` |
 | Run WSL2/PC headless-browser smoke & screenshot checks for Pi web UIs (opt-in `--vision` multimodal grading) | `scripts/verify-pi-ui.py`, `tests/test_verify_pi_ui.py` |
+| Create or migrate a standalone Pi app flake | `docs/app-flake-contract.md` |
 
 ## Hard Blast-Radius Rules
 
