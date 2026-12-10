@@ -590,10 +590,14 @@ class SemanticReviewConfigTests(unittest.TestCase):
 
     def test_default_model_and_diff_polarity_rules(self) -> None:
         script = (REPO_ROOT / "scripts" / "review-diff.sh").read_text(encoding="utf-8")
-        self.assertIn('DEFAULT_MODEL = "google/gemma-4-31b-it:free"', script)
+        self.assertIn('DEFAULT_MODEL = "anthropic/claude-haiku-5.5"', script)
+        self.assertIn('"deepseek/deepseek-v4.1-flash"', script)
+        self.assertIn('DEFAULT_ESCALATION_MODEL = "anthropic/claude-sonnet-5.5"', script)
         self.assertNotIn('DEFAULT_MODEL = "openai/gpt-oss-20b"', script)
+        self.assertNotIn('DEFAULT_MODEL = "google/gemma-4-31b-it:free"', script)
         self.assertIn("Unified diff polarity rules:", script)
         self.assertIn("REMOVED by this PR", script)
+        self.assertIn("Deterministic CI boundary:", script)
 
     def test_ci_semantic_review_is_advisory(self) -> None:
         ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
@@ -601,8 +605,8 @@ class SemanticReviewConfigTests(unittest.TestCase):
 
 
 
-class SemanticReviewFallbackTests(unittest.TestCase):
-    """Verify transient 429/5xx model fallback and non-retryable 401 fail-fast."""
+class _SequenceServerMixin:
+    """Shared local HTTP mock server returning scripted status/JSON responses."""
 
     def _run_with_sequence_server(
         self,
@@ -668,6 +672,10 @@ class SemanticReviewFallbackTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5)
         return proc, requested_models
+
+
+class SemanticReviewFallbackTests(_SequenceServerMixin, unittest.TestCase):
+    """Verify transient 429/5xx model fallback and non-retryable 401 fail-fast."""
 
     def test_default_fallback_models_use_haiku_floor(self) -> None:
         script = (REPO_ROOT / "scripts" / "review-diff.sh").read_text(encoding="utf-8")
@@ -1158,18 +1166,18 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
     def test_needs_human_tier_a_and_tier_b_classification(self) -> None:
         pass_mock = json.dumps({"verdict": "PASS", "summary": "Looks clean.", "findings": []})
 
-        # 1. Tier A custody path (flake.nix) + deterministic INFO log
+        # 1a. Tier A custody path (.sops.yaml) -> escalates to NEEDS-HUMAN (exit 2)
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             _init_temp_repo(repo)
-            (repo / "flake.nix").write_text("{ outputs = _: {}; }\n", encoding="utf-8")
-            _git(repo, "add", "flake.nix")
-            _git(repo, "commit", "-m", "touch flake")
+            (repo / ".sops.yaml").write_text("creation_rules: []\n", encoding="utf-8")
+            _git(repo, "add", ".sops.yaml")
+            _git(repo, "commit", "-m", "touch sops")
 
             det_proc = self._run_review("--repo", str(repo), "--base", "main", "--head", "HEAD")
             self.assertEqual(det_proc.returncode, 0, det_proc.stdout + det_proc.stderr)
             self.assertIn("[review-diff] INFO constitution-guard:", det_proc.stdout)
-            self.assertIn("flake.nix (Tier A: custody-path)", det_proc.stdout)
+            self.assertIn(".sops.yaml (Tier A: custody-path)", det_proc.stdout)
 
             rem = Path(tmp) / "no-rem.json"
             proc, _ = self._run_with_mock_server(
@@ -1184,10 +1192,28 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             self.assertTrue(data["needs_human"])
             self.assertEqual(
                 data["protected_paths"],
-                [{"path": "flake.nix", "tier": "A", "classification": "custody-path"}],
+                [{"path": ".sops.yaml", "tier": "A", "classification": "custody-path"}],
             )
 
-        # 2. Tier B ARCHITECTURE.md +-only append -> constitution-amendment
+        # 1b. Tier B flake-dependency (flake.nix) -> informational PASS (exit 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "flake.nix").write_text("{ outputs = _: {}; }\n", encoding="utf-8")
+            _git(repo, "add", "flake.nix")
+            _git(repo, "commit", "-m", "touch flake")
+
+            proc, _ = self._run_with_mock_server(repo, pass_mock, extra_args=("--format", "json"))
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "PASS")
+            self.assertFalse(data["needs_human"])
+            self.assertEqual(
+                data["protected_paths"],
+                [{"path": "flake.nix", "tier": "B", "classification": "flake-dependency"}],
+            )
+
+        # 2. Tier B ARCHITECTURE.md +-only append -> constitution-amendment (informational PASS)
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             _init_temp_repo(repo)
@@ -1197,9 +1223,10 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             _git(repo, "commit", "-m", "append ADR")
 
             proc, _ = self._run_with_mock_server(repo, pass_mock, extra_args=("--format", "json"))
-            self.assertEqual(proc.returncode, 2)
+            self.assertEqual(proc.returncode, 0)
             data = json.loads(proc.stdout)
-            self.assertEqual(data["verdict"], "NEEDS-HUMAN")
+            self.assertEqual(data["verdict"], "PASS")
+            self.assertFalse(data["needs_human"])
             self.assertEqual(
                 data["protected_paths"],
                 [{"path": "ARCHITECTURE.md", "tier": "B", "classification": "constitution-amendment"}],
@@ -1241,9 +1268,10 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             _git(repo, "commit", "-m", "add invariant comment")
 
             proc_add, _ = self._run_with_mock_server(repo, pass_mock, extra_args=("--format", "json"))
-            self.assertEqual(proc_add.returncode, 2)
+            self.assertEqual(proc_add.returncode, 0)
             data_add = json.loads(proc_add.stdout)
-            self.assertEqual(data_add["verdict"], "NEEDS-HUMAN")
+            self.assertEqual(data_add["verdict"], "PASS")
+            self.assertFalse(data_add["needs_human"])
             self.assertEqual(
                 data_add["protected_paths"],
                 [
@@ -1287,9 +1315,9 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             _git(repo, "commit", "-m", "five-col arch")
 
             _git(repo, "checkout", "-B", "feat/test")
-            (repo / "flake.nix").write_text("{ inputs.nixos-hardware = {}; }\n", encoding="utf-8")
-            _git(repo, "add", "flake.nix")
-            _git(repo, "commit", "-m", "touch flake with violation")
+            (repo / ".sops.yaml").write_text("creation_rules: []\n", encoding="utf-8")
+            _git(repo, "add", ".sops.yaml")
+            _git(repo, "commit", "-m", "touch custody file with violation")
 
             mock_json = json.dumps(
                 {
@@ -1297,13 +1325,13 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
                     "summary": "Touches custody file and violates D-01.",
                     "findings": [
                         {
-                            "file": "flake.nix",
+                            "file": ".sops.yaml",
                             "line": 1,
                             "severity": "error",
                             "adr_id": "D-01",
                             "confidence": "high",
                             "message": "Violates D-01",
-                            "remediation": "Remove nixos-hardware",
+                            "remediation": "Revert custody violation",
                         }
                     ],
                 }
@@ -1321,7 +1349,7 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             self.assertTrue(payload["needs_human"])
             self.assertEqual(
                 payload["protected_paths"],
-                [{"path": "flake.nix", "tier": "A", "classification": "custody-path"}],
+                [{"path": ".sops.yaml", "tier": "A", "classification": "custody-path"}],
             )
 
     def test_ci_semantic_review_handles_three_verdicts_and_advisory(self) -> None:
@@ -1365,6 +1393,172 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             self.assertIn("tests/test_structural_invariants.py", prompt)
             self.assertIn("Minor doc, comment, or CI-hygiene fixes do not require a new ADR", prompt)
             self.assertNotIn("a check.sh ratchet", prompt)
+
+
+    def test_review_prompt_includes_head_file_context_and_skips_lockfiles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            _git(repo, "checkout", "main")
+            helper_file = repo / "tests" / "helpers.py"
+            helper_file.parent.mkdir(parents=True, exist_ok=True)
+            helper_file.write_text(
+                "def assert_parity_helper() -> bool:\n"
+                "    return True\n\n"
+                + "\n".join(f"# spacer {i}" for i in range(20))
+                + "\ndef run_check() -> bool:\n"
+                "    return False\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "tests/helpers.py")
+            _git(repo, "commit", "-m", "add helpers")
+
+            _git(repo, "checkout", "-B", "feat/test")
+            helper_file.write_text(
+                helper_file.read_text(encoding="utf-8").replace(
+                    "return False", "return assert_parity_helper()"
+                ),
+                encoding="utf-8",
+            )
+            (repo / "flake.lock").write_text('{"nodes": {"root": {}}}\n', encoding="utf-8")
+            _git(repo, "add", "tests/helpers.py", "flake.lock")
+            _git(repo, "commit", "-m", "use helper and touch flake.lock")
+
+            proc = self._run_review(
+                "--repo", str(repo), "--base", "main", "--head", "HEAD", "--print-review-prompt"
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            prompt = proc.stdout
+            self.assertIn("## Touched File Context (HEAD)", prompt)
+            self.assertIn("### tests/helpers.py", prompt)
+            self.assertIn("def assert_parity_helper() -> bool:", prompt)
+            self.assertNotIn("### flake.lock", prompt)
+
+
+class SemanticReviewEscalationTests(_SequenceServerMixin, unittest.TestCase):
+    """Verify second-pass escalation on NEEDS-HUMAN and medium-confidence VIOLATION (ADR D-57)."""
+
+    def test_semantic_escalates_on_needs_human_and_resolves_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "README.md").write_text("Escalation test\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "docs")
+
+            uncertain = json.dumps(
+                {
+                    "verdict": "NEEDS-HUMAN",
+                    "summary": "Unsure about helper outside hunk.",
+                    "findings": [
+                        {
+                            "file": "README.md",
+                            "line": 1,
+                            "severity": "warning",
+                            "confidence": "medium",
+                            "message": "Uncertain context",
+                        }
+                    ],
+                }
+            )
+            resolved = json.dumps({"verdict": "PASS", "summary": "Verified clean.", "findings": []})
+            proc, models = self._run_with_sequence_server(
+                repo,
+                [
+                    (200, {"choices": [{"message": {"content": uncertain}}]}),
+                    (200, {"choices": [{"message": {"content": resolved}}]}),
+                ],
+                extra_args=(
+                    "--model",
+                    "anthropic/claude-haiku-5.5",
+                    "--escalation-model",
+                    "anthropic/claude-sonnet-5.5",
+                ),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(
+                models,
+                ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5"],
+            )
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["verdict"], "PASS")
+            self.assertEqual(payload["model_used"], "anthropic/claude-sonnet-5.5")
+            self.assertEqual(payload["escalated_from"], "anthropic/claude-haiku-5.5")
+
+    def test_semantic_escalates_on_medium_violation_but_not_high_violation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "README.md").write_text("Medium vs high violation\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "docs")
+
+            med_violation = json.dumps(
+                {
+                    "verdict": "VIOLATION",
+                    "summary": "Maybe broken.",
+                    "findings": [
+                        {
+                            "file": "README.md",
+                            "line": 1,
+                            "severity": "error",
+                            "confidence": "medium",
+                            "message": "Possible issue",
+                            "remediation": "Check it",
+                        }
+                    ],
+                }
+            )
+            resolved_pass = json.dumps({"verdict": "PASS", "summary": "False alarm.", "findings": []})
+            proc_med, models_med = self._run_with_sequence_server(
+                repo,
+                [
+                    (200, {"choices": [{"message": {"content": med_violation}}]}),
+                    (200, {"choices": [{"message": {"content": resolved_pass}}]}),
+                ],
+                extra_args=(
+                    "--model",
+                    "anthropic/claude-haiku-5.5",
+                    "--escalation-model",
+                    "anthropic/claude-sonnet-5.5",
+                ),
+            )
+            self.assertEqual(proc_med.returncode, 0, proc_med.stdout + proc_med.stderr)
+            self.assertEqual(
+                models_med,
+                ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5"],
+            )
+
+            high_violation = json.dumps(
+                {
+                    "verdict": "VIOLATION",
+                    "summary": "Definite bug.",
+                    "findings": [
+                        {
+                            "file": "README.md",
+                            "line": 1,
+                            "severity": "error",
+                            "confidence": "high",
+                            "message": "Concrete bug",
+                            "remediation": "Fix it",
+                        }
+                    ],
+                }
+            )
+            proc_high, models_high = self._run_with_sequence_server(
+                repo,
+                [
+                    (200, {"choices": [{"message": {"content": high_violation}}]}),
+                ],
+                extra_args=(
+                    "--model",
+                    "anthropic/claude-haiku-5.5",
+                    "--escalation-model",
+                    "anthropic/claude-sonnet-5.5",
+                ),
+            )
+            self.assertEqual(proc_high.returncode, 1)
+            self.assertEqual(models_high, ["anthropic/claude-haiku-5.5"])
 
 
 if __name__ == "__main__":
