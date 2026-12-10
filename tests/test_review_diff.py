@@ -605,8 +605,8 @@ class SemanticReviewConfigTests(unittest.TestCase):
 
 
 
-class SemanticReviewFallbackTests(unittest.TestCase):
-    """Verify transient 429/5xx model fallback and non-retryable 401 fail-fast."""
+class _SequenceServerMixin:
+    """Shared local HTTP mock server returning scripted status/JSON responses."""
 
     def _run_with_sequence_server(
         self,
@@ -672,6 +672,10 @@ class SemanticReviewFallbackTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5)
         return proc, requested_models
+
+
+class SemanticReviewFallbackTests(_SequenceServerMixin, unittest.TestCase):
+    """Verify transient 429/5xx model fallback and non-retryable 401 fail-fast."""
 
     def test_default_fallback_models_use_haiku_floor(self) -> None:
         script = (REPO_ROOT / "scripts" / "review-diff.sh").read_text(encoding="utf-8")
@@ -1431,7 +1435,7 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             self.assertNotIn("### flake.lock", prompt)
 
 
-class SemanticReviewEscalationTests(SemanticReviewFallbackTests):
+class SemanticReviewEscalationTests(_SequenceServerMixin, unittest.TestCase):
     """Verify second-pass escalation on NEEDS-HUMAN and medium-confidence VIOLATION (ADR D-57)."""
 
     def test_semantic_escalates_on_needs_human_and_resolves_pass(self) -> None:

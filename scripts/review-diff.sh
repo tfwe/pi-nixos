@@ -120,7 +120,7 @@ Unified diff polarity rules:
 - Lines starting with '-' are REMOVED by this PR and do NOT exist after the patch. Never report a removed '-' line as still present.
 - Lines starting with '+' are ADDED by this PR; unchanged context lines begin with a single space.
 - Do not report hypothetical failures that contradict explicit guards, tests, or removals shown in the diff.
-- Deterministic CI boundary: The separate deterministic CI job already runs ruff, mypy, statix, shellcheck, nix eval, and pytest. Never flag symbols, imports, fixtures, or helpers outside a diff hunk as undefined or missing unless you have verified their absence in "## Touched File Context (HEAD)".
+- Deterministic CI boundary: The separate deterministic CI job already runs ruff, mypy, statix, shellcheck, nix eval, and pytest. Never flag symbols, imports, fixtures, or helpers outside a diff hunk as undefined or missing unless the entire file is shown untruncated (without "[file truncated to budget]") in "## Touched File Context (HEAD)".
 Respond with a single JSON object (no surrounding prose) with this exact schema:
 {
   "verdict": "PASS" | "VIOLATION" | "NEEDS-HUMAN",
