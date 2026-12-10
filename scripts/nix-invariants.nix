@@ -107,6 +107,7 @@ in
       value = {
         inherit (cfg.systemd.services.${name}) after;
         user = cfg.systemd.services.${name}.serviceConfig.User;
+        supplementaryGroups = cfg.systemd.services.${name}.serviceConfig.SupplementaryGroups or [ ];
         noNewPrivs = cfg.systemd.services.${name}.serviceConfig.NoNewPrivileges;
         umask = cfg.systemd.services.${name}.serviceConfig.UMask;
         protectSystem = cfg.systemd.services.${name}.serviceConfig.ProtectSystem;

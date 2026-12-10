@@ -146,6 +146,8 @@ class NixEvalInvariantsTest(unittest.TestCase):
             )
         assert "hermes-shared" in users["jobsearch"]["extraGroups"]
         assert "hermes-shared" in users["aimem"]["extraGroups"]
+        assert "hermes-shared" in users["hermes"]["extraGroups"]
+        assert "systemd-journal" in users["hermes"]["extraGroups"]
 
         for unit, expected_user in EXPECTED_SERVICE_USERS.items():
             actual = self.cfg["serviceUsers"][unit]
@@ -204,6 +206,8 @@ class NixEvalInvariantsTest(unittest.TestCase):
         for unit in ("hermes-gateway", "hermes-dashboard"):
             svc = self.cfg["hermes"][unit]
             assert svc["user"] == "hermes"
+            assert "hermes-shared" in svc["supplementaryGroups"]
+            assert "systemd-journal" in svc["supplementaryGroups"]
             assert svc["noNewPrivs"] is True
             assert svc["umask"] == "0027"
             assert svc["protectSystem"] == "strict"
