@@ -168,6 +168,7 @@ def assert_app_flake_service_sandbox_parity(
         f"{unit_name}: OnFailure must include watchdog-alert@%n.service"
     )
 
+
 def assert_govee_lights_service_parity(unit_name: str, svc_cfg: dict[str, Any]) -> None:
     """Assert ADR D-42/D-45/D-49 parity plus the govee-lights Bluetooth host
     contract: dedicated user, bluetooth supplementary group, and the documented
@@ -618,6 +619,7 @@ class AppFlakeInvariantParityBaselineTest(unittest.TestCase):
             "onFailure": ["watchdog-alert@%n.service"],
         }
         assert_app_flake_service_sandbox_parity("digest-board", camel_case)
+
 
 class GoveeLightsFixtureParityTest(unittest.TestCase):
     """ADR D-54 govee-lights fixture: pass mode and negative failure modes."""

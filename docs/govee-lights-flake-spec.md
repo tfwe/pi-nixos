@@ -99,8 +99,8 @@ with these documented Bluetooth/D-Bus exceptions:
 The fixture test `GoveeLightsFixtureParityTest` in
 `tests/test_nix_eval_invariants.py` validates this baseline: it passes with a
 dedicated user, `SupplementaryGroups` including `bluetooth`, and the sandbox
-settings above; it fails on `User=carlo`, a missing `bluetooth` group, or any
-weakened sandbox directive.
+settings above; it fails on `User=carlo`, a missing `bluetooth` group, or
+weakened `ProtectHome`, `ProtectSystem`, `NoNewPrivileges`, or `PrivateTmp`.
 
 ## 8. Human handoff checklist (follow-up wiring PR)
 
