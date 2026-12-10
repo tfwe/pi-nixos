@@ -350,5 +350,40 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
         )
 
 
+class AppFlakeContractDocsTest(unittest.TestCase):
+    """ADR D-53: the standalone app-flake contract doc must exist, carry the
+    required clauses, and be referenced from AGENTS.md and ARCHITECTURE.md."""
+
+    REQUIRED_CLAUSES = (
+        "nixosModules.default",
+        "inputs.nixpkgs.follows",
+        "aarch64-linux",
+        "x86_64-linux",
+        "D-42",
+        "D-45",
+        "D-49",
+        "sops",
+        "/var/lib/",
+    )
+
+    def test_contract_doc_exists_with_required_clauses(self) -> None:
+        contract = REPO_ROOT / "docs" / "app-flake-contract.md"
+        assert contract.is_file(), "docs/app-flake-contract.md must exist (ADR D-53)"
+        text = contract.read_text(encoding="utf-8")
+        for clause in self.REQUIRED_CLAUSES:
+            assert clause in text, f"docs/app-flake-contract.md missing clause {clause!r}"
+
+    def test_contract_doc_referenced_in_agents_and_architecture(self) -> None:
+        agents_text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        assert "docs/app-flake-contract.md" in agents_text, (
+            "AGENTS.md routing table must reference docs/app-flake-contract.md"
+        )
+        arch_text = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+        assert "docs/app-flake-contract.md" in arch_text, (
+            "ARCHITECTURE.md must reference docs/app-flake-contract.md"
+        )
+        assert "D-53" in arch_text, "ARCHITECTURE.md must record ADR D-53"
+
+
 if __name__ == "__main__":
     unittest.main()

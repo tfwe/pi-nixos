@@ -103,6 +103,49 @@ def _assert_hermes_group_invariants(cfg: dict[str, Any]) -> None:
         for group in ("hermes-shared", "systemd-journal"):
             assert group in unit_groups, f"{unit} SupplementaryGroups missing {group!r}"
 
+
+def assert_app_flake_service_sandbox_parity(
+    unit_name: str,
+    svc_cfg: dict[str, Any],
+    *,
+    allow_private_devices_false: bool = False,
+) -> None:
+    """Assert the ADR D-42/D-45/D-49 sandbox parity baseline for an extracted
+    app-flake service (``svc_cfg`` is a NixOS service eval dict)."""
+    user = svc_cfg.get("User")
+    assert user is not None and user != "carlo", (
+        f"{unit_name}: User must be a dedicated unprivileged account, not carlo"
+    )
+    assert svc_cfg.get("ProtectSystem") == "strict", (
+        f"{unit_name}: ProtectSystem must be 'strict'"
+    )
+    assert svc_cfg.get("ProtectHome") is True, f"{unit_name}: ProtectHome must be true"
+    assert svc_cfg.get("PrivateTmp") is True, f"{unit_name}: PrivateTmp must be true"
+    private_devices = svc_cfg.get("PrivateDevices")
+    assert private_devices is True or (
+        allow_private_devices_false and private_devices is False
+    ), f"{unit_name}: PrivateDevices must be true or explicitly exempted"
+    assert svc_cfg.get("NoNewPrivileges") is True, (
+        f"{unit_name}: NoNewPrivileges must be true"
+    )
+    assert svc_cfg.get("UMask") == "0027", f"{unit_name}: UMask must be '0027'"
+    assert svc_cfg.get("CapabilityBoundingSet") == "", (
+        f"{unit_name}: CapabilityBoundingSet must be empty"
+    )
+    assert svc_cfg.get("AmbientCapabilities") == "", (
+        f"{unit_name}: AmbientCapabilities must be empty"
+    )
+    assert svc_cfg.get("RestrictNamespaces") is True, (
+        f"{unit_name}: RestrictNamespaces must be true"
+    )
+    assert svc_cfg.get("SystemCallArchitectures") == "native", (
+        f"{unit_name}: SystemCallArchitectures must be 'native'"
+    )
+    assert "watchdog-alert@%n.service" in (svc_cfg.get("OnFailure") or []), (
+        f"{unit_name}: OnFailure must include watchdog-alert@%n.service"
+    )
+
+
 class NixEvalInvariantsTest(unittest.TestCase):
     cfg: dict[str, Any]
 
@@ -421,6 +464,64 @@ class HermesGroupInvariantFailureModeTest(unittest.TestCase):
         for case_name, fixture in cases:
             with self.subTest(case=case_name), self.assertRaises(AssertionError):
                 _assert_hermes_group_invariants(fixture)
+
+
+class AppFlakeInvariantParityBaselineTest(unittest.TestCase):
+    """Positive and negative failure-mode tests for the ADR D-53 app-flake
+    sandbox parity baseline (mirrors HermesGroupInvariantFailureModeTest)."""
+
+    @staticmethod
+    def _valid_fixture() -> dict[str, Any]:
+        return {
+            "User": "digestboard",
+            "ProtectSystem": "strict",
+            "ProtectHome": True,
+            "PrivateTmp": True,
+            "PrivateDevices": True,
+            "NoNewPrivileges": True,
+            "UMask": "0027",
+            "CapabilityBoundingSet": "",
+            "AmbientCapabilities": "",
+            "RestrictNamespaces": True,
+            "SystemCallArchitectures": "native",
+            "OnFailure": ["watchdog-alert@%n.service"],
+        }
+
+    def test_valid_fixture_passes(self) -> None:
+        assert_app_flake_service_sandbox_parity("digest-board", self._valid_fixture())
+
+    def test_private_devices_false_requires_explicit_opt_in(self) -> None:
+        fixture = self._valid_fixture()
+        fixture["PrivateDevices"] = False
+        with self.assertRaises(AssertionError):
+            assert_app_flake_service_sandbox_parity("govee-lights", fixture)
+        assert_app_flake_service_sandbox_parity(
+            "govee-lights", fixture, allow_private_devices_false=True
+        )
+
+    def test_regressions_rejected(self) -> None:
+        cases: list[tuple[str, dict[str, Any]]] = []
+
+        carlo_user = self._valid_fixture()
+        carlo_user["User"] = "carlo"
+        cases.append(("user_carlo", carlo_user))
+
+        no_protect_home = self._valid_fixture()
+        no_protect_home["ProtectHome"] = False
+        cases.append(("protect_home_false", no_protect_home))
+
+        missing_on_failure = self._valid_fixture()
+        del missing_on_failure["OnFailure"]
+        cases.append(("missing_on_failure", missing_on_failure))
+
+        caps = self._valid_fixture()
+        caps["CapabilityBoundingSet"] = "CAP_NET_BIND_SERVICE"
+        cases.append(("nonempty_capability_bounding_set", caps))
+
+        for case_name, fixture in cases:
+            with self.subTest(case=case_name), self.assertRaises(AssertionError):
+                assert_app_flake_service_sandbox_parity("digest-board", fixture)
+
 
 if __name__ == "__main__":
     unittest.main()
