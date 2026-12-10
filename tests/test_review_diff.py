@@ -351,7 +351,7 @@ class ReviewDiffTests(unittest.TestCase):
             self.assertIn("Cross-file consistency", user_prompt)
             self.assertIn("README.md", user_prompt)
 
-    def test_semantic_changes_requested_emits_file_line_findings(self) -> None:
+    def test_semantic_violation_emits_file_line_findings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             _init_temp_repo(repo)
@@ -361,7 +361,7 @@ class ReviewDiffTests(unittest.TestCase):
 
             mock_json = json.dumps(
                 {
-                    "verdict": "CHANGES_REQUESTED",
+                    "verdict": "VIOLATION",
                     "summary": "Missing check.sh ratchet.",
                     "findings": [
                         {
@@ -375,7 +375,7 @@ class ReviewDiffTests(unittest.TestCase):
             )
             proc, _ = self._run_with_mock_server(repo, mock_json)
             self.assertEqual(proc.returncode, 1)
-            self.assertIn("semantic CHANGES_REQUESTED: Missing check.sh ratchet.", proc.stdout)
+            self.assertIn("semantic VIOLATION: Missing check.sh ratchet.", proc.stdout)
             self.assertIn("modules/demo.nix:1: [error] New module lacks check.sh assertion", proc.stdout)
 
     def test_semantic_format_json_emits_structured_findings(self) -> None:
@@ -388,7 +388,7 @@ class ReviewDiffTests(unittest.TestCase):
 
             mock_json = json.dumps(
                 {
-                    "verdict": "CHANGES_REQUESTED",
+                    "verdict": "VIOLATION",
                     "summary": "Missing check.sh ratchet.",
                     "findings": [
                         {
@@ -406,7 +406,7 @@ class ReviewDiffTests(unittest.TestCase):
             proc, _ = self._run_with_mock_server(repo, mock_json, extra_args=("--format", "json"))
             self.assertEqual(proc.returncode, 1)
             payload = json.loads(proc.stdout)
-            self.assertEqual(payload["verdict"], "CHANGES_REQUESTED")
+            self.assertEqual(payload["verdict"], "VIOLATION")
             self.assertEqual(len(payload["findings"]), 1)
             finding = payload["findings"][0]
             self.assertEqual(finding["file"], "modules/demo.nix")
@@ -420,9 +420,9 @@ class ReviewDiffTests(unittest.TestCase):
             # Legacy --json alias must behave identically.
             proc_legacy, _ = self._run_with_mock_server(repo, mock_json, extra_args=("--json",))
             self.assertEqual(proc_legacy.returncode, 1)
-            self.assertEqual(json.loads(proc_legacy.stdout)["verdict"], "CHANGES_REQUESTED")
+            self.assertEqual(json.loads(proc_legacy.stdout)["verdict"], "VIOLATION")
 
-    def test_semantic_emit_remediation_on_changes_requested_and_pass(self) -> None:
+    def test_semantic_emit_remediation_on_violation_and_pass(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             _init_temp_repo(repo)
@@ -433,7 +433,7 @@ class ReviewDiffTests(unittest.TestCase):
 
             mock_json = json.dumps(
                 {
-                    "verdict": "CHANGES_REQUESTED",
+                    "verdict": "VIOLATION",
                     "summary": "Missing check.sh ratchet.",
                     "findings": [
                         {
@@ -452,7 +452,7 @@ class ReviewDiffTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             self.assertTrue(remediation_path.exists())
             payload = json.loads(remediation_path.read_text(encoding="utf-8"))
-            self.assertEqual(payload["verdict"], "CHANGES_REQUESTED")
+            self.assertEqual(payload["verdict"], "VIOLATION")
             self.assertEqual(payload["retry_policy"]["max_auto_remediation_retries"], 1)
             self.assertEqual(len(payload["findings"]), 1)
             self.assertEqual(payload["findings"][0]["file"], "modules/demo.nix")
@@ -509,7 +509,7 @@ class ReviewDiffTests(unittest.TestCase):
 
             mock_json = json.dumps(
                 {
-                    "verdict": "CHANGES_REQUESTED",
+                    "verdict": "VIOLATION",
                     "summary": "Mixed finding shapes.",
                     "findings": [
                         {"file": "a.nix", "message": "no line or severity"},
@@ -825,6 +825,547 @@ class SemanticReviewFallbackTests(unittest.TestCase):
             payload = json.loads(proc.stdout)
             self.assertEqual(payload["verdict"], "PASS")
             self.assertEqual(payload["model_used"], "anthropic/claude-haiku-5.5")
+
+
+def _write_five_col_architecture(
+    repo: Path,
+    rows: list[tuple[str, str, str, str, str]],
+    *,
+    cut_line: str = "- **Cut permanently (do not reintroduce):** `writer-route-gate`, `sync.sh`",
+) -> None:
+    lines = [
+        "# ARCHITECTURE.md",
+        "",
+        "| ID | Decision | Why | Rejected Alternative(s) | Enforcement |",
+        "| :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for adr_id, decision, why, rejected, enforcement in rows:
+        lines.append(f"| **{adr_id}** | {decision} | {why} | {rejected} | {enforcement} |")
+    lines.extend(["", "## 4. Target Scope: Keep vs. Cut (Stages 1-3)", "", cut_line, ""])
+    (repo / "ARCHITECTURE.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+class ConstitutionGatekeeperTests(unittest.TestCase):
+    """Offline tests for base-ref Constitution Gatekeeper, ADR filtering, and Tier A/B escalation."""
+
+    def _run_review(
+        self, *args: str, env_overrides: dict[str, str | None] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        if env_overrides:
+            for k, v in env_overrides.items():
+                if v is None:
+                    env.pop(k, None)
+                else:
+                    env[k] = v
+        return subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
+            [str(REVIEW_SCRIPT), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+
+    def _run_with_mock_server(
+        self,
+        repo: Path,
+        response_content: str,
+        *,
+        extra_args: tuple[str, ...] = (),
+    ) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]]]:
+        captured: list[dict[str, Any]] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length).decode("utf-8")
+                captured.append(json.loads(body))
+                payload = json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": response_content,
+                                }
+                            }
+                        ]
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            proc = self._run_review(
+                "--repo",
+                str(repo),
+                "--base",
+                "main",
+                "--head",
+                "HEAD",
+                "--semantic",
+                "--base-url",
+                f"http://127.0.0.1:{port}/v1",
+                "--model",
+                "mock/reviewer",
+                *extra_args,
+                env_overrides={"OPENROUTER_API_KEY": "test-mock-key"},
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+        return proc, captured
+
+    def test_constitution_loaded_from_base_ref_not_working_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            _git(repo, "checkout", "main")
+            _write_five_col_architecture(
+                repo,
+                [
+                    ("D-01", "BASE_SENTINEL_RULE", "Reason", "BASE_REJECTED_OPT", "check.sh"),
+                    ("D-02", "Mainline kernel", "Cache", "nixos-hardware", "check.sh"),
+                ],
+                cut_line="- **Cut permanently (do not reintroduce):** `BASE_CUT_SENTINEL`",
+            )
+            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "commit", "-m", "five-col constitution on main")
+
+            _git(repo, "checkout", "-B", "feat/test")
+            _write_five_col_architecture(
+                repo,
+                [("D-01", "POISONED_BRANCH_RULE", "Reason", "POISONED_REJECTED", "check.sh")],
+                cut_line="- **Cut permanently (do not reintroduce):** `POISONED_CUT`",
+            )
+            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "commit", "-m", "mutate constitution on feature branch")
+            # Also mutate uncommitted working tree
+            (repo / "ARCHITECTURE.md").write_text("UNCOMMITTED_POISON_TREE\n", encoding="utf-8")
+
+            proc = self._run_review(
+                "--repo", str(repo), "--base", "main", "--head", "HEAD", "--print-review-prompt"
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            prompt = proc.stdout
+            const_start = prompt.index("## Base-Branch Constitution (main:ARCHITECTURE.md)")
+            const_end = prompt.index("## Changed Files")
+            const_section = prompt[const_start:const_end]
+            self.assertIn("BASE_SENTINEL_RULE", const_section)
+            self.assertIn("BASE_CUT_SENTINEL", const_section)
+            self.assertNotIn("POISONED_BRANCH_RULE", const_section)
+            self.assertNotIn("POISONED_CUT", const_section)
+            self.assertNotIn("UNCOMMITTED_POISON_TREE", const_section)
+
+    def test_constitution_compact_budget_and_path_routing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            _git(repo, "checkout", "main")
+            rows: list[tuple[str, str, str, str, str]] = [
+                ("D-01", "Core rule " + ("A" * 200) + " CORE_TAIL_MARKER", "Why", "CORE_REJ_TAIL", "check.sh"),
+                (
+                    "D-10",
+                    "Special module rule in modules/special_mod.nix " + ("B" * 200) + " ROUTED_TAIL_MARKER",
+                    "Why",
+                    "ROUTED_REJ_TAIL",
+                    "modules/special_mod.nix",
+                ),
+            ]
+            for idx in range(11, 75):
+                rows.append(
+                    (
+                        f"D-{idx:02d}",
+                        f"Unrelated ADR {idx} " + ("X" * 350) + f" UNREL_TAIL_{idx}",
+                        "Why",
+                        "Rej " + ("Y" * 200) + f" UNREL_REJ_{idx}",
+                        "check.sh",
+                    )
+                )
+            _write_five_col_architecture(repo, rows)
+            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "commit", "-m", "large constitution")
+
+            _git(repo, "checkout", "-B", "feat/test")
+            (repo / "modules" / "special_mod.nix").write_text("{ }: {}\n", encoding="utf-8")
+            _git(repo, "add", "modules/special_mod.nix")
+            _git(repo, "commit", "-m", "touch special module")
+
+            proc = self._run_review(
+                "--repo", str(repo), "--base", "main", "--head", "HEAD", "--print-review-prompt"
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            prompt = proc.stdout
+            const_start = prompt.index("## Base-Branch Constitution (main:ARCHITECTURE.md)")
+            const_end = prompt.index("## Changed Files")
+            const_section = prompt[const_start:const_end].strip()
+            self.assertLessEqual(len(const_section), 20_000)
+            self.assertIn("CORE_TAIL_MARKER", const_section)
+            self.assertIn("ROUTED_TAIL_MARKER", const_section)
+            self.assertNotIn("UNREL_TAIL_11", const_section)
+            self.assertNotIn("UNREL_REJ_11", const_section)
+
+    def test_semantic_violation_cites_adr_and_writes_remediation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            _git(repo, "checkout", "main")
+            _write_five_col_architecture(
+                repo,
+                [
+                    ("D-01", "Remote builds", "RAM", "Native builds", "check.sh"),
+                    ("D-02", "Cached mainline kernel", "Cache", "nixos-hardware", "check.sh"),
+                ],
+            )
+            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "commit", "-m", "five-col arch")
+
+            _git(repo, "checkout", "-B", "feat/test")
+            (repo / "modules" / "demo.nix").write_text("{ }: {}\n", encoding="utf-8")
+            _git(repo, "add", "modules/demo.nix")
+            _git(repo, "commit", "-m", "demo edit")
+
+            mock_json = json.dumps(
+                {
+                    "verdict": "VIOLATION",
+                    "summary": "Reintroduced nixos-hardware.",
+                    "findings": [
+                        {
+                            "file": "modules/demo.nix",
+                            "line": 1,
+                            "severity": "error",
+                            "adr_id": "D-02",
+                            "confidence": "high",
+                            "message": "Imports banned nixos-hardware",
+                            "remediation": "Remove nixos-hardware import",
+                        }
+                    ],
+                }
+            )
+            remediation_path = Path(tmp) / "remediation.json"
+            proc_txt, _ = self._run_with_mock_server(
+                repo, mock_json, extra_args=("--emit-remediation", str(remediation_path))
+            )
+            self.assertEqual(proc_txt.returncode, 1)
+            self.assertIn("semantic VIOLATION [D-02]: Reintroduced nixos-hardware.", proc_txt.stdout)
+            self.assertIn("modules/demo.nix:1: [error] [D-02] Imports banned nixos-hardware", proc_txt.stdout)
+            self.assertTrue(remediation_path.exists())
+
+            proc_json, _ = self._run_with_mock_server(
+                repo, mock_json, extra_args=("--format", "json")
+            )
+            self.assertEqual(proc_json.returncode, 1)
+            payload = json.loads(proc_json.stdout)
+            self.assertEqual(payload["verdict"], "VIOLATION")
+            self.assertFalse(payload["needs_human"])
+            self.assertEqual(payload["protected_paths"], [])
+            self.assertEqual(payload["findings"][0]["adr_id"], "D-02")
+            self.assertEqual(payload["findings"][0]["confidence"], "high")
+
+    def test_semantic_hallucinated_adr_id_downgraded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            _git(repo, "checkout", "main")
+            _write_five_col_architecture(
+                repo,
+                [("D-01", "Remote builds", "RAM", "Native builds", "check.sh")],
+            )
+            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "commit", "-m", "five-col arch")
+
+            _git(repo, "checkout", "-B", "feat/test")
+            (repo / "README.md").write_text("Docs edit\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "docs")
+
+            hallucinated_only = json.dumps(
+                {
+                    "verdict": "VIOLATION",
+                    "summary": "Invented ADR violation.",
+                    "findings": [
+                        {
+                            "file": "README.md",
+                            "line": 1,
+                            "severity": "error",
+                            "adr_id": "D-99",
+                            "confidence": "medium",
+                            "message": "Violates non-existent ADR",
+                            "remediation": "None",
+                        }
+                    ],
+                }
+            )
+            rem_path = Path(tmp) / "rem-hallucinated.json"
+            proc, _ = self._run_with_mock_server(
+                repo,
+                hallucinated_only,
+                extra_args=("--format", "json", "--emit-remediation", str(rem_path)),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertFalse(rem_path.exists())
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["verdict"], "PASS")
+            self.assertNotIn("adr_id", payload["findings"][0])
+            self.assertEqual(payload["findings"][0]["severity"], "warning")
+            self.assertIn("(unverified ADR citation stripped)", payload["findings"][0]["message"])
+
+            mixed = json.dumps(
+                {
+                    "verdict": "VIOLATION",
+                    "summary": "One real, one hallucinated.",
+                    "findings": [
+                        {
+                            "file": "README.md",
+                            "line": 1,
+                            "severity": "error",
+                            "adr_id": "D-99",
+                            "message": "Fake ADR",
+                        },
+                        {
+                            "file": "README.md",
+                            "line": 2,
+                            "severity": "error",
+                            "adr_id": "D-01",
+                            "message": "Real D-01 error",
+                            "remediation": "Fix D-01",
+                        },
+                    ],
+                }
+            )
+            proc_mixed, _ = self._run_with_mock_server(
+                repo, mixed, extra_args=("--format", "json")
+            )
+            self.assertEqual(proc_mixed.returncode, 1)
+            mixed_payload = json.loads(proc_mixed.stdout)
+            self.assertEqual(mixed_payload["verdict"], "VIOLATION")
+            self.assertNotIn("adr_id", mixed_payload["findings"][0])
+            self.assertEqual(mixed_payload["findings"][0]["severity"], "warning")
+            self.assertEqual(mixed_payload["findings"][1]["adr_id"], "D-01")
+            self.assertEqual(mixed_payload["findings"][1]["severity"], "error")
+
+    def test_needs_human_tier_a_and_tier_b_classification(self) -> None:
+        pass_mock = json.dumps({"verdict": "PASS", "summary": "Looks clean.", "findings": []})
+
+        # 1. Tier A custody path (flake.nix) + deterministic INFO log
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "flake.nix").write_text("{ outputs = _: {}; }\n", encoding="utf-8")
+            _git(repo, "add", "flake.nix")
+            _git(repo, "commit", "-m", "touch flake")
+
+            det_proc = self._run_review("--repo", str(repo), "--base", "main", "--head", "HEAD")
+            self.assertEqual(det_proc.returncode, 0, det_proc.stdout + det_proc.stderr)
+            self.assertIn("[review-diff] INFO constitution-guard:", det_proc.stdout)
+            self.assertIn("flake.nix (Tier A: custody-path)", det_proc.stdout)
+
+            rem = Path(tmp) / "no-rem.json"
+            proc, _ = self._run_with_mock_server(
+                repo,
+                pass_mock,
+                extra_args=("--format", "json", "--emit-remediation", str(rem)),
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertFalse(rem.exists())
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "NEEDS-HUMAN")
+            self.assertTrue(data["needs_human"])
+            self.assertEqual(
+                data["protected_paths"],
+                [{"path": "flake.nix", "tier": "A", "classification": "custody-path"}],
+            )
+
+        # 2. Tier B ARCHITECTURE.md +-only append -> constitution-amendment
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            with (repo / "ARCHITECTURE.md").open("a", encoding="utf-8") as fh:
+                fh.write("| **D-03** | Three |\n")
+            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "commit", "-m", "append ADR")
+
+            proc, _ = self._run_with_mock_server(repo, pass_mock, extra_args=("--format", "json"))
+            self.assertEqual(proc.returncode, 2)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "NEEDS-HUMAN")
+            self.assertEqual(
+                data["protected_paths"],
+                [{"path": "ARCHITECTURE.md", "tier": "B", "classification": "constitution-amendment"}],
+            )
+
+        # 3. Tier B ARCHITECTURE.md - line edit -> constitution-mutation
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "ARCHITECTURE.md").write_text(
+                "# ARCH\n\n| ID | Decision |\n| :--- | :--- |\n| **D-01** | Mutated |\n| **D-02** | Two |\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "commit", "-m", "mutate ADR")
+
+            proc, _ = self._run_with_mock_server(repo, pass_mock, extra_args=("--format", "json"))
+            self.assertEqual(proc.returncode, 2)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "NEEDS-HUMAN")
+            self.assertEqual(
+                data["protected_paths"],
+                [{"path": "ARCHITECTURE.md", "tier": "B", "classification": "constitution-mutation"}],
+            )
+
+        # 4. Tier B scripts/nix-invariants.nix +-only -> invariant-addition, - line -> invariant-weakening
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            _git(repo, "checkout", "main")
+            (repo / "scripts" / "nix-invariants.nix").write_text("cfg: { ok = true; }\n", encoding="utf-8")
+            _git(repo, "add", "scripts/nix-invariants.nix")
+            _git(repo, "commit", "-m", "add nix invariants")
+
+            _git(repo, "checkout", "-B", "feat/test")
+            with (repo / "scripts" / "nix-invariants.nix").open("a", encoding="utf-8") as fh:
+                fh.write("# extra invariant\n")
+            _git(repo, "add", "scripts/nix-invariants.nix")
+            _git(repo, "commit", "-m", "add invariant comment")
+
+            proc_add, _ = self._run_with_mock_server(repo, pass_mock, extra_args=("--format", "json"))
+            self.assertEqual(proc_add.returncode, 2)
+            data_add = json.loads(proc_add.stdout)
+            self.assertEqual(data_add["verdict"], "NEEDS-HUMAN")
+            self.assertEqual(
+                data_add["protected_paths"],
+                [
+                    {
+                        "path": "scripts/nix-invariants.nix",
+                        "tier": "B",
+                        "classification": "invariant-addition",
+                    }
+                ],
+            )
+
+            (repo / "scripts" / "nix-invariants.nix").write_text("cfg: { ok = false; }\n", encoding="utf-8")
+            _git(repo, "add", "scripts/nix-invariants.nix")
+            _git(repo, "commit", "-m", "weaken invariant")
+
+            proc, _ = self._run_with_mock_server(repo, pass_mock, extra_args=("--format", "json"))
+            self.assertEqual(proc.returncode, 2)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "NEEDS-HUMAN")
+            self.assertEqual(
+                data["protected_paths"],
+                [
+                    {
+                        "path": "scripts/nix-invariants.nix",
+                        "tier": "B",
+                        "classification": "invariant-weakening",
+                    }
+                ],
+            )
+
+    def test_violation_precedence_over_needs_human(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            _git(repo, "checkout", "main")
+            _write_five_col_architecture(
+                repo,
+                [("D-01", "Remote builds", "RAM", "Native builds", "check.sh")],
+            )
+            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "commit", "-m", "five-col arch")
+
+            _git(repo, "checkout", "-B", "feat/test")
+            (repo / "flake.nix").write_text("{ inputs.nixos-hardware = {}; }\n", encoding="utf-8")
+            _git(repo, "add", "flake.nix")
+            _git(repo, "commit", "-m", "touch flake with violation")
+
+            mock_json = json.dumps(
+                {
+                    "verdict": "VIOLATION",
+                    "summary": "Touches custody file and violates D-01.",
+                    "findings": [
+                        {
+                            "file": "flake.nix",
+                            "line": 1,
+                            "severity": "error",
+                            "adr_id": "D-01",
+                            "confidence": "high",
+                            "message": "Violates D-01",
+                            "remediation": "Remove nixos-hardware",
+                        }
+                    ],
+                }
+            )
+            rem = Path(tmp) / "rem-precedence.json"
+            proc, _ = self._run_with_mock_server(
+                repo,
+                mock_json,
+                extra_args=("--format", "json", "--emit-remediation", str(rem)),
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertTrue(rem.exists())
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["verdict"], "VIOLATION")
+            self.assertTrue(payload["needs_human"])
+            self.assertEqual(
+                payload["protected_paths"],
+                [{"path": "flake.nix", "tier": "A", "classification": "custody-path"}],
+            )
+
+    def test_ci_semantic_review_handles_three_verdicts_and_advisory(self) -> None:
+        ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("continue-on-error: true", ci_yml)
+        self.assertNotIn("CHANGES_" + "REQUESTED", ci_yml)
+        self.assertIn(
+            'git show "origin/${{ github.base_ref }}:scripts/review-diff.sh" > /tmp/trusted-ci-review-diff.sh',  # noqa: S108
+            ci_yml,
+        )
+        self.assertIn(
+            'git show "origin/${{ github.base_ref }}:scripts/review-diff.sh" > /tmp/trusted-review-diff.sh',  # noqa: S108
+            ci_yml,
+        )
+        for required in (
+            "## Semantic review: VIOLATION",
+            "## Semantic review: NEEDS-HUMAN",
+            "## Semantic review: PASS",
+            "Needs human review",
+            "| File | Line | Severity | ADR | Finding | Fix |",
+            '"$verdict" = "VIOLATION"',
+            '"$verdict" = "NEEDS-HUMAN"',
+            '"$verdict" = "PASS"',
+        ):
+            self.assertIn(required, ci_yml)
+
+    def test_review_prompt_checklist_follows_adr_d48_and_narrow_adr_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "README.md").write_text("Minor doc tweak\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "doc tweak")
+
+            proc = self._run_review(
+                "--repo", str(repo), "--base", "main", "--head", "HEAD", "--print-review-prompt"
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            prompt = proc.stdout
+            self.assertIn("ADR D-48", prompt)
+            self.assertIn("tests/test_structural_invariants.py", prompt)
+            self.assertIn("Minor doc, comment, or CI-hygiene fixes do not require a new ADR", prompt)
+            self.assertNotIn("a check.sh ratchet", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

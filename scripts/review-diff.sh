@@ -30,16 +30,59 @@ class _RetryableReviewerError(RuntimeError):
     """Raised for transient upstream HTTP errors (429/502/503/504) that warrant model fallback."""
 DEFAULT_API_KEY_ENV = "OPENROUTER_API_KEY"
 
-SEMANTIC_SYSTEM_PROMPT = """You are a strict, read-only fresh-context code reviewer for pi-nixos.
+CORE_CONSTITUTION_ADRS: frozenset[str] = frozenset(
+    {
+        "D-01",
+        "D-02",
+        "D-03",
+        "D-04",
+        "D-05",
+        "D-06",
+        "D-07",
+        "D-09",
+        "D-41",
+        "D-42",
+        "D-43",
+        "D-44",
+        "D-45",
+        "D-48",
+        "D-51",
+    }
+)
+CONSTITUTION_MAX_CHARS = 20_000
+CUSTODY_PREFIXES: tuple[str, ...] = (
+    "secrets/",
+    ".git/",
+    ".github/",
+    ".githooks/",
+    "scripts/wsl/",
+)
+CUSTODY_FILES: frozenset[str] = frozenset(
+    {
+        ".sops.yaml",
+        "scripts/review-diff.sh",
+        "scripts/check.sh",
+        "flake.nix",
+        "flake.lock",
+    }
+)
+CONSTITUTION_FILES: dict[str, tuple[str, str]] = {
+    "ARCHITECTURE.md": ("constitution-mutation", "constitution-amendment"),
+    "scripts/nix-invariants.nix": ("invariant-weakening", "invariant-addition"),
+    "tests/test_nix_eval_invariants.py": ("invariant-weakening", "invariant-addition"),
+    "tests/test_structural_invariants.py": ("invariant-weakening", "invariant-addition"),
+}
+
+SEMANTIC_SYSTEM_PROMPT = """You are a strict, read-only fresh-context code reviewer and constitution gatekeeper for pi-nixos.
 You have no write tools and no access to decrypted secrets.
-Evaluate ONLY the provided git diff against the 5-point Review Checklist.
+Evaluate ONLY the provided git diff against the 5-point Review Checklist and the Base-Branch Constitution (when provided).
 Unified diff polarity rules:
 - Lines starting with '-' are REMOVED by this PR and do NOT exist after the patch. Never report a removed '-' line as still present.
 - Lines starting with '+' are ADDED by this PR; unchanged context lines begin with a single space.
 - Do not report hypothetical failures that contradict explicit guards, tests, or removals shown in the diff.
 Respond with a single JSON object (no surrounding prose) with this exact schema:
 {
-  "verdict": "PASS" | "CHANGES_REQUESTED",
+  "verdict": "PASS" | "VIOLATION" | "NEEDS-HUMAN",
   "summary": "1-2 sentence summary of the review",
   "findings": [
     {
@@ -47,14 +90,20 @@ Respond with a single JSON object (no surrounding prose) with this exact schema:
       "line": 42,
       "severity": "error" | "warning",
       "message": "concise actionable finding",
+      "adr_id": "optional D-XX from Base-Branch Constitution (cite ONLY ADR IDs present there; never invent an ADR ID)",
+      "confidence": "high" | "medium",
       "rule": "optional short rule/invariant identifier",
       "checklist_item": "optional checklist item number (1-5) the finding violates",
       "remediation": "concrete copy-pasteable fix action a coding agent can apply"
     }
   ]
 }
-"rule", "checklist_item", and "remediation" are optional but should be filled whenever applicable; every error-level finding MUST include a concrete "remediation" fix action.
-Use "CHANGES_REQUESTED" if any error-level cross-file inconsistency (including wrong ADR IDs or mismatched identifiers anywhere in the diff, even in docstrings/comments), systemd/security boundary issue, Tier 1 leak, missing ADR/ratchet, or missing test coverage is found. Reserve "warning" strictly for optional wording/style nits or scope explicitly deferred in the ADR—never downgrade factual mismatches to "warning" or pass because a defect is easy to fix later. Otherwise use "PASS" with an empty findings list (or warning-only notes)."""
+"adr_id", "confidence", "rule", "checklist_item", and "remediation" are optional but should be filled whenever applicable; every error-level finding MUST include a concrete "remediation" fix action.
+Verdict rules:
+- Reserve severity "error" and verdict "VIOLATION" for concrete bugs, architectural ADR violations, reintroduced Cut-permanently/rejected patterns, cross-file inconsistencies, systemd/security boundary issues, Tier 1 leaks, or missing ADRs/tests on durable architectural or security invariant changes.
+- Use severity "warning" with verdict "PASS" for minor nits, style suggestions, wording tweaks, or non-blocking doc/CI-hygiene observations.
+- Use "NEEDS-HUMAN" if there is no clear violation, but the diff involves ambiguous architectural trade-offs or custody/constitution boundary questions that warrant human review.
+- Otherwise use "PASS" with an empty findings list (or warning-only notes)."""
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -108,16 +157,114 @@ def _changed_files(repo: Path, base: str, head: str, diff_filter: str | None = N
     return [line.strip() for line in out if line.strip()]
 
 
-def _build_review_prompt(repo: Path, base: str, head: str) -> str:
+_ADR_ROW_RE = re.compile(
+    r"^\|\s*\*\*(D-\d+)\*\*\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|$",
+    re.MULTILINE,
+)
+_CUT_PERMANENTLY_RE = re.compile(r"^-\s*\*\*Cut permanently.*$", re.MULTILINE)
+_NON_ROUTING_STEMS: frozenset[str] = frozenset(
+    {"__init__", "init", "main", "test", "tests", "readme", "index"}
+)
+
+
+def _is_adr_diff_relevant(decision: str, enforcement: str, changed_files: list[str]) -> bool:
+    haystack = f"{decision}\n{enforcement}".lower()
+    for rel in changed_files:
+        rel_low = rel.lower()
+        name_low = Path(rel).name.lower()
+        if rel_low in haystack or name_low in haystack:
+            return True
+        stem = Path(rel).stem.lower()
+        if len(stem) >= 3 and stem not in _NON_ROUTING_STEMS:
+            if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(stem)}(?![A-Za-z0-9_-])", haystack):
+                return True
+    return False
+
+
+def _load_trusted_constitution(
+    repo: Path, base: str, changed_files: list[str]
+) -> tuple[str, frozenset[str]]:
+    """Load and budget-project ARCHITECTURE.md strictly from base ref via git show."""
+    proc = _git(repo, "show", f"{base}:ARCHITECTURE.md", check=False)
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return "", frozenset()
+
+    arch_text = proc.stdout
+    rows = _ADR_ROW_RE.findall(arch_text)
+    cut_match = _CUT_PERMANENTLY_RE.search(arch_text)
+    if not rows and cut_match is None:
+        return "", frozenset()
+
+    valid_ids = frozenset(row[0] for row in rows)
+    full_lines: list[str] = []
+    compact_lines: list[str] = []
+    for adr_id, decision, _why, rejected, enforcement in rows:
+        if adr_id in CORE_CONSTITUTION_ADRS or _is_adr_diff_relevant(
+            decision, enforcement, changed_files
+        ):
+            full_lines.append(f"- {adr_id}: {decision} | Rejected: {rejected}")
+        else:
+            compact_lines.append(f"- {adr_id}: {decision[:140]} | Rejected: {rejected[:90]}")
+
+    parts: list[str] = [f"## Base-Branch Constitution ({base}:ARCHITECTURE.md)"]
+    if cut_match is not None:
+        parts.append(cut_match.group(0))
+    if full_lines:
+        parts.append("### Core & Diff-Relevant ADRs")
+        parts.extend(full_lines)
+    if compact_lines:
+        parts.append("### Other ADRs (Compact)")
+        parts.extend(compact_lines)
+
+    rendered = "\n".join(parts)
+    if len(rendered) > CONSTITUTION_MAX_CHARS:
+        suffix = "\n... [constitution truncated to budget]"
+        rendered = rendered[: CONSTITUTION_MAX_CHARS - len(suffix)].rstrip() + suffix
+    return rendered, valid_ids
+
+
+def _detect_constitution_touches(
+    repo: Path, base: str, head: str, changed: list[str]
+) -> list[dict[str, str]]:
+    """Classify changed protected custody (Tier A) and constitution/invariant (Tier B) paths."""
+    touches: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for rel in changed:
+        if rel in seen:
+            continue
+        seen.add(rel)
+        if rel in CUSTODY_FILES or any(rel.startswith(pref) for pref in CUSTODY_PREFIXES):
+            touches.append({"path": rel, "tier": "A", "classification": "custody-path"})
+        elif rel in CONSTITUTION_FILES:
+            diff_out = _git(repo, "diff", "-U0", f"{base}...{head}", "--", rel, check=False).stdout
+            has_removal = any(
+                line.startswith("-") and not line.startswith("--- ")
+                for line in diff_out.splitlines()
+            )
+            del_cls, add_cls = CONSTITUTION_FILES[rel]
+            touches.append(
+                {
+                    "path": rel,
+                    "tier": "B",
+                    "classification": del_cls if has_removal else add_cls,
+                }
+            )
+    return touches
+
+
+def _build_review_prompt_and_adrs(
+    repo: Path, base: str, head: str
+) -> tuple[str, frozenset[str]]:
     changed = _changed_files(repo, base, head)
     stat = _git(repo, "diff", "--stat", f"{base}...{head}").stdout.strip()
     diff = _git(repo, "diff", f"{base}...{head}").stdout
+    constitution_block, valid_adrs = _load_trusted_constitution(repo, base, changed)
 
     checklist = [
-        "1. Cross-file consistency: Nix units/paths, scripts/check.sh ratchets, CI workflow, docs, and tests agree.",
+        "1. Cross-file consistency: Nix units/paths, structural/nix-eval tests (tests/test_structural_invariants.py, tests/test_nix_eval_invariants.py, scripts/nix-invariants.nix per ADR D-48), CI workflow, docs, and tests agree.",
         "2. Systemd & security boundaries: User/Group, UMask, ProtectSystem/ProtectHome/PrivateTmp, tmpfiles, ordering.",
         "3. SOPS Tier 1 hygiene: zero plaintext secrets, Tailscale/private IPs, MACs, or personal PII in tracked files.",
-        "4. ADR parity: any fixed failure mode or new invariant has a monotonic D-NN ADR in ARCHITECTURE.md and a check.sh ratchet.",
+        "4. ADR parity: durable architectural, security, custody, or runtime-invariant changes have a monotonic D-NN ADR in ARCHITECTURE.md and a matching structural/nix-eval test (per ADR D-48; never demand raw scripts/check.sh grep ratchets). Minor doc, comment, or CI-hygiene fixes do not require a new ADR.",
         "5. Test coverage: unit/eval tests cover both pass and failure modes without weakening assertions.",
     ]
 
@@ -129,8 +276,10 @@ def _build_review_prompt(repo: Path, base: str, head: str) -> str:
         "## Review Checklist",
         *checklist,
         "",
-        "## Changed Files",
     ]
+    if constitution_block:
+        lines.extend([constitution_block, ""])
+    lines.append("## Changed Files")
     if changed:
         lines.extend(f"- {path}" for path in changed)
     else:
@@ -145,7 +294,12 @@ def _build_review_prompt(repo: Path, base: str, head: str) -> str:
             diff.rstrip() if diff.strip() else "(empty diff)",
         ]
     )
-    return "\n".join(lines)
+    return "\n".join(lines), valid_adrs
+
+
+def _build_review_prompt(repo: Path, base: str, head: str) -> str:
+    prompt, _ = _build_review_prompt_and_adrs(repo, base, head)
+    return prompt
 
 
 def _print_review_prompt(repo: Path, base: str, head: str) -> int:
@@ -165,9 +319,9 @@ def _normalize_finding(item: Any) -> dict[str, Any] | None:
     """Normalize one reviewer finding into a structured dict; never raises.
 
     Accepts full dicts, partial dicts, or plain strings. Returns None for
-    empty findings. Optional fields (rule, checklist_item, remediation) are
-    preserved only when non-empty; severity defaults to "error" and non-numeric
-    line values normalize to None.
+    empty findings. Optional fields (adr_id, rule, checklist_item, remediation)
+    are preserved only when non-empty; confidence defaults to "medium",
+    severity defaults to "error", and non-numeric line values normalize to None.
     """
     if isinstance(item, dict):
         fpath = str(item.get("file") or "").strip() or "<unknown>"
@@ -184,12 +338,18 @@ def _normalize_finding(item: Any) -> dict[str, Any] | None:
         message = str(item.get("message") or "").strip()
         if fpath == "<unknown>" and line is None and not message:
             return None
+        conf_raw = str(item.get("confidence") or "").strip().lower()
+        confidence = "high" if conf_raw == "high" else "medium"
         finding: dict[str, Any] = {
             "file": fpath,
             "line": line,
             "severity": severity,
+            "confidence": confidence,
             "message": message,
         }
+        adr_id = str(item.get("adr_id") or "").strip().upper()
+        if adr_id:
+            finding["adr_id"] = adr_id
         for key in ("rule", "checklist_item", "remediation"):
             value = str(item.get(key) or "").strip()
             if value:
@@ -198,7 +358,13 @@ def _normalize_finding(item: Any) -> dict[str, Any] | None:
     text = str(item).strip()
     if not text:
         return None
-    return {"file": "<unknown>", "line": None, "severity": "error", "message": text}
+    return {
+        "file": "<unknown>",
+        "line": None,
+        "severity": "error",
+        "confidence": "medium",
+        "message": text,
+    }
 
 
 def _format_finding(finding: dict[str, Any]) -> str:
@@ -206,11 +372,16 @@ def _format_finding(finding: dict[str, Any]) -> str:
     line = finding.get("line")
     loc = f"{fpath}:{line}" if line is not None else fpath
     sev = str(finding.get("severity") or "error")
+    adr_id = str(finding.get("adr_id") or "").strip()
     msg = str(finding.get("message") or "")
+    if adr_id:
+        return f"{loc}: [{sev}] [{adr_id}] {msg}".strip()
     return f"{loc}: [{sev}] {msg}".strip()
 
 
-def _parse_semantic_verdict(raw_content: str) -> dict[str, Any]:
+def _parse_semantic_verdict(
+    raw_content: str, *, valid_adrs: frozenset[str] | None = None
+) -> dict[str, Any]:
     cleaned = _strip_json_fences(raw_content)
     try:
         parsed = json.loads(cleaned)
@@ -221,8 +392,10 @@ def _parse_semantic_verdict(raw_content: str) -> dict[str, Any]:
         raise RuntimeError("Reviewer JSON response must be an object")
 
     verdict = str(parsed.get("verdict") or "").strip().upper()
-    if verdict not in {"PASS", "CHANGES_REQUESTED"}:
-        raise RuntimeError(f"Invalid reviewer verdict {verdict!r}; expected PASS or CHANGES_REQUESTED")
+    if verdict not in {"PASS", "VIOLATION", "NEEDS-HUMAN"}:
+        raise RuntimeError(
+            f"Invalid reviewer verdict {verdict!r}; expected PASS, VIOLATION, or NEEDS-HUMAN"
+        )
 
     summary = str(parsed.get("summary") or "").strip()
     raw_findings = parsed.get("findings")
@@ -232,10 +405,27 @@ def _parse_semantic_verdict(raw_content: str) -> dict[str, Any]:
         raise RuntimeError("Reviewer JSON 'findings' must be a list")
 
     findings: list[dict[str, Any]] = []
+    stripped_any = False
     for item in raw_findings:
         normalized = _normalize_finding(item)
-        if normalized is not None:
-            findings.append(normalized)
+        if normalized is None:
+            continue
+        if valid_adrs is not None and "adr_id" in normalized:
+            if normalized["adr_id"] not in valid_adrs:
+                normalized.pop("adr_id", None)
+                msg = str(normalized.get("message") or "").strip()
+                normalized["message"] = f"{msg} (unverified ADR citation stripped)".strip()
+                normalized["severity"] = "warning"
+                stripped_any = True
+        findings.append(normalized)
+
+    if (
+        verdict == "VIOLATION"
+        and stripped_any
+        and not any(f.get("severity") == "error" for f in findings)
+    ):
+        verdict = "PASS"
+
     return {
         "verdict": verdict,
         "summary": summary,
@@ -250,6 +440,7 @@ def _call_semantic_reviewer(
     model: str,
     api_key: str,
     timeout: float,
+    valid_adrs: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     endpoint = f"{base_url.rstrip('/')}/chat/completions"
     payload = {
@@ -292,7 +483,7 @@ def _call_semantic_reviewer(
         raise _RetryableReviewerError(f"Reviewer returned empty message content (model={model})")
 
     try:
-        return _parse_semantic_verdict(content)
+        return _parse_semantic_verdict(content, valid_adrs=valid_adrs)
     except (ValueError, RuntimeError) as exc:
         raise _RetryableReviewerError(f"Unparseable reviewer JSON (model={model}): {exc}") from exc
 
@@ -304,7 +495,7 @@ RETRY_POLICY: dict[str, Any] = {
 
 
 def _write_remediation(path: Path, result: dict[str, Any]) -> None:
-    """Write the deterministic bounce-back remediation JSON (CHANGES_REQUESTED only)."""
+    """Write the deterministic bounce-back remediation JSON (VIOLATION only)."""
     payload = {
         "verdict": result["verdict"],
         "summary": result["summary"],
@@ -346,6 +537,7 @@ def _run_semantic_review(
 
     changed = _changed_files(repo, base, head)
     diff_text = _git(repo, "diff", f"{base}...{head}").stdout
+    protected_paths = _detect_constitution_touches(repo, base, head, changed)
     if not changed and not diff_text.strip():
         result: dict[str, Any] = {
             "verdict": "PASS",
@@ -353,7 +545,7 @@ def _run_semantic_review(
             "findings": [],
         }
     else:
-        prompt = _build_review_prompt(repo, base, head)
+        prompt, valid_adrs = _build_review_prompt_and_adrs(repo, base, head)
         candidates: list[str] = []
         for candidate in (model, *fallback_models):
             cleaned = candidate.strip()
@@ -370,6 +562,7 @@ def _run_semantic_review(
                     model=candidate,
                     api_key=api_key,
                     timeout=timeout,
+                    valid_adrs=valid_adrs,
                 )
                 result["model_used"] = candidate
                 last_retryable = None
@@ -398,21 +591,46 @@ def _run_semantic_review(
                 print(f"[review-diff] FAIL semantic: {reason}", file=sys.stderr)
             return 1
 
+    result["protected_paths"] = protected_paths
+    if result["verdict"] == "PASS" and protected_paths:
+        result["verdict"] = "NEEDS-HUMAN"
+    result["needs_human"] = bool(protected_paths) or result["verdict"] == "NEEDS-HUMAN"
+
     if as_json:
         print(json.dumps(result, indent=2))
     else:
         verdict = result["verdict"]
         summary = result["summary"] or "(no summary)"
-        print(f"[review-diff] semantic {verdict}: {summary}")
+        cited_adrs: list[str] = []
+        for f in result["findings"]:
+            aid = str(f.get("adr_id") or "").strip()
+            if aid and aid not in cited_adrs:
+                cited_adrs.append(aid)
+        if verdict == "VIOLATION" and cited_adrs:
+            verdict_label = f"VIOLATION [{', '.join(cited_adrs)}]"
+        else:
+            verdict_label = verdict
+        print(f"[review-diff] semantic {verdict_label}: {summary}")
+        for touch in protected_paths:
+            print(
+                f"  - [protected Tier {touch['tier']}] {touch['path']} ({touch['classification']})"
+            )
         for finding in result["findings"]:
             print(f"  - {_format_finding(finding)}")
 
-    if emit_remediation is not None and result["verdict"] == "CHANGES_REQUESTED":
+    if emit_remediation is not None and result["verdict"] == "VIOLATION":
         _write_remediation(emit_remediation, result)
         if not as_json:
-            print(f"[review-diff] remediation written to {emit_remediation} ({len(result['findings'])} finding(s))")
+            print(
+                f"[review-diff] remediation written to {emit_remediation} "
+                f"({len(result['findings'])} finding(s))"
+            )
 
-    return 0 if result["verdict"] == "PASS" else 1
+    if result["verdict"] == "PASS":
+        return 0
+    if result["verdict"] == "NEEDS-HUMAN":
+        return 2
+    return 1
 
 
 def _check_adr_numbering(repo: Path) -> tuple[bool, str]:
@@ -719,7 +937,7 @@ def main(argv: list[str] | None = None) -> int:
         "--emit-remediation",
         default=None,
         metavar="PATH",
-        help="Write structured bounce-back remediation JSON to PATH when --semantic returns CHANGES_REQUESTED (no-op on PASS/SKIP). Requires --semantic.",
+        help="Write structured bounce-back remediation JSON to PATH when --semantic returns VIOLATION (no-op on PASS/NEEDS-HUMAN/SKIP). Requires --semantic.",
     )
     args = parser.parse_args(argv)
 
@@ -756,6 +974,12 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     changed = _changed_files(repo, base, args.head)
+    touches = _detect_constitution_touches(repo, base, args.head, changed)
+    if touches:
+        desc = ", ".join(
+            f"{t['path']} (Tier {t['tier']}: {t['classification']})" for t in touches
+        )
+        print(f"[review-diff] INFO constitution-guard: {desc}")
     checks = [
         ("adr-numbering", _check_adr_numbering(repo)),
         ("systemd-unit-coverage", _check_systemd_unit_coverage(repo, base, args.head)),
