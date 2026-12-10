@@ -315,6 +315,10 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
 
         dispatch_py = (REPO_ROOT / "scripts/wsl/hermes-wsl-dispatch.py").read_text(encoding="utf-8")
         assert "scan_diff_for_redactor_corruption" in dispatch_py
+        for token in ("READ_DENIED_PREFIXES", '"read-file"', '"pr-checks"', '"pr-comments"'):
+            assert token in dispatch_py, f"hermes-wsl-dispatch.py missing {token}"
+        hermes_nix = (REPO_ROOT / "modules/hermes.nix").read_text(encoding="utf-8")
+        assert "printf -v q '%q'" in hermes_nix
 
         setup_sh = (REPO_ROOT / "scripts/wsl/setup-hermes-runner.sh").read_text(encoding="utf-8")
         assert "redactor_gate.py" in setup_sh
