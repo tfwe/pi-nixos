@@ -13,6 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DISPATCH_PATH = REPO_ROOT / "scripts" / "wsl" / "hermes-wsl-dispatch.py"
 HERMES_NIX_PATH = REPO_ROOT / "modules" / "hermes.nix"
 SSHD_CONF_PATH = REPO_ROOT / "scripts" / "wsl" / "90-hermes-runner.conf"
+SETUP_SH_PATH = REPO_ROOT / "scripts" / "wsl" / "setup-hermes-runner.sh"
 
 
 def _load_dispatcher() -> Any:
@@ -53,6 +54,24 @@ BAD_COMMANDS = [
     "check --unknown-flag",
     "git-log 999",
     "git-push --force",
+    "git-branch feat/a(b)",
+    "read-file secrets/pi.yaml",
+    "read-file ./secrets/pi.yaml",
+    "read-file .git/config",
+    "read-file .env",
+    "read-file .env.local",
+    "read-file keys/test.age",
+    "read-file ../../etc/passwd",
+    "read-file README.md 10 5",
+    "read-file README.md 1 2500",
+    "read-file README.md 0 10",
+    "read-file README.md a b",
+    "read-file README.md 1",
+    "pr-checks --merge",
+    "pr-checks abc",
+    "pr-checks 37 extra",
+    "pr-comments --json",
+    "pr-comments 0",
 ]
 
 BAD_PATCHES = [
@@ -159,6 +178,108 @@ class TestWslDispatch(unittest.TestCase):
         self.assertIn("ForceCommand /usr/local/bin/hermes-wsl-dispatch", sshd_text)
         self.assertIn("AllowTcpForwarding no", sshd_text)
         self.assertIn("PermitTTY no", sshd_text)
+        self.assertIn("printf -v q '%q'", nix_text)
+
+        setup_text = SETUP_SH_PATH.read_text(encoding="utf-8")
+        for required in ("user.name", "user.email", "/usr/bin/gh", "gh auth status"):
+            self.assertIn(required, setup_text)
+
+    def test_read_file_allows_safe_files_and_blocks_symlink_to_secrets(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            (repo / "secrets").mkdir(parents=True)
+            (repo / "README.md").write_text("line1\nline2\n", encoding="utf-8")
+            (repo / "secrets" / "pi.yaml").write_text("enc\n", encoding="utf-8")
+            (repo / "leak.txt").symlink_to(repo / "secrets" / "pi.yaml")
+
+            cmd, needs_stdin = DISPATCH.build_command(
+                "read-file README.md", repo, current_branch="fix/x"
+            )
+            self.assertEqual(cmd, ["cat", "--", "README.md"])
+            self.assertFalse(needs_stdin)
+
+            cmd, needs_stdin = DISPATCH.build_command(
+                "read-file README.md 1 2", repo, current_branch="fix/x"
+            )
+            self.assertEqual(cmd, ["sed", "-n", "1,2p", "--", "README.md"])
+            self.assertFalse(needs_stdin)
+
+            with self.assertRaises(DISPATCH.DispatchRejectedError):
+                DISPATCH.build_command("read-file leak.txt", repo, current_branch="fix/x")
+
+            with self.assertRaises(DISPATCH.DispatchRejectedError):
+                DISPATCH.build_command("read-file secrets", repo, current_branch="fix/x")
+
+    def test_parens_stdin_commit_and_readonly_pr_verbs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            cmd, needs_stdin = DISPATCH.build_command(
+                "git-commit 'docs(nix): add contract (ADR D-53)'",
+                repo,
+                current_branch="fix/x",
+            )
+            self.assertEqual(cmd, ["git", "commit", "-m", "docs(nix): add contract (ADR D-53)"])
+            self.assertFalse(needs_stdin)
+
+            cmd, needs_stdin = DISPATCH.build_command(
+                "pr-draft 'fix(wsl): quote args (ADR D-54)'",
+                repo,
+                current_branch="fix/x",
+            )
+            self.assertEqual(
+                cmd,
+                [
+                    "gh",
+                    "pr",
+                    "create",
+                    "--draft",
+                    "--title",
+                    "fix(wsl): quote args (ADR D-54)",
+                    "--body-file",
+                    "-",
+                ],
+            )
+            self.assertTrue(needs_stdin)
+
+            cmd, needs_stdin = DISPATCH.build_command(
+                "git-commit --stdin", repo, current_branch="fix/x"
+            )
+            self.assertEqual(cmd, ["git", "commit", "-F", "-"])
+            self.assertTrue(needs_stdin)
+
+            with self.assertRaises(DISPATCH.DispatchRejectedError):
+                DISPATCH.build_command("git-commit --stdin", repo, current_branch="main")
+
+            cmd, needs_stdin = DISPATCH.build_command(
+                "pr-checks", repo, current_branch="fix/x"
+            )
+            self.assertEqual(cmd, ["gh", "pr", "checks"])
+            self.assertFalse(needs_stdin)
+
+            cmd, needs_stdin = DISPATCH.build_command(
+                "pr-checks 37", repo, current_branch="main"
+            )
+            self.assertEqual(cmd, ["gh", "pr", "checks", "37"])
+            self.assertFalse(needs_stdin)
+
+            cmd, needs_stdin = DISPATCH.build_command(
+                "pr-comments", repo, current_branch="fix/x"
+            )
+            self.assertEqual(cmd, ["gh", "pr", "view", "--json", "title,state,url,comments,reviews"])
+            self.assertFalse(needs_stdin)
+
+            cmd, needs_stdin = DISPATCH.build_command(
+                "pr-comments 37", repo, current_branch="main"
+            )
+            self.assertEqual(cmd, ["gh", "pr", "view", "37", "--json", "title,state,url,comments,reviews"])
+            self.assertFalse(needs_stdin)
+
+            for verb in ("pr-checks", "pr-comments"):
+                with (
+                    self.subTest(verb=verb),
+                    self.assertRaises(DISPATCH.DispatchRejectedError),
+                ):
+                    DISPATCH.build_command(verb, repo, current_branch="main")
 
 
 if __name__ == "__main__":

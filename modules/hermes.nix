@@ -59,7 +59,12 @@ let
       echo "Usage: wsl-run <allowlisted-subcommand> [args...]" >&2
       exit 2
     fi
-    exec ${pkgs.openssh}/bin/ssh -F ${config.sops.templates."hermes-ssh-config".path} wsl -- "$@"
+    quoted_cmd=""
+    for arg in "$@"; do
+      printf -v q '%q' "$arg"
+      quoted_cmd+="''${quoted_cmd:+ }$q"
+    done
+    exec ${pkgs.openssh}/bin/ssh -F ${config.sops.templates."hermes-ssh-config".path} wsl -- "$quoted_cmd"
   '';
 
   # Issue #60 (D-24): Kernel-level systemd mount-namespace sandboxing for

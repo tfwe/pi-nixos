@@ -8,6 +8,8 @@ set -euo pipefail
 RUNNER_USER="hermes-runner"
 ADMIN_USER="${SUDO_USER:-carlo}"
 REPO_URL="https://github.com/tfwe/pi-nixos.git"
+RUNNER_GIT_NAME="${RUNNER_GIT_NAME:-Hermes Runner}"
+RUNNER_GIT_EMAIL="${RUNNER_GIT_EMAIL:-hermes-runner@users.noreply.github.com}"
 DISPATCH_DST="/usr/local/bin/hermes-wsl-dispatch"
 SSHD_DROPIN_DST="/etc/ssh/sshd_config.d/90-hermes-runner.conf"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -108,6 +110,10 @@ install_runner() {
     su -s /bin/bash - "$RUNNER_USER" -c "git clone '$REPO_URL' /home/$RUNNER_USER/pi-nixos"
   fi
 
+  echo "==> Configuring repo-local git identity for '$RUNNER_USER'..."
+  su -s /bin/bash - "$RUNNER_USER" -c \
+    "git -C /home/$RUNNER_USER/pi-nixos config user.name '$RUNNER_GIT_NAME' && git -C /home/$RUNNER_USER/pi-nixos config user.email '$RUNNER_GIT_EMAIL'"
+
   echo "==> Reloading sshd..."
   systemctl reload ssh 2>/dev/null || service ssh reload 2>/dev/null || true
   echo "OK: hermes-runner installed. Next: configure a fine-grained repo-only PAT for '$RUNNER_USER' if PR creation is desired."
@@ -151,6 +157,37 @@ verify_runner() {
     echo "PASS: /home/$RUNNER_USER/.ssh/authorized_keys parses cleanly with ssh-keygen"
   else
     echo "FAIL: /home/$RUNNER_USER/.ssh/authorized_keys failed ssh-keygen validation" >&2
+    failures=$((failures + 1))
+  fi
+
+  if su -s /bin/bash - "$RUNNER_USER" -c "test -r /home/$ADMIN_USER/.config/gh/hosts.yml" 2>/dev/null; then
+    echo "FAIL: $RUNNER_USER can read /home/$ADMIN_USER/.config/gh/hosts.yml" >&2
+    failures=$((failures + 1))
+  else
+    echo "PASS: $RUNNER_USER denied read access to $ADMIN_USER gh credentials"
+  fi
+
+  local git_name git_email
+  git_name="$(su -s /bin/bash - "$RUNNER_USER" -c "git -C /home/$RUNNER_USER/pi-nixos config --get user.name" 2>/dev/null || true)"
+  git_email="$(su -s /bin/bash - "$RUNNER_USER" -c "git -C /home/$RUNNER_USER/pi-nixos config --get user.email" 2>/dev/null || true)"
+  if [[ -n "$git_name" && -n "$git_email" ]]; then
+    echo "PASS: repo-local git identity configured ($git_name <$git_email>)"
+  else
+    echo "FAIL: repo-local git user.name or user.email missing in /home/$RUNNER_USER/pi-nixos" >&2
+    failures=$((failures + 1))
+  fi
+
+  if [[ -x "/usr/bin/gh" ]]; then
+    echo "PASS: system-wide /usr/bin/gh is executable"
+  else
+    echo "FAIL: /usr/bin/gh missing or not executable (install gh system-wide)" >&2
+    failures=$((failures + 1))
+  fi
+
+  if su -s /bin/bash - "$RUNNER_USER" -c "/usr/bin/gh auth status >/dev/null 2>&1"; then
+    echo "PASS: $RUNNER_USER gh auth status is healthy"
+  else
+    echo "FAIL: $RUNNER_USER gh auth status failed" >&2
     failures=$((failures + 1))
   fi
 
