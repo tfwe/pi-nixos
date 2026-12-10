@@ -21,6 +21,26 @@
         "type": "github"
       }
     },
+    "govee-lights": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796934200,
+        "narHash": "sha256-X+/scD8RJmspz9Q7QoknOdmceeVdJgJSWrqfYY1RqRg=",
+        "owner": "tfwe",
+        "repo": "govee-lights",
+        "rev": "b603f4cfe351354dd4f12ff0c9479d8b6ac0f872",
+        "type": "github"
+      },
+      "original": {
+        "owner": "tfwe",
+        "repo": "govee-lights",
+        "type": "github"
+      }
+    },
     "hermes-agent": {
       "inputs": {
         "flake-parts": "flake-parts",
@@ -149,6 +169,7 @@
     },
     "root": {
       "inputs": {
+        "govee-lights": "govee-lights",
         "hermes-agent": "hermes-agent",
         "nixpkgs": "nixpkgs_2",
         "sops-nix": "sops-nix"

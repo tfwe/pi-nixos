@@ -24,6 +24,9 @@ let
     "jobsearch-serve"
     "resume-drive-sync"
     "hermes-shared-sync"
+    "govee-lights"
+    "govee-lights-off"
+    "govee-lights-astral"
   ];
   systemUserNames = [
     "hermes"
@@ -31,6 +34,7 @@ let
     "comms"
     "jobsearch"
     "photoprism"
+    "govee"
   ];
 in
 {
@@ -208,6 +212,41 @@ in
     dynamicUser = cfg.systemd.services.photoprism.serviceConfig.DynamicUser;
     hostEnv = cfg.systemd.services.photoprism.environment.PHOTOPRISM_HTTP_HOST or null;
     envFiles = cfg.systemd.services.photoprism.serviceConfig.EnvironmentFile or [ ];
+  };
+
+  bluetoothEnable = cfg.hardware.bluetooth.enable;
+
+  goveeLights = {
+    user = cfg.systemd.services.govee-lights.serviceConfig.User;
+    group = cfg.systemd.services.govee-lights.serviceConfig.Group;
+    supplementaryGroups = cfg.systemd.services.govee-lights.serviceConfig.SupplementaryGroups or [ ];
+    protectSystem = cfg.systemd.services.govee-lights.serviceConfig.ProtectSystem;
+    protectHome = cfg.systemd.services.govee-lights.serviceConfig.ProtectHome;
+    privateTmp = cfg.systemd.services.govee-lights.serviceConfig.PrivateTmp;
+    privateDevices = cfg.systemd.services.govee-lights.serviceConfig.PrivateDevices;
+    privateNetwork = cfg.systemd.services.govee-lights.serviceConfig.PrivateNetwork;
+    noNewPrivileges = cfg.systemd.services.govee-lights.serviceConfig.NoNewPrivileges;
+    umask = cfg.systemd.services.govee-lights.serviceConfig.UMask;
+    capabilityBoundingSet = cfg.systemd.services.govee-lights.serviceConfig.CapabilityBoundingSet;
+    ambientCapabilities = cfg.systemd.services.govee-lights.serviceConfig.AmbientCapabilities;
+    restrictNamespaces = cfg.systemd.services.govee-lights.serviceConfig.RestrictNamespaces;
+    restrictRealtime = cfg.systemd.services.govee-lights.serviceConfig.RestrictRealtime;
+    protectKernelLogs = cfg.systemd.services.govee-lights.serviceConfig.ProtectKernelLogs;
+    protectClock = cfg.systemd.services.govee-lights.serviceConfig.ProtectClock;
+    protectHostname = cfg.systemd.services.govee-lights.serviceConfig.ProtectHostname;
+    systemCallArchitectures = cfg.systemd.services.govee-lights.serviceConfig.SystemCallArchitectures;
+    restrictAddressFamilies = cfg.systemd.services.govee-lights.serviceConfig.RestrictAddressFamilies or [ ];
+    onFailure = cfg.systemd.services.govee-lights.unitConfig.OnFailure or [ ];
+    envFiles = cfg.systemd.services.govee-lights.serviceConfig.EnvironmentFile or [ ];
+    execStart = cfg.systemd.services.govee-lights.serviceConfig.ExecStart or "";
+    offTimerUnit = cfg.systemd.timers.govee-lights-off.timerConfig.Unit;
+    astralTimerUnit = cfg.systemd.timers.govee-lights-astral.timerConfig.Unit;
+    sopsEnv = {
+      inherit (cfg.sops.templates."govee-lights.env") owner group mode;
+    };
+    sopsDevices = {
+      inherit (cfg.sops.templates."govee-devices.json") owner group mode;
+    };
   };
 
   tmpfilesRules = cfg.systemd.tmpfiles.rules;

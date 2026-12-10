@@ -1,7 +1,7 @@
 # govee-lights App-Flake Spec (Phase 1, ADR D-54)
 
 Standalone flake contract for extracting the Govee lights service into
-`tfwe/govee-lights`, aligned 1:1 with `docs/app-flake-contract.md` (ADR D-53).
+`tfwe/govee-lights`, aligned 1:1 with `docs/app-flake-contract.md` (ADR D-54).
 Phase 1 is spec-only: this PR adds the contract and parity fixtures; the
 external repo, flake input wiring, and SOPS keys are human WSL2 steps
 (see section 8).
