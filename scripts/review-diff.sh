@@ -54,7 +54,7 @@ Respond with a single JSON object (no surrounding prose) with this exact schema:
   ]
 }
 "rule", "checklist_item", and "remediation" are optional but should be filled whenever applicable; every error-level finding MUST include a concrete "remediation" fix action.
-Use "CHANGES_REQUESTED" if any error-level cross-file inconsistency, systemd/security boundary issue, Tier 1 leak, missing ADR/ratchet, or missing test coverage is found; otherwise use "PASS" with an empty findings list (or warning-only notes)."""
+Use "CHANGES_REQUESTED" if any error-level cross-file inconsistency (including wrong ADR IDs or mismatched identifiers anywhere in the diff, even in docstrings/comments), systemd/security boundary issue, Tier 1 leak, missing ADR/ratchet, or missing test coverage is found. Reserve "warning" strictly for optional wording/style nits or scope explicitly deferred in the ADR—never downgrade factual mismatches to "warning" or pass because a defect is easy to fix later. Otherwise use "PASS" with an empty findings list (or warning-only notes)."""
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:

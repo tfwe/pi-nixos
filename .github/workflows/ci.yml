@@ -134,32 +134,37 @@ jobs:
           /tmp/trusted-review-diff.sh --base "origin/${{ github.base_ref }}" --semantic --allow-missing-credentials --format json > /tmp/semantic-review.json || rc=$?
           cat /tmp/semantic-review.json
           # ADR D-44: run trusted base-ref review script in isolated job; fail-open on missing creds/API errors.
-          if [ "$rc" -ne 0 ] && [ -n "${OPENROUTER_API_KEY:-}" ]; then
+          if [ -n "${OPENROUTER_API_KEY:-}" ]; then
             verdict=$(python3 -c 'import json; print(json.load(open("/tmp/semantic-review.json")).get("verdict", ""))' 2>/dev/null || true)
-            if [ "$verdict" = "CHANGES_REQUESTED" ]; then
+            findings_count=$(python3 -c 'import json; print(len(json.load(open("/tmp/semantic-review.json")).get("findings") or []))' 2>/dev/null || echo 0)
+            existing=$(gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" --paginate --jq '.[] | select(.body | contains("<!-- pi-nixos-semantic-review -->")) | .id' 2>/dev/null | head -n1 || true)
+            if [ "$verdict" = "CHANGES_REQUESTED" ] || { [ "$verdict" = "PASS" ] && { [ "$findings_count" -gt 0 ] || [ -n "$existing" ]; }; }; then
               python3 - <<'PYEOF' > /tmp/semantic-comment.md
           import json
           with open("/tmp/semantic-review.json") as fh:
               data = json.load(fh)
-          out = ["<!-- pi-nixos-semantic-review -->", "## Semantic review: CHANGES_REQUESTED", ""]
+          verdict = data.get("verdict", "UNKNOWN")
+          out = ["<!-- pi-nixos-semantic-review -->", f"## Semantic review: {verdict}", ""]
           out.append(data.get("summary") or "(no summary provided)")
-          out += ["", "| File | Line | Severity | Finding | Fix |", "| :--- | :--- | :--- | :--- | :--- |"]
-          for raw in (data.get("findings") or []):
-              f = raw if isinstance(raw, dict) else {"message": str(raw)}
-              def cell(v):
-                  return "-" if v is None else str(v).replace("|", r"\|")
-              out.append("| {} | {} | {} | {} | {} |".format(
-                  cell(f.get("file", "<unknown>")),
-                  cell(f.get("line")),
-                  cell(f.get("severity", "error")),
-                  cell(f.get("message")),
-                  cell(f.get("remediation")),
-              ))
+          findings = data.get("findings") or []
+          if findings:
+              out += ["", "| File | Line | Severity | Finding | Fix |", "| :--- | :--- | :--- | :--- | :--- |"]
+              for raw in findings:
+                  f = raw if isinstance(raw, dict) else {"message": str(raw)}
+                  def cell(v):
+                      return "-" if v is None else str(v).replace("|", r"\|")
+                  out.append("| {} | {} | {} | {} | {} |".format(
+                      cell(f.get("file", "<unknown>")),
+                      cell(f.get("line")),
+                      cell(f.get("severity", "error")),
+                      cell(f.get("message")),
+                      cell(f.get("remediation")),
+                  ))
+          else:
+              out += ["", "No findings."]
           print("\n".join(out))
           PYEOF
               body=$(cat /tmp/semantic-comment.md)
-              marker="<!-- pi-nixos-semantic-review -->"
-              existing=$(gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" --paginate --jq ".[] | select(.body | contains("$marker")) | .id" 2>/dev/null | head -n1 || true)
               if [ -n "$existing" ]; then
                 gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$existing" -f body="$body" >/dev/null 2>&1 || echo "WARN: semantic sticky comment update failed (fail-open)" >&2
               else

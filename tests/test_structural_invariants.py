@@ -297,6 +297,8 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "statix",
             "mypy",
             "toplevel.drvPath",
+            """--jq '.[] | select(.body | contains("<!-- pi-nixos-semantic-review -->")) | .id'""",
+            '## Semantic review: {verdict}',
         ):
             assert required in ci_yml, f".github/workflows/ci.yml missing {required!r}"
 

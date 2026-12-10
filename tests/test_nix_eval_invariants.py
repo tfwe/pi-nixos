@@ -490,7 +490,7 @@ class HermesGroupInvariantFailureModeTest(unittest.TestCase):
 
 
 class AppFlakeInvariantParityBaselineTest(unittest.TestCase):
-    """Positive and negative failure-mode tests for the ADR D-53 app-flake
+    """Positive and negative failure-mode tests for the ADR D-54 app-flake
     sandbox parity baseline (mirrors HermesGroupInvariantFailureModeTest)."""
 
     @staticmethod
