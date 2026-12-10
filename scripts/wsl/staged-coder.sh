@@ -257,6 +257,16 @@ ISSUE_MD="$WORKDIR/issue.md"
 PLAN_MD="$WORKDIR/plan.md"
 CHECK_LOG="$WORKDIR/check.log"
 AGY_JOURNAL="$CACHE_DIR/agy-usage.jsonl"
+GIT_META_SNAPSHOT="$WORKDIR/git_meta_before.sha256"
+snapshot_git_meta() {
+  {
+    sha256sum "$REPO_DIR/.git/config"
+    if [ -d "$REPO_DIR/.git/hooks" ]; then
+      find "$REPO_DIR/.git/hooks" -type f -print0 | sort -z | xargs -0 -r sha256sum
+    fi
+  }
+}
+snapshot_git_meta > "$GIT_META_SNAPSHOT"
 
 if [ -n "$ISSUE_NUM" ]; then
   echo "==> Fetching ${REPO_SLUG}#${ISSUE_NUM}..."
@@ -291,7 +301,18 @@ run_verify() {
 
 # Helper: fail-closed custody + ADR D-51 redactor corruption check
 assert_no_custody_touch() {
-  local touched diff_tmp
+  local touched diff_tmp hooks_path after_meta
+  hooks_path="$(git config --local --get core.hooksPath 2>/dev/null || true)"
+  if [ -n "$hooks_path" ]; then
+    echo "FAIL-CLOSED: core.hooksPath was set to $hooks_path" >&2
+    exit 1
+  fi
+  after_meta="$WORKDIR/git_meta_after.sha256"
+  snapshot_git_meta > "$after_meta"
+  if ! cmp -s "$GIT_META_SNAPSHOT" "$after_meta"; then
+    echo "FAIL-CLOSED: .git/config or .git/hooks modified during agent run" >&2
+    exit 1
+  fi
   touched="$(git status --porcelain | awk '{print $NF}' | grep -E '^(secrets/|\.sops\.yaml$|\.git/|\.github/|\.githooks/|scripts/wsl/|scripts/review-diff\.sh$|scripts/check\.sh$)' || true)"
   if [ -n "$touched" ]; then
     echo "FAIL-CLOSED: agent modified protected custody path(s):" >&2
@@ -551,14 +572,14 @@ if [ -z "$PR_TITLE" ]; then
 fi
 COMMIT_MSG="$PR_TITLE"
 echo "==> [Stage 4/4] Committing on $BRANCH..."
-git commit -m "$COMMIT_MSG"
+git -c core.hooksPath=/dev/null commit --no-verify -m "$COMMIT_MSG"
 
 if [ "$NO_PR" = "1" ]; then
   echo "NO_PR=1: Committed locally on $BRANCH. Skipping push and PR creation."
   exit 0
 fi
 
-git push -u origin "$BRANCH"
+git -c core.hooksPath=/dev/null push -u origin "$BRANCH"
 PR_BODY_FILE="$WORKDIR/pr_body.md"
 {
   if [ -n "$ISSUE_NUM" ]; then

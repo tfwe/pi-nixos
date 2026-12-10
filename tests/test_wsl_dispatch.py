@@ -481,6 +481,8 @@ class TestWslDispatch(unittest.TestCase):
             'HOME="$eph_home"',
             'GH_CONFIG_DIR="$eph_home/no-gh"',
             "GIT_CONFIG_GLOBAL=/dev/null",
+            "git_meta_before.sha256",
+            "core.hooksPath=/dev/null",
         ):
             self.assertIn(required, text)
 
