@@ -250,5 +250,34 @@ in
     };
   };
 
+  digestBoard = {
+    user = cfg.systemd.services.digest-board.serviceConfig.User;
+    group = cfg.systemd.services.digest-board.serviceConfig.Group;
+    supplementaryGroups = cfg.systemd.services.digest-board.serviceConfig.SupplementaryGroups or [ ];
+    protectSystem = cfg.systemd.services.digest-board.serviceConfig.ProtectSystem;
+    protectHome = cfg.systemd.services.digest-board.serviceConfig.ProtectHome;
+    privateTmp = cfg.systemd.services.digest-board.serviceConfig.PrivateTmp;
+    privateDevices = cfg.systemd.services.digest-board.serviceConfig.PrivateDevices;
+    noNewPrivileges = cfg.systemd.services.digest-board.serviceConfig.NoNewPrivileges;
+    umask = cfg.systemd.services.digest-board.serviceConfig.UMask;
+    capabilityBoundingSet = cfg.systemd.services.digest-board.serviceConfig.CapabilityBoundingSet;
+    ambientCapabilities = cfg.systemd.services.digest-board.serviceConfig.AmbientCapabilities;
+    restrictNamespaces = cfg.systemd.services.digest-board.serviceConfig.RestrictNamespaces;
+    restrictRealtime = cfg.systemd.services.digest-board.serviceConfig.RestrictRealtime;
+    protectKernelLogs = cfg.systemd.services.digest-board.serviceConfig.ProtectKernelLogs;
+    protectClock = cfg.systemd.services.digest-board.serviceConfig.ProtectClock;
+    protectHostname = cfg.systemd.services.digest-board.serviceConfig.ProtectHostname;
+    systemCallArchitectures = cfg.systemd.services.digest-board.serviceConfig.SystemCallArchitectures;
+    onFailure = cfg.systemd.services.digest-board.unitConfig.OnFailure or [ ];
+    after = cfg.systemd.services.digest-board.after;
+    envFiles = cfg.systemd.services.digest-board.serviceConfig.EnvironmentFile or [ ];
+    environment = cfg.systemd.services.digest-board.serviceConfig.Environment or [ ];
+    readWritePaths = cfg.systemd.services.digest-board.serviceConfig.ReadWritePaths;
+    execStart = cfg.systemd.services.digest-board.serviceConfig.ExecStart or "";
+    sopsEnv = {
+      inherit (cfg.sops.templates."digest-board.env") owner group mode;
+    };
+  };
+
   tmpfilesRules = cfg.systemd.tmpfiles.rules;
 }

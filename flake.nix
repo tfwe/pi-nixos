@@ -12,9 +12,13 @@
       url = "github:tfwe/govee-lights";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    digest-board = {
+      url = "github:tfwe/digest-board";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { self, nixpkgs, sops-nix, hermes-agent, govee-lights, ... }@inputs:
+  outputs = { self, nixpkgs, sops-nix, hermes-agent, govee-lights, digest-board, ... }@inputs:
     let
       adminPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHNx18NSj3eSyULkt6szSC8a7Binsdon+SbCf9rOZRc2 carlo@pc";
     in {
@@ -54,6 +58,7 @@
           ./modules/hermes.nix
           ./modules/watchdogs.nix
           ./modules/comms.nix
+          digest-board.nixosModules.default
           govee-lights.nixosModules.default
           ./modules/govee-lights.nix
         ];
