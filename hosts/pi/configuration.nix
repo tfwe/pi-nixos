@@ -106,6 +106,11 @@
     memoryPercent = 50;
   };
 
+  systemd.oomd = {
+    enable = true;
+    enableSystemSlice = true;
+  };
+
   sops = {
     defaultSopsFile = ../../secrets/pi.yaml;
     age.sshKeyPaths = [ "/etc/ssh/ssh_host_ed25519_key" ];

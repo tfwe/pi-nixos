@@ -55,7 +55,7 @@ Core architectural, custody, and runtime invariants enforced on every PR. See [d
 | D-45 | Isolate `photoprism` and unprivileged workers from `carlo` home, `/run/secrets`, and cross-service state paths. | `tests/test_host_isolation_d45.py`, `nix-invariants.nix` |
 | D-48 | Enforce structural & Nix invariants via batched `scripts/nix-invariants.nix` + `pytest` AST checks instead of grep sprawl. | `tests/test_structural_invariants.py`, `nix-invariants.nix` |
 | D-51 | Fail-closed `+`-line redactor/truncation corruption gate (`redactor_gate.py`) in `apply-patch` and `review-diff.sh`. | `tests/test_redactor_gate.py`, `review-diff.sh` |
-| D-54 / D-55 / D-70 | Standalone app-flake contract (`docs/app-flake-contract.md`), base-ref Gatekeeper (`review-diff.sh`), and `<= 15 KB` Constitution + `docs/DECISIONS.md` ledger split. | `tests/test_review_diff.py`, `tests/test_structural_invariants.py` |
+| D-54 / D-55 / D-71 | Standalone app-flake contract (`docs/app-flake-contract.md`), base-ref Gatekeeper (`review-diff.sh`), and `<= 15 KB` Constitution + `docs/DECISIONS.md` ledger split. | `tests/test_review_diff.py`, `tests/test_structural_invariants.py` |
 
 ## 4. Target Scope: Keep vs. Cut (Stages 1–3)
 

@@ -479,13 +479,14 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             f"{[f'D-{n:02d}' for n in missing_in_ledger]}"
         )
 
-    def test_architecture_md_size_ceiling_and_d70(self) -> None:
+    def test_architecture_md_size_ceiling_and_d71(self) -> None:
         arch_size = (REPO_ROOT / "ARCHITECTURE.md").stat().st_size
         assert arch_size <= 15_000, (
             f"ARCHITECTURE.md is {arch_size} bytes (> 15,000 byte Living Constitution ceiling)"
         )
         decisions = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
         assert "| **D-70** |" in decisions, "docs/DECISIONS.md must record ADR D-70"
+        assert "| **D-71** |" in decisions, "docs/DECISIONS.md must record ADR D-71"
 
     def test_check_sh_grep_ratchet_budget(self) -> None:
         """ADR D-48 meta-ratchet: keep scripts/check.sh free of brittle grep sprawl."""

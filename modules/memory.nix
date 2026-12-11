@@ -262,6 +262,8 @@ in
       CPUQuota = "200%";
       Nice = 10;
       OOMPolicy = "stop";
+      ManagedOOMMemoryPressure = "kill";
+      ManagedOOMMemoryPressureLimit = "75%";
       StandardOutput = "journal";
       StandardError = "journal";
       SyslogIdentifier = "supermemory";

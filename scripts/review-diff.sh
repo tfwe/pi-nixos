@@ -411,6 +411,13 @@ def _build_head_file_context(repo: Path, head: str, changed: list[str]) -> str:
     return "## Touched File Context (HEAD)\n" + "\n\n".join(sections)
 
 
+def _adr_ledger_rel_path(repo: Path) -> str:
+    """Return the active ADR ledger path matching _check_adr_numbering."""
+    if (repo / "docs" / "DECISIONS.md").is_file():
+        return "docs/DECISIONS.md"
+    return "ARCHITECTURE.md"
+
+
 def _build_review_prompt_and_adrs(
     repo: Path, base: str, head: str
 ) -> tuple[str, frozenset[str]]:
@@ -419,12 +426,13 @@ def _build_review_prompt_and_adrs(
     diff = _git(repo, "diff", f"{base}...{head}").stdout
     constitution_block, valid_adrs = _load_trusted_constitution(repo, base, changed)
     head_context_block = _build_head_file_context(repo, head, changed)
+    adr_ledger_rel = _adr_ledger_rel_path(repo)
 
     checklist = [
         "1. Cross-file consistency: Nix units/paths, structural/nix-eval tests (tests/test_structural_invariants.py, tests/test_nix_eval_invariants.py, scripts/nix-invariants.nix per ADR D-48), CI workflow, docs, and tests agree.",
         "2. Systemd & security boundaries: User/Group, UMask, ProtectSystem/ProtectHome/PrivateTmp, tmpfiles, ordering.",
         "3. SOPS Tier 1 hygiene: zero plaintext secrets, Tailscale/private IPs, MACs, or personal PII in tracked files.",
-        "4. ADR parity: durable architectural, security, custody, or cross-module contract changes have a monotonic D-NN ADR in docs/DECISIONS.md and a matching structural/nix-eval test (per ADR D-48; never demand raw scripts/check.sh grep ratchets). Minor doc, comment, or CI-hygiene fixes and pure bug-fix/tuning PRs with test ratchets do not require a new ADR.",
+        f"4. ADR parity: durable architectural, security, custody, or cross-module contract changes have a monotonic D-NN ADR in {adr_ledger_rel} and a matching structural/nix-eval test (per ADR D-48; never demand raw scripts/check.sh grep ratchets). Minor doc, comment, or CI-hygiene fixes and pure bug-fix/tuning PRs with test ratchets do not require a new ADR.",
         "5. Test coverage: unit/eval tests cover both pass and failure modes without weakening assertions.",
     ]
 
@@ -850,22 +858,21 @@ def _check_adr_numbering(
     repo: Path, base: str | None = None, head: str | None = None
 ) -> tuple[bool, str]:
     del head  # working-tree ledger checked against base for newly added rows
-    decisions = repo / "docs" / "DECISIONS.md"
+    rel_label = _adr_ledger_rel_path(repo)
+    ledger = repo / rel_label
     arch = repo / "ARCHITECTURE.md"
     row_num_re = re.compile(r"^\|\s*\*\*D-(\d+)\*\*\s*\|", re.MULTILINE)
-    if decisions.is_file():
-        if arch.is_file() and row_num_re.search(arch.read_text(encoding="utf-8")):
-            return (
-                False,
-                "ARCHITECTURE.md must not duplicate '| **D-NN** |' ledger rows once docs/DECISIONS.md exists",
-            )
-        ledger = decisions
-        rel_label = "docs/DECISIONS.md"
-    elif arch.is_file():
-        ledger = arch
-        rel_label = "ARCHITECTURE.md"
-    else:
+    if not ledger.is_file():
         return True, "SKIP adr-numbering (docs/DECISIONS.md and ARCHITECTURE.md absent)"
+    if (
+        rel_label == "docs/DECISIONS.md"
+        and arch.is_file()
+        and row_num_re.search(arch.read_text(encoding="utf-8"))
+    ):
+        return (
+            False,
+            "ARCHITECTURE.md must not duplicate '| **D-NN** |' ledger rows once docs/DECISIONS.md exists",
+        )
 
     text = ledger.read_text(encoding="utf-8")
     nums: list[int] = []
@@ -882,7 +889,7 @@ def _check_adr_numbering(
     if nums != expected:
         return False, f"ADR numbering in {rel_label} is not monotonic 1..{len(nums)}: got {nums}"
 
-    if base is not None and ledger == decisions:
+    if base is not None and rel_label == "docs/DECISIONS.md":
         found_base_ledger = False
         base_max = 0
         for ref_path in (f"{base}:docs/DECISIONS.md", f"{base}:ARCHITECTURE.md"):
