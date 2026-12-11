@@ -6,10 +6,12 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -529,6 +531,354 @@ class TestStagedCoderGpuOffloadFlow(unittest.TestCase):
         self.assertFalse(agy_log.exists())
         self.assertIn("ephemeral headless `hermes`", pr_body.read_text(encoding="utf-8"))
 
+
+
+class TestStagedCoderHardening(unittest.TestCase):
+    """Tests for NUL-delimited custody checks, SIGTERM rollback, and Stage 2 timeout."""
+
+    def _make_git_repo_and_stubs(
+        self,
+        root: Path,
+        *,
+        hermes_script: str,
+        agy_accept_script: str | None = None,
+    ) -> tuple[Path, Path, Path, dict[str, str]]:
+        git_env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("ARBITER_", "STAGED_", "STAGE2_"))
+        }
+        git_env.update(
+            {
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_AUTHOR_NAME": "Test User",
+                "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                "GIT_COMMITTER_NAME": "Test User",
+                "GIT_COMMITTER_EMAIL": "test@example.invalid",
+            }
+        )
+        origin_bare = root / "origin.git"
+        subprocess.run(  # noqa: S603
+            ["git", "init", "--bare", "-b", "main", str(origin_bare)],  # noqa: S607
+            check=True,
+            capture_output=True,
+            env=git_env,
+        )
+        repo = root / "repo"
+        subprocess.run(  # noqa: S603
+            ["git", "clone", str(origin_bare), str(repo)],  # noqa: S607
+            check=True,
+            capture_output=True,
+            env=git_env,
+        )
+        for key, val in (
+            ("user.name", "Test User"),
+            ("user.email", "test@example.invalid"),
+            ("commit.gpgsign", "false"),
+        ):
+            _run_git(repo, "config", key, val, env=git_env)
+        _run_git(repo, "checkout", "-B", "main", env=git_env)
+
+        (repo / "scripts" / "wsl").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REDACTOR_GATE_PATH, repo / "scripts" / "wsl" / "redactor_gate.py")
+        _write_exe(repo / "scripts" / "check.sh", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(repo / "scripts" / "review-diff.sh", "#!/usr/bin/env bash\nexit 0\n")
+        (repo / "scripts" / "review_diff.py").write_text("# gatekeeper\n", encoding="utf-8")
+        (repo / "notes.txt").write_text("hello\n", encoding="utf-8")
+        (repo / "ARCHITECTURE.md").write_text("# ARCH\n", encoding="utf-8")
+        (repo / "docs").mkdir(parents=True, exist_ok=True)
+        (repo / "docs" / "DECISIONS.md").write_text(
+            "| **D-71** | baseline | why | alt | enf |\n", encoding="utf-8"
+        )
+        (repo / "flake.lock").write_text(
+            json.dumps(
+                {
+                    "nodes": {
+                        "root": {"inputs": {"hermes-agent": "hermes-agent"}},
+                        "hermes-agent": {
+                            "locked": {
+                                "owner": "NousResearch",
+                                "repo": "hermes-agent",
+                                "rev": "0000000",
+                            }
+                        },
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        _run_git(repo, "add", "-A", env=git_env)
+        _run_git(repo, "commit", "-m", "init", env=git_env)
+        _run_git(repo, "push", "-u", "origin", "main", env=git_env)
+
+        plan_file = root / "plan.md"
+        plan_lines = ["# Plan"] + [f"- Step {idx}: edit" for idx in range(1, 13)]
+        plan_file.write_text("\n".join(plan_lines) + "\n", encoding="utf-8")
+
+        fake_bin = root / "fake_bin"
+        fake_bin.mkdir()
+        state_dir = root / "state"
+        state_dir.mkdir()
+        cache_dir = root / "cache"
+        cache_dir.mkdir()
+
+        agy_bin = fake_bin / "agy"
+        _write_exe(agy_bin, "#!/usr/bin/env bash\nexit 0\n")
+        agy_run = fake_bin / "agy-run"
+        _write_exe(
+            agy_run,
+            agy_accept_script
+            or (
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'printf "edited by agy\n" > agy-rescue.txt\n'
+            ),
+        )
+        _write_exe(fake_bin / "hermes", hermes_script)
+        _write_exe(
+            fake_bin / "nix",
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "develop" ] && [ "${2:-}" = "--command" ]; then shift 2; exec "$@"; fi\n'
+            "exit 0\n",
+        )
+        _write_exe(
+            fake_bin / "gh",
+            "#!/usr/bin/env bash\n"
+            'case "${1:-} ${2:-}" in\n'
+            '  "repo view") echo "tfwe/test-repo" ;;\n'
+            '  "pr list") exit 0 ;;\n'
+            '  "pr create") echo "https://github.com/tfwe/test-repo/pull/1000" ;;\n'
+            "esac\n",
+        )
+        _write_exe(fake_bin / "ss", "#!/usr/bin/env bash\nexit 0\n")
+
+        env = git_env.copy()
+        env.update(
+            {
+                "PATH": f"{fake_bin}:/nix/var/nix/profiles/default/bin:/usr/local/bin:{os.environ.get('PATH', '')}",
+                "STAGED_CODER_ENV_FILE": "/dev/null",
+                "STAGED_CODER_AGY_BIN": str(agy_bin),
+                "STAGED_CODER_AGY_RUN": str(agy_run),
+                "CACHE_DIR": str(cache_dir),
+            }
+        )
+        return repo, plan_file, state_dir, env
+
+    def test_nul_custody_check_catches_spaces_renames_and_review_diff_py(self) -> None:
+        script_text = STAGED_CODER_PATH.read_text(encoding="utf-8")
+        self.assertIn('"status", "--porcelain", "-z"', script_text)
+        self.assertIn("scripts/review_diff.py", script_text)
+
+        snap_fn = script_text[
+            script_text.index("snapshot_git_meta() {") : script_text.index(
+                'snapshot_git_meta > "$GIT_META_SNAPSHOT"'
+            )
+        ]
+        custody_fn = script_text[
+            script_text.index("assert_no_custody_touch() {") : script_text.index(
+                "# Helper: invoke ephemeral headless hermes"
+            )
+        ]
+        custody_helpers = snap_fn + "\n" + custody_fn
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            workdir = root / "work"
+            workdir.mkdir()
+            git_env = {
+                "PATH": os.environ.get("PATH", ""),
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_AUTHOR_NAME": "Test User",
+                "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                "GIT_COMMITTER_NAME": "Test User",
+                "GIT_COMMITTER_EMAIL": "test@example.invalid",
+            }
+            _run_git(repo, "init", "-b", "main", env=git_env)
+            for key, val in (("user.name", "Test User"), ("user.email", "test@example.invalid")):
+                _run_git(repo, "config", key, val, env=git_env)
+            (repo / "scripts").mkdir()
+            (repo / "scripts" / "check.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            (repo / "scripts" / "review_diff.py").write_text("# ok\n", encoding="utf-8")
+            (repo / "notes.txt").write_text("hi\n", encoding="utf-8")
+            _run_git(repo, "add", "-A", env=git_env)
+            _run_git(repo, "commit", "-m", "init", env=git_env)
+
+            def _run_custody() -> subprocess.CompletedProcess[str]:
+                harness = "\n".join(
+                    [
+                        "set -euo pipefail",
+                        f"REPO_DIR={shlex.quote(str(repo))}",
+                        f"WORKDIR={shlex.quote(str(workdir))}",
+                        f"REDACTOR_GATE={shlex.quote(str(REDACTOR_GATE_PATH))}",
+                        'GIT_META_SNAPSHOT="$WORKDIR/git_meta_before.sha256"',
+                        'BASE_HEAD="$(git -C "$REPO_DIR" rev-parse HEAD)"',
+                        'cd "$REPO_DIR"',
+                        custody_helpers,
+                        'snapshot_git_meta > "$GIT_META_SNAPSHOT"',
+                        "assert_no_custody_touch",
+                    ]
+                )
+                return subprocess.run(  # noqa: S603
+                    ["bash", "-c", harness],  # noqa: S607
+                    capture_output=True,
+                    text=True,
+                    env=git_env,
+                    check=False,
+                )
+
+            # Safe file with spaces passes
+            (repo / "docs").mkdir()
+            (repo / "docs" / "my notes.md").write_text("safe\n", encoding="utf-8")
+            proc_safe = _run_custody()
+            self.assertEqual(proc_safe.returncode, 0, proc_safe.stderr)
+            (repo / "docs" / "my notes.md").unlink()
+
+            # Protected untracked dir and staged path with spaces both fail closed
+            (repo / "secrets").mkdir()
+            (repo / "secrets" / "my secret.yaml").write_text("leak\n", encoding="utf-8")
+            proc_untracked_dir = _run_custody()
+            self.assertNotEqual(proc_untracked_dir.returncode, 0)
+            self.assertIn("secrets", proc_untracked_dir.stderr)
+
+            _run_git(repo, "add", "-A", env=git_env)
+            proc_space = _run_custody()
+            self.assertNotEqual(proc_space.returncode, 0)
+            self.assertIn("secrets/my secret.yaml", proc_space.stderr)
+            _run_git(repo, "reset", "--hard", "HEAD", env=git_env)
+            shutil.rmtree(repo / "secrets", ignore_errors=True)
+
+            # Rename into protected file fails closed
+            self.assertEqual(_run_git(repo, "mv", "-f", "notes.txt", "scripts/check.sh", env=git_env).returncode, 0)
+            proc_rename = _run_custody()
+            self.assertNotEqual(proc_rename.returncode, 0)
+            self.assertIn("scripts/check.sh", proc_rename.stderr)
+            _run_git(repo, "reset", "--hard", "HEAD", env=git_env)
+
+            # Direct touch of scripts/review_diff.py fails closed
+            (repo / "scripts" / "review_diff.py").write_text("# tampered\n", encoding="utf-8")
+            proc_py = _run_custody()
+            self.assertNotEqual(proc_py.returncode, 0)
+            self.assertIn("scripts/review_diff.py", proc_py.stderr)
+
+    def test_sigterm_triggers_cleanup_rollback_and_nonzero_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sentinel = root / "hermes_ready.flag"
+            hermes_script = "\n".join(
+                [
+                    "#!/usr/bin/env bash",
+                    "set -euo pipefail",
+                    'printf "dirty tracked\n" >> notes.txt',
+                    'printf "dirty untracked\n" > stray-untracked.txt',
+                    f"touch {shlex.quote(str(sentinel))}",
+                    "sleep 30",
+                ]
+            ) + "\n"
+            repo, plan_file, state_dir, env = self._make_git_repo_and_stubs(
+                root, hermes_script=hermes_script
+            )
+            with _MockArbiterServer(health_body=json.dumps({"gpu_busy": False})) as srv:
+                env["ARBITER_BASE_URL"] = srv.base_url
+                env["STAGE2_TIMEOUT_SECONDS"] = "60"
+                proc = subprocess.Popen(  # noqa: S603
+                    [  # noqa: S607
+                        "bash",
+                        str(STAGED_CODER_PATH),
+                        "--repo",
+                        str(repo),
+                        "--flake-dir",
+                        str(repo),
+                        "--branch",
+                        "feat/test-sigterm",
+                        "--title",
+                        "feat: test sigterm",
+                        "--task",
+                        "test sigterm rollback",
+                        "--plan-file",
+                        str(plan_file),
+                        "--state-dir",
+                        str(state_dir),
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env=env,
+                    start_new_session=True,
+                )
+                deadline = time.monotonic() + 15.0
+                while not sentinel.exists():
+                    if proc.poll() is not None:
+                        out, err = proc.communicate()
+                        self.fail(f"staged-coder exited early ({proc.returncode}): {out}\n{err}")
+                    if time.monotonic() > deadline:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                        self.fail("timed out waiting for fake hermes sentinel")
+                    time.sleep(0.1)
+
+                os.killpg(proc.pid, signal.SIGTERM)
+                out, err = proc.communicate(timeout=15)
+
+            self.assertNotEqual(proc.returncode, 0, out + err)
+            self.assertEqual(proc.returncode, 143, out + err)
+            self.assertEqual(
+                _run_git(repo, "status", "--porcelain", env=env).stdout.strip(),
+                "",
+            )
+            self.assertTrue((state_dir / "failed.patch").is_file())
+            self.assertIn("dirty tracked", (state_dir / "failed.patch").read_text(encoding="utf-8"))
+            self.assertTrue((state_dir / "failed-untracked.txt").is_file())
+            self.assertIn(
+                "stray-untracked.txt",
+                (state_dir / "failed-untracked.txt").read_text(encoding="utf-8"),
+            )
+            exit_rc = int((state_dir / "exit_code.txt").read_text(encoding="utf-8").strip())
+            self.assertNotEqual(exit_rc, 0)
+            self.assertEqual(exit_rc, 143)
+
+    def test_stage2_timeout_bounds_hermes_and_marks_stage2_bad(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            hermes_script = "#!/usr/bin/env bash\nsleep 15\n"
+            repo, plan_file, state_dir, env = self._make_git_repo_and_stubs(
+                root, hermes_script=hermes_script
+            )
+            with _MockArbiterServer(health_body=json.dumps({"gpu_busy": False})) as srv:
+                env["ARBITER_BASE_URL"] = srv.base_url
+                env["STAGE2_TIMEOUT_SECONDS"] = "2"
+                proc = subprocess.run(  # noqa: S603
+                    [  # noqa: S607
+                        "bash",
+                        str(STAGED_CODER_PATH),
+                        "--repo",
+                        str(repo),
+                        "--flake-dir",
+                        str(repo),
+                        "--branch",
+                        "feat/test-timeout",
+                        "--title",
+                        "feat: test timeout",
+                        "--task",
+                        "test stage2 timeout",
+                        "--plan-file",
+                        str(plan_file),
+                        "--state-dir",
+                        str(state_dir),
+                        "--max-retries",
+                        "1",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=30,
+                    check=False,
+                )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("Stage 2 timed out after 2s", proc.stdout)
+            self.assertEqual((state_dir / "stage.txt").read_text(encoding="utf-8").strip(), "done")
 
 if __name__ == "__main__":
     unittest.main()

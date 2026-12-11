@@ -13,17 +13,20 @@ scripts/wsl/ are rejected fail-closed (exit 126).
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import fcntl
 import importlib.util
 import json
 import os
+import posixpath
 import re
 import secrets
 import shlex
 import signal
 import subprocess  # noqa: S404
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -51,11 +54,30 @@ PROTECTED_PATCH_FILES = frozenset(
     {
         ".sops.yaml",
         "scripts/review-diff.sh",
+        "scripts/review_diff.py",
         "scripts/check.sh",
         "flake.nix",
         "flake.lock",
     }
 )
+MUTATING_GIT_VERBS = frozenset(
+    {"git-sync", "git-branch", "apply-patch", "git-commit", "git-push"}
+)
+_DISALLOWED_PATCH_MODE_RE = re.compile(
+    r"^(?:(?:new|old)(?: file)? mode (?:120000|160000)\b"
+    r"|index [0-9a-f]+\.\.[0-9a-f]+ (?:120000|160000)\b)"
+)
+_GIT_C_ESCAPES: dict[str, bytes] = {
+    '"': b'"',
+    "\\": b"\\",
+    "a": b"\a",
+    "b": b"\b",
+    "f": b"\f",
+    "n": b"\n",
+    "r": b"\r",
+    "t": b"\t",
+    "v": b"\v",
+}
 READ_DENIED_PREFIXES = ("secrets/", ".git/")
 READ_DENIED_SUFFIXES = (".age", ".key", ".pem")
 MAX_READ_LINES = 2000
@@ -162,21 +184,116 @@ def _validate_branch_name(branch: str) -> str:
     return branch
 
 
+def _unquote_git_path(raw: str) -> str:
+    if raw.startswith('"') or raw.endswith('"'):
+        if len(raw) < 2 or not (raw.startswith('"') and raw.endswith('"')):
+            raise DispatchRejectedError(f"malformed quoted patch path: {raw}")
+        inner = raw[1:-1]
+        buf = bytearray()
+        idx = 0
+        while idx < len(inner):
+            ch = inner[idx]
+            if ch != "\\":
+                buf.extend(ch.encode("utf-8"))
+                idx += 1
+                continue
+            idx += 1
+            if idx >= len(inner):
+                raise DispatchRejectedError(f"truncated escape in patch path: {raw}")
+            esc = inner[idx]
+            if esc in _GIT_C_ESCAPES:
+                buf.extend(_GIT_C_ESCAPES[esc])
+                idx += 1
+            elif (
+                esc in "01234567"
+                and idx + 2 < len(inner)
+                and all(c in "01234567" for c in inner[idx : idx + 3])
+            ):
+                val = int(inner[idx : idx + 3], 8)
+                if val > 255:
+                    raise DispatchRejectedError(f"invalid octal escape in patch path: {raw}")
+                buf.append(val)
+                idx += 3
+            else:
+                raise DispatchRejectedError(f"unsupported escape in patch path: {raw}")
+        try:
+            decoded = buf.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise DispatchRejectedError(f"invalid UTF-8 in quoted patch path: {raw}") from exc
+    else:
+        decoded = raw
+
+    if any(bad in decoded for bad in ("\x00", "\n", "\r", "\\")):
+        raise DispatchRejectedError(f"forbidden control or backslash char in patch path: {raw}")
+    return decoded
+
+
+def _parse_diff_git_tokens(line: str) -> tuple[str, str]:
+    rest = line[len("diff --git ") :].strip()
+    tokens: list[str] = []
+    idx = 0
+    n = len(rest)
+    while idx < n and len(tokens) < 2:
+        while idx < n and rest[idx] == " ":
+            idx += 1
+        if idx >= n:
+            break
+        if rest[idx] == '"':
+            start = idx
+            idx += 1
+            closed = False
+            while idx < n:
+                if rest[idx] == "\\":
+                    idx += 2
+                    continue
+                if rest[idx] == '"':
+                    idx += 1
+                    closed = True
+                    break
+                idx += 1
+            if not closed:
+                raise DispatchRejectedError(f"unclosed quoted token in diff --git header: {line}")
+            tokens.append(rest[start:idx])
+        else:
+            start = idx
+            while idx < n and rest[idx] != " ":
+                idx += 1
+            tokens.append(rest[start:idx])
+    if len(tokens) != 2:
+        raise DispatchRejectedError(f"malformed diff --git header: {line}")
+    return (tokens[0], tokens[1])
+
+
 def _extract_patch_paths(patch_text: str) -> list[str]:
     paths: list[str] = []
+
+    def _add_header_path(raw_token: str) -> None:
+        decoded = _unquote_git_path(raw_token)
+        if decoded == "/dev/null":
+            return
+        if decoded.startswith(("a/", "b/")):
+            paths.append(decoded[2:])
+        else:
+            paths.append(decoded)
+            if "/" in decoded:
+                paths.append(decoded.split("/", 1)[1])
+
     for line in patch_text.splitlines():
         if line.startswith(("+++ ", "--- ")):
             target = line[4:].split("\t", 1)[0].strip()
             if target == "/dev/null":
                 continue
-            if target.startswith(("a/", "b/")):
-                target = target[2:]
-            paths.append(target)
+            _add_header_path(target)
         elif line.startswith("diff --git "):
-            parts = line.split()
-            if len(parts) >= 4:
-                for p in (parts[2], parts[3]):
-                    paths.append(p[2:] if p.startswith(("a/", "b/")) else p)
+            src, dst = _parse_diff_git_tokens(line)
+            _add_header_path(src)
+            _add_header_path(dst)
+        elif line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+            for prefix in ("rename from ", "rename to ", "copy from ", "copy to "):
+                if line.startswith(prefix):
+                    raw_target = line[len(prefix) :].strip()
+                    paths.append(_unquote_git_path(raw_target))
+                    break
     return paths
 
 
@@ -184,24 +301,49 @@ def validate_patch_content(repo_root: Path, patch_text: str) -> list[str]:
     """Validate that a unified diff only touches allowed repo-relative paths."""
     if not patch_text.strip():
         raise DispatchRejectedError("empty patch rejected")
+    for line in patch_text.splitlines():
+        if _DISALLOWED_PATCH_MODE_RE.match(line):
+            raise DispatchRejectedError(f"symlink/gitlink mode rejected in patch: {line}")
+        if line.startswith(("GIT binary patch", "Binary files ")):
+            raise DispatchRejectedError(f"binary patch rejected: {line}")
     paths = _extract_patch_paths(patch_text)
     if not paths:
         raise DispatchRejectedError("no target file headers found in patch")
+    canonical_paths: list[str] = []
     for raw_path in paths:
         norm = raw_path.strip()
-        if norm.startswith("/") or ".." in Path(norm).parts:
-            raise DispatchRejectedError(f"unsafe patch path denied: {norm}")
-        if norm in PROTECTED_PATCH_FILES or any(
-            norm.startswith(prefix) for prefix in PROTECTED_PATCH_PREFIXES
+        if (
+            not norm
+            or norm.startswith("/")
+            or "\\" in norm
+            or "\x00" in norm
+            or "\n" in norm
+            or "\r" in norm
+            or ".." in norm.split("/")
         ):
-            raise DispatchRejectedError(f"protected patch target denied: {norm}")
-        _resolve_repo_relpath(repo_root, norm)
+            raise DispatchRejectedError(f"unsafe patch path denied: {raw_path}")
+        canonical = posixpath.normpath(norm)
+        if (
+            not canonical
+            or canonical == "."
+            or canonical.startswith("/")
+            or ".." in canonical.split("/")
+        ):
+            raise DispatchRejectedError(f"unsafe patch path denied: {raw_path}")
+        resolved = _resolve_repo_relpath(repo_root, canonical)
+        resolved_rel = resolved.relative_to(repo_root).as_posix()
+        for candidate in (canonical, resolved_rel):
+            if candidate in PROTECTED_PATCH_FILES or any(
+                candidate.startswith(prefix) for prefix in PROTECTED_PATCH_PREFIXES
+            ):
+                raise DispatchRejectedError(f"protected patch target denied: {candidate}")
+        canonical_paths.append(canonical)
     corruption = _load_redactor_gate().scan_diff_for_redactor_corruption(patch_text)
     if corruption:
         raise DispatchRejectedError(
             "redactor/truncation corruption detected: " + "; ".join(corruption[:5])
         )
-    return sorted(set(paths))
+    return sorted(set(canonical_paths))
 
 
 def _load_redactor_gate() -> Any:
@@ -292,20 +434,29 @@ def build_command(
             return (["nix", "develop", "--command", "pytest", "-q", "tests"], False)
         if len(args) != 1:
             raise DispatchRejectedError("pytest accepts at most one repo-relative path")
+        if args[0].startswith("-"):
+            raise DispatchRejectedError(f"leading-dash pytest argument denied: {args[0]}")
         resolved = _resolve_repo_relpath(repo_root, args[0])
         rel = str(resolved.relative_to(repo_root))
-        return (["nix", "develop", "--command", "pytest", "-q", rel], False)
+        if rel.startswith("-"):
+            raise DispatchRejectedError(f"leading-dash pytest path denied: {rel}")
+        return (["nix", "develop", "--command", "pytest", "-q", "--", rel], False)
 
     if verb == "py-compile":
         if not args:
             raise DispatchRejectedError("py-compile requires at least one repo-relative .py path")
-        rels: list[str] = []
+        rels = []
         for item in args:
+            if item.startswith("-"):
+                raise DispatchRejectedError(f"leading-dash py-compile argument denied: {item}")
             resolved = _resolve_repo_relpath(repo_root, item)
             if resolved.suffix != ".py":
                 raise DispatchRejectedError(f"py-compile only allows .py files: {item}")
-            rels.append(str(resolved.relative_to(repo_root)))
-        return (["python3", "-m", "py_compile", *rels], False)
+            rel = str(resolved.relative_to(repo_root))
+            if rel.startswith("-"):
+                raise DispatchRejectedError(f"leading-dash py-compile path denied: {rel}")
+            rels.append(rel)
+        return (["python3", "-m", "py_compile", "--", *rels], False)
 
     if verb == "git-sync":
         if args:
@@ -354,7 +505,7 @@ def build_command(
     if verb == "apply-patch":
         if args:
             raise DispatchRejectedError("apply-patch reads unified diff from stdin; takes no args")
-        return (["git", "apply", "--index", "--whitespace=nowarn", "-"], True)
+        return (["git", "apply", "-p1", "--index", "--whitespace=nowarn", "-"], True)
 
     if verb == "git-commit":
         if current_branch in PROTECTED_BRANCHES:
@@ -754,9 +905,8 @@ def get_pr_run_log(
     return (proc.returncode, tail, err_tail)
 
 
-def clean_repo_worktree(
-    repo_root: Path, *, state_root: Path | None = None
-) -> dict[str, Any]:
+@contextlib.contextmanager
+def _repo_mutation_lock(state_root: Path | None, verb: str) -> Iterator[None]:
     root = (state_root if state_root is not None else _staged_state_root()).resolve()
     jobs_dir = root / "jobs"
     root.mkdir(parents=True, exist_ok=True)
@@ -768,7 +918,7 @@ def clean_repo_worktree(
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise DispatchRejectedError(
-                "cannot git-clean while staged-run lock is held"
+                f"cannot {verb} while staged-run lock is held"
             ) from exc
 
         if active_meta_path.is_file():
@@ -782,9 +932,15 @@ def clean_repo_worktree(
                 active_exit = _read_optional_text(jobs_dir / active_id / "exit_code.txt")
                 if not active_exit:
                     raise DispatchRejectedError(
-                        f"cannot git-clean while staged-run is active: job_id={active_id} (pid={active_pid})"
+                        f"cannot {verb} while staged-run is active: job_id={active_id} (pid={active_pid})"
                     )
+        yield
 
+
+def clean_repo_worktree(
+    repo_root: Path, *, state_root: Path | None = None
+) -> dict[str, Any]:
+    with _repo_mutation_lock(state_root, "git-clean"):
         reset_proc = subprocess.run(  # noqa: S603
             ["git", "reset", "--hard", "HEAD"],  # noqa: S607
             cwd=repo_root,
@@ -913,6 +1069,22 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_REJECTED
         print(json.dumps(res, indent=2))
         return 0
+
+    verb = shlex.split(raw_command)[0]
+    if verb in MUTATING_GIT_VERBS:
+        try:
+            with _repo_mutation_lock(None, verb):
+                proc = subprocess.run(  # noqa: S603
+                    cmd,
+                    cwd=repo_root,
+                    input=stdin_payload,
+                    text=needs_stdin,
+                    check=False,
+                )
+        except DispatchRejectedError as exc:
+            print(f"hermes-wsl-dispatch: REJECTED: {exc}", file=sys.stderr)
+            return EXIT_REJECTED
+        return proc.returncode
 
     proc = subprocess.run(  # noqa: S603
         cmd,
