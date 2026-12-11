@@ -212,6 +212,15 @@ class CrossFileContractEvals(unittest.TestCase):
             'stage: "merge-conflict"',
             "conflicting files",
             "never retry or force-push",
+            "api.github.com",
+            "web_extract",
+            "not installed",
+            "Dirty/Conflicting PR Hard Stop",
+            'mergeable: "CONFLICTING"',
+            'mergeStateStatus: "DIRTY"',
+            "NEEDS-HUMAN",
+            "mergeStateStatus",
+            "headRefOid",
         ):
             self.assertIn(required, skill_text)
 
