@@ -351,7 +351,10 @@ class NixEvalInvariantsTest(unittest.TestCase):
             "file_read_max_chars: 20000",
             "max_bytes: 12000",
             "creation_nudge_interval: 0",
-            "max_tokens: 16384",
+            "context_length: 65536",
+            "max_tokens: 6144",
+            "preserve_thinking: false",
+            "threshold_tokens: 32000",
             "request_timeout_seconds: 120",
         ):
             assert required in hc, f"hermes-config.yaml missing {required!r}"
@@ -360,6 +363,10 @@ class NixEvalInvariantsTest(unittest.TestCase):
             "claim-gate-hook",
             "openai-main/gpt-6-luna",
             "claude-opus-5-5-medium",
+            "context_length: 131072",
+            "max_tokens: 16384",
+            "preserve_thinking: true",
+            "threshold_tokens: 55000",
         ):
             assert retired not in hc, f"retired setting {retired!r} in hermes-config.yaml"
 

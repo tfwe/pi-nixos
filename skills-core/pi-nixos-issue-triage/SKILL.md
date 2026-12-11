@@ -34,3 +34,4 @@ Use **only** these exact `wsl-run` verbs (anything else fails with `EXIT 126`):
 ## Hard Stopping Rules (ADR D-60 & Anti-Loop)
 - **Max 2 remediation loops per PR:** Never exceed 2 remediation cycles on the same PR; escalate to the owner if still failing.
 - **Stop immediately on:** `PASS` with green checks (report Draft PR ready for human review), Tier A `NEEDS-HUMAN` custody requirement, or **2 consecutive `EXIT 126` rejections** (report the exact stderr to the owner without retrying).
+- **Preflight Hard Stop:** If `staged-status` returns `status: "failed"` with `stage: "preflight"`, run `wsl-run staged-logs <job_id> 50` at most once and immediately escalate to the human owner with the exact error. Never fetch `scripts/wsl/staged-coder.sh` or `scripts/wsl/hermes-wsl-dispatch.py` (Tier A custody paths) and never attempt branch or API workarounds when preflight fails.
