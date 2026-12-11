@@ -221,6 +221,12 @@ class CrossFileContractEvals(unittest.TestCase):
             "NEEDS-HUMAN",
             "mergeStateStatus",
             "headRefOid",
+            "Never run `sudo` or inspect isolated service directories on the Pi",
+            "Never invoke `sudo` on the Pi",
+            "/var/lib/*",
+            "/var/lib/comms/",
+            "/var/lib/jobsearch/",
+            "D-42",
         ):
             self.assertIn(required, skill_text)
 
