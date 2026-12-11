@@ -10,7 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 MEMORY_NIX = REPO_ROOT / "modules" / "memory.nix"
 COMMS_NIX = REPO_ROOT / "modules" / "comms.nix"
 WATCHDOGS_NIX = REPO_ROOT / "modules" / "watchdogs.nix"
-ARCHITECTURE_MD = REPO_ROOT / "ARCHITECTURE.md"
+DECISIONS_MD = REPO_ROOT / "docs" / "DECISIONS.md"
 
 
 class ServiceUserIsolationTests(unittest.TestCase):
@@ -61,7 +61,7 @@ class ServiceUserIsolationTests(unittest.TestCase):
         )
 
     def test_architecture_documents_d42(self) -> None:
-        arch = ARCHITECTURE_MD.read_text(encoding="utf-8")
+        arch = DECISIONS_MD.read_text(encoding="utf-8")
         self.assertIn("| **D-42** |", arch)
 
 

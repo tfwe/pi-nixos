@@ -107,6 +107,7 @@ class TestP2DriftAndHygieneD46(unittest.TestCase):
     def test_provenance_and_d46_documented(self) -> None:
         contrib = (REPO_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
         arch = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+        decisions = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
 
         self.assertIn("## Repository Provenance & Issue Numbering", contrib)
         self.assertIn("#89", contrib)
@@ -114,7 +115,7 @@ class TestP2DriftAndHygieneD46(unittest.TestCase):
         self.assertIn("#107", contrib)
         self.assertIn("hooks.autoPush", contrib)
 
-        self.assertIn("| **D-46** |", arch)
+        self.assertIn("| **D-46** |", decisions)
         self.assertNotIn("private GitHub repo (pi-nixos)", arch)
 
 

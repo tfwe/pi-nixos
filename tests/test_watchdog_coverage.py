@@ -3,7 +3,7 @@
 Verifies that ``modules/watchdogs.nix`` closes the four ``hermes-watchdog``
 coverage gaps (recurring timer liveness, HTTP health probes, disk headroom,
 and a loud ``watchdog-alert`` credential fallback) and that
-``ARCHITECTURE.md`` records D-69. Runs cleanly under both ``pytest`` and
+``docs/DECISIONS.md`` records D-69. Runs cleanly under both ``pytest`` and
 ``python3 -m unittest discover``.
 """
 
@@ -15,7 +15,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 WATCHDOGS = (REPO_ROOT / "modules" / "watchdogs.nix").read_text(encoding="utf-8")
-ARCHITECTURE = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+DECISIONS = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
 
 # watchdog-alert script body: from the writeShellScriptBin opening to the
 # end of the surrounding let-block.
@@ -103,7 +103,7 @@ class WatchdogDiskHeadroomTests(unittest.TestCase):
 
 class ArchitectureAdrTests(unittest.TestCase):
     def test_d69_row_present(self):
-        self.assertIn("| **D-69** |", ARCHITECTURE)
+        self.assertIn("| **D-69** |", DECISIONS)
 
 
 if __name__ == "__main__":

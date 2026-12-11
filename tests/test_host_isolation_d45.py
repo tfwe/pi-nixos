@@ -48,7 +48,7 @@ class TestHostIsolationD45(unittest.TestCase):
     def test_photoprism_tailnet_bind_and_security_sudo_doc(self) -> None:
         comms = (REPO_ROOT / "modules" / "comms.nix").read_text(encoding="utf-8")
         sec = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
-        arch = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+        arch = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
 
         self.assertNotIn('address = "0.0.0.0";', comms)
         self.assertIn('sops.templates."photoprism.env"', comms)

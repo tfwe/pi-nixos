@@ -99,7 +99,7 @@ with ZERO hardware exemptions. `PrivateDevices = true` is strictly required
    `tests/test_service_user_isolation.py` / `tests/test_nix_eval_invariants.py`
    to assert live `assert_digest_board_service_parity` against composed
    `nixosConfigurations.pi.config`.
-5. Record the new ADR in `ARCHITECTURE.md` and deploy from the WSL2 PC via
+5. Record the new ADR in `docs/DECISIONS.md` and deploy from the WSL2 PC via
    `nixos-rebuild test` then `nixos-rebuild switch`.
 
 ## 7. Rejected alternatives

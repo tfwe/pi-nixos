@@ -6,7 +6,8 @@
 
 | If you need to... | Read / Run |
 | :--- | :--- |
-| Understand *why* a choice was made or what was rejected | `ARCHITECTURE.md` |
+| Understand system topology, design philosophy, and active constitutional invariants | `ARCHITECTURE.md` |
+| Understand *why* a choice was made, rejected alternatives, or append a new ADR | `docs/DECISIONS.md` |
 | Deploy, rollback, or edit encrypted secrets | `OPERATIONS.md` |
 | Verify any change before commit or deploy | `./scripts/check.sh` |
 | Run automated PR diff review, prompt generator, or semantic reviewer | `./scripts/review-diff.sh` (`--print-review-prompt` / `--semantic` / `--format json` / `--emit-remediation`) |
@@ -69,7 +70,7 @@ nix develop --command nixos-rebuild switch \
 
 - **1 issue = 1 change:** Scope each edit/deploy to a single GitHub issue (`Fixes #N`). Never bundle unrelated services.
 - **Test risky changes first:** Use `nixos-rebuild test` before `switch` for anything touching mounts, firewall, Tailscale, or SSH.
-- **Ratchet every gotcha:** When you hit a real failure mode, add 1 row to `ARCHITECTURE.md` (ADRs) and 1 assertion to `scripts/check.sh` in the same commit.
+- **Ratchet every gotcha:** When you hit a real failure mode, add a mechanical test/assertion ratchet (`tests/` / `scripts/check.sh`) in the same commit, and append 1 concise ADR row (`<= 900` chars) to `docs/DECISIONS.md` whenever changing an architectural, security, custody, or cross-module contract.
 - **PR verification task lists:** Include a GitHub Markdown task list (`- [x]` / `- [ ]`) under `## Verification` in every PR body (and under `## Acceptance Criteria` in tracking issues) so GitHub tracks task completion natively.
 - **Fresh-context semantic review:** Before opening or merging a PR, run an independent fresh-context review of `git diff main` (cross-file consistency, systemd ordering/tmpfiles, SOPS Tier 1 hygiene, ADR parity, and test coverage) rather than relying solely on the author turn.
 

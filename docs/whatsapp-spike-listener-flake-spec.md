@@ -120,7 +120,7 @@ PR B handoff (human WSL2 steps):
    `modules/comms.nix`, and move `whatsapp-spike-listener` out of
    `check_if_staged` into the active unit loop in `modules/watchdogs.nix`.
 3. Add the live parity test in `tests/test_nix_eval_invariants.py`, record
-   ADR D-66 in `ARCHITECTURE.md`, and deploy via `nixos-rebuild test` then
+   ADR D-66 in `docs/DECISIONS.md`, and deploy via `nixos-rebuild test` then
    `nixos-rebuild switch`.
 
 ## 7. Rejected alternatives

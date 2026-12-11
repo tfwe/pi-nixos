@@ -676,6 +676,7 @@ class TestWslDispatch(unittest.TestCase):
             "GIT_CONFIG_GLOBAL=/dev/null",
             "git_meta_before.sha256",
             "core.hooksPath=/dev/null",
+            "git show origin/main:docs/DECISIONS.md",
             "git show origin/main:ARCHITECTURE.md",
             "Latest ADR on origin/main:",
             "file_read_max_chars: 16000",

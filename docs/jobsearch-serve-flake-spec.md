@@ -104,7 +104,7 @@ with ZERO hardware exemptions. `PrivateDevices = true` is strictly required
    `modules/comms.nix`, and move `jobsearch-serve` out of `check_if_staged`
    into the active unit loop in `modules/watchdogs.nix`.
 3. Add the live parity test in `tests/test_nix_eval_invariants.py`, record
-   ADR D-61 in `ARCHITECTURE.md`, and deploy via `nixos-rebuild test` then
+   ADR D-61 in `docs/DECISIONS.md`, and deploy via `nixos-rebuild test` then
    `nixos-rebuild switch`.
 
 ## 7. Rejected alternatives

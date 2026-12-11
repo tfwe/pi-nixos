@@ -43,7 +43,12 @@ def _init_temp_repo(root: Path) -> None:
     _git(root, "config", "user.email", "test@example.invalid")
 
     (root / "ARCHITECTURE.md").write_text(
-        "# ARCH\n\n| ID | Decision |\n| :--- | :--- |\n| **D-01** | One |\n| **D-02** | Two |\n",
+        "# ARCH\n\nCompact living constitution.\n",
+        encoding="utf-8",
+    )
+    (root / "docs").mkdir(parents=True, exist_ok=True)
+    (root / "docs" / "DECISIONS.md").write_text(
+        "# DECISIONS\n\n| ID | Decision |\n| :--- | :--- |\n| **D-01** | One |\n| **D-02** | Two |\n",
         encoding="utf-8",
     )
     (root / "scripts").mkdir(parents=True, exist_ok=True)
@@ -92,26 +97,55 @@ class ReviewDiffTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             _init_temp_repo(repo)
-            (repo / "ARCHITECTURE.md").write_text(
-                "# ARCH\n\n| **D-01** | One |\n| **D-03** | Three |\n",
+            (repo / "docs" / "DECISIONS.md").write_text(
+                "# DECISIONS\n\n| **D-01** | One |\n| **D-03** | Three |\n",
                 encoding="utf-8",
             )
-            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "add", "docs/DECISIONS.md")
             _git(repo, "commit", "-m", "bad adr gap")
 
             proc = self._run_review("--repo", str(repo), "--base", "main", "--head", "HEAD")
             self.assertEqual(proc.returncode, 1)
             self.assertIn("FAIL adr-numbering", proc.stdout)
 
-            (repo / "ARCHITECTURE.md").write_text(
-                "# ARCH\n\n| **D-01** | One |\n| **D-01** | Dup |\n",
+            (repo / "docs" / "DECISIONS.md").write_text(
+                "# DECISIONS\n\n| **D-01** | One |\n| **D-01** | Dup |\n",
                 encoding="utf-8",
             )
-            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "add", "docs/DECISIONS.md")
             _git(repo, "commit", "-m", "bad adr dup")
             proc2 = self._run_review("--repo", str(repo), "--base", "main", "--head", "HEAD")
             self.assertEqual(proc2.returncode, 1)
             self.assertIn("FAIL adr-numbering", proc2.stdout)
+
+    def test_new_adr_row_length_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            _git(repo, "checkout", "main")
+            long_existing = "| **D-02** | " + ("E" * 950) + " | Why | Alt | Enf |\n"
+            (repo / "docs" / "DECISIONS.md").write_text(
+                "# DECISIONS\n\n| **D-01** | One | Why | Alt | Enf |\n" + long_existing,
+                encoding="utf-8",
+            )
+            _git(repo, "add", "docs/DECISIONS.md")
+            _git(repo, "commit", "-m", "existing long D-02")
+
+            _git(repo, "checkout", "-B", "feat/test")
+            (repo / "README.md").write_text("ok\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "existing long row passes")
+            proc_ok = self._run_review("--repo", str(repo), "--base", "main", "--head", "HEAD")
+            self.assertEqual(proc_ok.returncode, 0, proc_ok.stdout + proc_ok.stderr)
+
+            with (repo / "docs" / "DECISIONS.md").open("a", encoding="utf-8") as fh:
+                fh.write("| **D-03** | " + ("N" * 950) + " | Why | Alt | Enf |\n")
+            _git(repo, "add", "docs/DECISIONS.md")
+            _git(repo, "commit", "-m", "oversized new D-03")
+            proc_fail = self._run_review("--repo", str(repo), "--base", "main", "--head", "HEAD")
+            self.assertEqual(proc_fail.returncode, 1)
+            self.assertIn("FAIL adr-numbering", proc_fail.stdout)
+            self.assertIn("D-03", proc_fail.stdout)
 
     def test_systemd_unit_requires_check_sh_coverage(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -856,6 +890,37 @@ def _write_five_col_architecture(
     (repo / "ARCHITECTURE.md").write_text("\n".join(lines), encoding="utf-8")
 
 
+def _write_split_constitution(
+    repo: Path,
+    rows: list[tuple[str, str, str, str, str]],
+    *,
+    arch_note: str = "Compact living constitution.",
+    cut_line: str = "- **Cut permanently (do not reintroduce):** `writer-route-gate`, `sync.sh`",
+) -> None:
+    arch_lines = [
+        "# ARCHITECTURE.md",
+        "",
+        arch_note,
+        "",
+        "## 4. Target Scope: Keep vs. Cut (Stages 1-3)",
+        "",
+        cut_line,
+        "",
+    ]
+    (repo / "ARCHITECTURE.md").write_text("\n".join(arch_lines), encoding="utf-8")
+
+    dec_lines = [
+        "# DECISIONS.md",
+        "",
+        "| ID | Decision | Why | Rejected Alternative(s) | Enforcement |",
+        "| :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for adr_id, decision, why, rejected, enforcement in rows:
+        dec_lines.append(f"| **{adr_id}** | {decision} | {why} | {rejected} | {enforcement} |")
+    (repo / "docs").mkdir(parents=True, exist_ok=True)
+    (repo / "docs" / "DECISIONS.md").write_text("\n".join(dec_lines) + "\n", encoding="utf-8")
+
+
 class ConstitutionGatekeeperTests(unittest.TestCase):
     """Offline tests for base-ref Constitution Gatekeeper, ADR filtering, and Tier A/B escalation."""
 
@@ -943,27 +1008,29 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             repo = Path(tmp)
             _init_temp_repo(repo)
             _git(repo, "checkout", "main")
-            _write_five_col_architecture(
+            _write_split_constitution(
                 repo,
                 [
                     ("D-01", "BASE_SENTINEL_RULE", "Reason", "BASE_REJECTED_OPT", "check.sh"),
                     ("D-02", "Mainline kernel", "Cache", "nixos-hardware", "check.sh"),
                 ],
+                arch_note="BASE_ARCH_BODY_MARKER",
                 cut_line="- **Cut permanently (do not reintroduce):** `BASE_CUT_SENTINEL`",
             )
-            _git(repo, "add", "ARCHITECTURE.md")
-            _git(repo, "commit", "-m", "five-col constitution on main")
+            _git(repo, "add", "ARCHITECTURE.md", "docs/DECISIONS.md")
+            _git(repo, "commit", "-m", "split constitution on main")
 
             _git(repo, "checkout", "-B", "feat/test")
-            _write_five_col_architecture(
+            _write_split_constitution(
                 repo,
                 [("D-01", "POISONED_BRANCH_RULE", "Reason", "POISONED_REJECTED", "check.sh")],
+                arch_note="POISONED_ARCH_BODY",
                 cut_line="- **Cut permanently (do not reintroduce):** `POISONED_CUT`",
             )
-            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "add", "ARCHITECTURE.md", "docs/DECISIONS.md")
             _git(repo, "commit", "-m", "mutate constitution on feature branch")
-            # Also mutate uncommitted working tree
             (repo / "ARCHITECTURE.md").write_text("UNCOMMITTED_POISON_TREE\n", encoding="utf-8")
+            (repo / "docs" / "DECISIONS.md").write_text("UNCOMMITTED_POISON_DECISIONS\n", encoding="utf-8")
 
             proc = self._run_review(
                 "--repo", str(repo), "--base", "main", "--head", "HEAD", "--print-review-prompt"
@@ -973,11 +1040,14 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             const_start = prompt.index("## Base-Branch Constitution (main:ARCHITECTURE.md)")
             const_end = prompt.index("## Changed Files")
             const_section = prompt[const_start:const_end]
+            self.assertIn("BASE_ARCH_BODY_MARKER", const_section)
             self.assertIn("BASE_SENTINEL_RULE", const_section)
             self.assertIn("BASE_CUT_SENTINEL", const_section)
+            self.assertNotIn("POISONED_ARCH_BODY", const_section)
             self.assertNotIn("POISONED_BRANCH_RULE", const_section)
             self.assertNotIn("POISONED_CUT", const_section)
             self.assertNotIn("UNCOMMITTED_POISON_TREE", const_section)
+            self.assertNotIn("UNCOMMITTED_POISON_DECISIONS", const_section)
 
     def test_constitution_compact_budget_and_path_routing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -994,7 +1064,7 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
                     "modules/special_mod.nix",
                 ),
             ]
-            for idx in range(11, 75):
+            for idx in range(11, 74):
                 rows.append(
                     (
                         f"D-{idx:02d}",
@@ -1004,9 +1074,18 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
                         "check.sh",
                     )
                 )
-            _write_five_col_architecture(repo, rows)
-            _git(repo, "add", "ARCHITECTURE.md")
-            _git(repo, "commit", "-m", "large constitution")
+            rows.append(
+                (
+                    "D-74",
+                    "Recent rule for modules/special_mod.nix RECENT_D74_MARKER",
+                    "Why",
+                    "RECENT_D74_REJ",
+                    "modules/special_mod.nix",
+                )
+            )
+            _write_split_constitution(repo, rows)
+            _git(repo, "add", "ARCHITECTURE.md", "docs/DECISIONS.md")
+            _git(repo, "commit", "-m", "large split constitution")
 
             _git(repo, "checkout", "-B", "feat/test")
             (repo / "modules" / "special_mod.nix").write_text("{ }: {}\n", encoding="utf-8")
@@ -1024,22 +1103,85 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             self.assertLessEqual(len(const_section), 20_000)
             self.assertIn("CORE_TAIL_MARKER", const_section)
             self.assertIn("ROUTED_TAIL_MARKER", const_section)
+            self.assertIn("RECENT_D74_MARKER", const_section)
+            self.assertNotIn("### Other ADRs (Compact)", const_section)
             self.assertNotIn("UNREL_TAIL_11", const_section)
             self.assertNotIn("UNREL_REJ_11", const_section)
+            self.assertNotIn("constitution truncated to budget", const_section)
+
+    def test_constitution_base_fallback_when_decisions_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            _git(repo, "checkout", "main")
+            _git(repo, "rm", "-f", "docs/DECISIONS.md")
+            rows: list[tuple[str, str, str, str, str]] = [
+                ("D-01", "Legacy core rule LEGACY_CORE_MARKER", "Why", "Alt", "check.sh"),
+                ("D-10", "Legacy routed modules/special_mod.nix LEGACY_ROUTED_MARKER", "Why", "Alt", "modules/special_mod.nix"),
+            ]
+            for idx in range(11, 71):
+                rows.append((f"D-{idx:02d}", f"Unrelated legacy ADR {idx}", "Why", "Alt", "check.sh"))
+            _write_five_col_architecture(
+                repo,
+                rows,
+                cut_line="- **Cut permanently (do not reintroduce):** `LEGACY_CUT_MARKER`",
+            )
+            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "commit", "-m", "legacy pre-split main")
+
+            _git(repo, "checkout", "-B", "feat/test")
+            (repo / "modules" / "special_mod.nix").write_text("{ }: {}\n", encoding="utf-8")
+            _git(repo, "add", "modules/special_mod.nix")
+            _git(repo, "commit", "-m", "touch special module")
+
+            prompt_proc = self._run_review(
+                "--repo", str(repo), "--base", "main", "--head", "HEAD", "--print-review-prompt"
+            )
+            self.assertEqual(prompt_proc.returncode, 0, prompt_proc.stderr)
+            prompt = prompt_proc.stdout
+            const_start = prompt.index("## Base-Branch Constitution (main:ARCHITECTURE.md)")
+            const_end = prompt.index("## Changed Files")
+            const_section = prompt[const_start:const_end]
+            self.assertIn("LEGACY_CORE_MARKER", const_section)
+            self.assertIn("LEGACY_ROUTED_MARKER", const_section)
+            self.assertIn("LEGACY_CUT_MARKER", const_section)
+            self.assertNotIn("### Other ADRs (Compact)", const_section)
+
+            mock_d50 = json.dumps(
+                {
+                    "verdict": "VIOLATION",
+                    "summary": "Violates D-50.",
+                    "findings": [
+                        {
+                            "file": "modules/special_mod.nix",
+                            "line": 1,
+                            "severity": "error",
+                            "adr_id": "D-50",
+                            "confidence": "high",
+                            "message": "Violates D-50",
+                            "remediation": "Fix D-50",
+                        }
+                    ],
+                }
+            )
+            proc, _ = self._run_with_mock_server(repo, mock_d50, extra_args=("--format", "json"))
+            self.assertEqual(proc.returncode, 1)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["findings"][0]["adr_id"], "D-50")
 
     def test_semantic_violation_cites_adr_and_writes_remediation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             _init_temp_repo(repo)
             _git(repo, "checkout", "main")
-            _write_five_col_architecture(
+            _write_split_constitution(
                 repo,
                 [
                     ("D-01", "Remote builds", "RAM", "Native builds", "check.sh"),
                     ("D-02", "Cached mainline kernel", "Cache", "nixos-hardware", "check.sh"),
                 ],
             )
-            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "add", "ARCHITECTURE.md", "docs/DECISIONS.md")
             _git(repo, "commit", "-m", "five-col arch")
 
             _git(repo, "checkout", "-B", "feat/test")
@@ -1089,11 +1231,14 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             repo = Path(tmp)
             _init_temp_repo(repo)
             _git(repo, "checkout", "main")
-            _write_five_col_architecture(
+            _write_split_constitution(
                 repo,
-                [("D-01", "Remote builds", "RAM", "Native builds", "check.sh")],
+                [
+                    ("D-01", "Remote builds", "RAM", "Native builds", "check.sh"),
+                    ("D-25", "Non-core ledger rule", "Why", "Alt", "other.nix"),
+                ],
             )
-            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "add", "ARCHITECTURE.md", "docs/DECISIONS.md")
             _git(repo, "commit", "-m", "five-col arch")
 
             _git(repo, "checkout", "-B", "feat/test")
@@ -1221,9 +1366,9 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             repo = Path(tmp)
             _init_temp_repo(repo)
             with (repo / "ARCHITECTURE.md").open("a", encoding="utf-8") as fh:
-                fh.write("| **D-03** | Three |\n")
+                fh.write("Additional note.\n")
             _git(repo, "add", "ARCHITECTURE.md")
-            _git(repo, "commit", "-m", "append ADR")
+            _git(repo, "commit", "-m", "append constitution note")
 
             proc, _ = self._run_with_mock_server(repo, pass_mock, extra_args=("--format", "json"))
             self.assertEqual(proc.returncode, 0)
@@ -1235,16 +1380,35 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
                 [{"path": "ARCHITECTURE.md", "tier": "B", "classification": "constitution-amendment"}],
             )
 
+        # 2b. Tier B docs/DECISIONS.md +-only append -> constitution-amendment (informational PASS)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            with (repo / "docs" / "DECISIONS.md").open("a", encoding="utf-8") as fh:
+                fh.write("| **D-03** | Three |\n")
+            _git(repo, "add", "docs/DECISIONS.md")
+            _git(repo, "commit", "-m", "append ADR")
+
+            proc, _ = self._run_with_mock_server(repo, pass_mock, extra_args=("--format", "json"))
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "PASS")
+            self.assertFalse(data["needs_human"])
+            self.assertEqual(
+                data["protected_paths"],
+                [{"path": "docs/DECISIONS.md", "tier": "B", "classification": "constitution-amendment"}],
+            )
+
         # 3. Tier B ARCHITECTURE.md - line edit -> constitution-mutation
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             _init_temp_repo(repo)
             (repo / "ARCHITECTURE.md").write_text(
-                "# ARCH\n\n| ID | Decision |\n| :--- | :--- |\n| **D-01** | Mutated |\n| **D-02** | Two |\n",
+                "# ARCH\n\nMutated living constitution.\n",
                 encoding="utf-8",
             )
             _git(repo, "add", "ARCHITECTURE.md")
-            _git(repo, "commit", "-m", "mutate ADR")
+            _git(repo, "commit", "-m", "mutate constitution")
 
             proc, _ = self._run_with_mock_server(repo, pass_mock, extra_args=("--format", "json"))
             self.assertEqual(proc.returncode, 2)
@@ -1253,6 +1417,26 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             self.assertEqual(
                 data["protected_paths"],
                 [{"path": "ARCHITECTURE.md", "tier": "B", "classification": "constitution-mutation"}],
+            )
+
+        # 3b. Tier B docs/DECISIONS.md - line edit -> constitution-mutation
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "docs" / "DECISIONS.md").write_text(
+                "# DECISIONS\n\n| ID | Decision |\n| :--- | :--- |\n| **D-01** | Mutated |\n| **D-02** | Two |\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "docs/DECISIONS.md")
+            _git(repo, "commit", "-m", "mutate ADR")
+
+            proc, _ = self._run_with_mock_server(repo, pass_mock, extra_args=("--format", "json"))
+            self.assertEqual(proc.returncode, 2)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "NEEDS-HUMAN")
+            self.assertEqual(
+                data["protected_paths"],
+                [{"path": "docs/DECISIONS.md", "tier": "B", "classification": "constitution-mutation"}],
             )
 
         # 4. Tier B scripts/nix-invariants.nix +-only -> invariant-addition, - line -> invariant-weakening
@@ -1310,11 +1494,11 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             repo = Path(tmp)
             _init_temp_repo(repo)
             _git(repo, "checkout", "main")
-            _write_five_col_architecture(
+            _write_split_constitution(
                 repo,
                 [("D-01", "Remote builds", "RAM", "Native builds", "check.sh")],
             )
-            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "add", "ARCHITECTURE.md", "docs/DECISIONS.md")
             _git(repo, "commit", "-m", "five-col arch")
 
             _git(repo, "checkout", "-B", "feat/test")
@@ -1395,7 +1579,9 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             prompt = proc.stdout
             self.assertIn("ADR D-48", prompt)
             self.assertIn("tests/test_structural_invariants.py", prompt)
-            self.assertIn("Minor doc, comment, or CI-hygiene fixes do not require a new ADR", prompt)
+            self.assertIn("docs/DECISIONS.md", prompt)
+            self.assertIn("bug-fix/tuning", prompt)
+            self.assertIn("Minor doc, comment, or CI-hygiene fixes", prompt)
             self.assertNotIn("a check.sh ratchet", prompt)
 
 

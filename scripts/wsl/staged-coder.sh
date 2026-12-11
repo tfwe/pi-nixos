@@ -620,12 +620,18 @@ if [ -n "$PLAN_FILE" ] && [ -f "$PLAN_FILE" ]; then
 else
   echo "==> [Stage 1/4] Planning with Neon (${AGY_PLAN_MODEL}, read-only --mode plan --yes)..."
   LATEST_ADR_LINE=""
-  ADR_SOURCE="$(git show origin/main:ARCHITECTURE.md 2>/dev/null || { [ -r "$REPO_DIR/ARCHITECTURE.md" ] && cat "$REPO_DIR/ARCHITECTURE.md"; } || true)"
+  ADR_SOURCE="$(
+    git show origin/main:docs/DECISIONS.md 2>/dev/null \
+      || git show origin/main:ARCHITECTURE.md 2>/dev/null \
+      || { [ -r "$REPO_DIR/docs/DECISIONS.md" ] && cat "$REPO_DIR/docs/DECISIONS.md"; } \
+      || { [ -r "$REPO_DIR/ARCHITECTURE.md" ] && cat "$REPO_DIR/ARCHITECTURE.md"; } \
+      || true
+  )"
   if [ -n "$ADR_SOURCE" ]; then
     LATEST_ADR_NUM="$(printf '%s\n' "$ADR_SOURCE" | grep -E '^\| \*\*D-[0-9]+\*\*' | sed -E 's/^\| \*\*D-([0-9]+)\*\*.*/\1/' | sort -n | tail -n 1 || true)"
     if [ -n "$LATEST_ADR_NUM" ]; then
       NEXT_ADR_NUM="$((10#$LATEST_ADR_NUM + 1))"
-      LATEST_ADR_LINE="Latest ADR on origin/main: D-${LATEST_ADR_NUM}; if this PR adds a new ADR, use D-${NEXT_ADR_NUM}."
+      LATEST_ADR_LINE="Latest ADR on origin/main: D-${LATEST_ADR_NUM}; if this PR introduces a durable architectural, security, or custody decision, append D-${NEXT_ADR_NUM} to docs/DECISIONS.md."
     fi
   fi
   PLAN_PROMPT="$WORKDIR/plan_prompt.txt"
@@ -635,7 +641,7 @@ Read ONLY the relevant repository files and output a compact, self-contained Mar
 
 Hard rules:
 - PR-only: zero live nixos-rebuild switch, zero edits to secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh.
-- Keep scope strictly minimal and faithful to ARCHITECTURE.md and docs/app-flake-contract.md (if present).
+- Keep scope strictly minimal and faithful to ARCHITECTURE.md and docs/app-flake-contract.md (if present); append durable architectural/security/custody ADRs to docs/DECISIONS.md.
 - Give exact file paths, exact symbols/blocks to add or replace, and exact snippets so the local worker does NOT need to explore unrelated files.
 - Do NOT edit any files yourself in this planning stage.
 

@@ -12,11 +12,11 @@ Rather than maintaining a fragile pet server by hand, the entire OS, every servi
 
 ### Top 5 ADRs to Read First
 
-1. **[D-02](ARCHITECTURE.md) — Cached mainline kernel & remote WSL2 builds:** Why `nixos-hardware` is intentionally omitted so the Pi boots headless from 100% `cache.nixos.org` binaries without multi-hour QEMU compiles.
-2. **[D-04](ARCHITECTURE.md) — Immutable OS core vs. Git-backed mutable skills:** How NixOS locks down `config.yaml`, `SOUL.md` (`<= 100` lines), and `skills-core/` while isolating agent-authored skills in a revertible Git repo.
-3. **[D-41](ARCHITECTURE.md) — Unprivileged WSL2 `hermes-runner` ForceCommand boundary:** How `wsl-run` replaces interactive SSH as `carlo` with a root-owned Python allowlist (`shell=False`) and zero access to SOPS keys, `gh` auth, or `sudo`.
-4. **[D-42](ARCHITECTURE.md) — Dedicated service-user isolation off `carlo`:** How background daemons and timers are split onto `aimem`, `comms`, and `jobsearch` with `ProtectHome=true` so no daemon shares the admin UID.
-5. **[D-43](ARCHITECTURE.md) — Explicit `tailscale0` TCP allowlist & `--netfilter-mode=nodivert`:** How per-port tailnet firewalling, tailnet-IP SOPS binds, and static `photoprism` `0770` storage replace blanket `trustedInterfaces` and `0.0.0.0` binds.
+1. **[D-02](docs/DECISIONS.md) — Cached mainline kernel & remote WSL2 builds:** Why `nixos-hardware` is intentionally omitted so the Pi boots headless from 100% `cache.nixos.org` binaries without multi-hour QEMU compiles.
+2. **[D-04](docs/DECISIONS.md) — Immutable OS core vs. Git-backed mutable skills:** How NixOS locks down `config.yaml`, `SOUL.md` (`<= 100` lines), and `skills-core/` while isolating agent-authored skills in a revertible Git repo.
+3. **[D-41](docs/DECISIONS.md) — Unprivileged WSL2 `hermes-runner` ForceCommand boundary:** How `wsl-run` replaces interactive SSH as `carlo` with a root-owned Python allowlist (`shell=False`) and zero access to SOPS keys, `gh` auth, or `sudo`.
+4. **[D-42](docs/DECISIONS.md) — Dedicated service-user isolation off `carlo`:** How background daemons and timers are split onto `aimem`, `comms`, and `jobsearch` with `ProtectHome=true` so no daemon shares the admin UID.
+5. **[D-43](docs/DECISIONS.md) — Explicit `tailscale0` TCP allowlist & `--netfilter-mode=nodivert`:** How per-port tailnet firewalling, tailnet-IP SOPS binds, and static `photoprism` `0770` storage replace blanket `trustedInterfaces` and `0.0.0.0` binds.
 
 ## 1. The Engineering Problem
 
@@ -30,7 +30,7 @@ Running a persistent AI agent on edge hardware exposes failure modes that rarely
 ### Core Architectural Thesis
 
 1. **Immutable OS core vs. reversible self-improvement:** NixOS owns the kernel, packages, systemd units, `config.yaml`, lean `SOUL.md` (`<= 100` lines; currently 41 lines), and read-only `skills-core/`. Agent-authored domain skills live exclusively in a Git-backed `/var/lib/hermes/skills-mutable/` repository with mechanical linting, auto-commits, and a 30-day `.archive/` retention cap so any regression rolls back via `git revert` (`D-04`, `D-22`, `D-31`).
-2. **Ratchet-driven reliability:** Every production failure mode discovered during bring-up and burn-in is closed with two artifacts in the same commit: one binding ADR row in `ARCHITECTURE.md` (`D-01..D-43`) and one mechanical assertion in `scripts/check.sh` (evaluated via `nix eval --json --apply` and static/unit checks).
+2. **Ratchet-driven reliability:** Every production failure mode discovered during bring-up and burn-in is closed with two artifacts in the same commit: a mechanical test/assertion ratchet (`tests/` / `scripts/check.sh`) and, for architectural/security/custody changes, one concise binding ADR row in `docs/DECISIONS.md` (`D-01`+) (evaluated via `nix eval --json --apply` and static/unit checks).
 3. **Zero-secret public-by-default hygiene:** All credentials, network identifiers, and personal metadata live exclusively in `sops-nix` + `age` (`secrets/pi.yaml`) and are rendered at runtime via `sops.templates` or systemd `LoadCredential`, enforced mechanically by `net-id-guard` and full-history `gitleaks` in CI (`D-03`).
 
 ## 2. System Topology & Custody Boundaries
@@ -135,8 +135,8 @@ Autonomous self-improvement is bounded by a closed four-layer loop-engineering h
 - **Static analysis & SAST:** Every PR runs `ruff` (including `flake8-bandit` `S` security rules), `mypy`, `shellcheck`, `statix`, `py_compile`, and single-call `nix eval --json --apply` NixOS invariant assertions (`D-21`, `D-29`, `D-33`, `D-36`).
 
 ### Layer 3 — Review (Author-Independent Verification)
-- `scripts/review-diff.sh` validates cross-file invariants on every pull request: monotonic `ARCHITECTURE.md` ADR numbering, `modules/*.nix` systemd unit coverage in `scripts/check.sh`, `SOUL.md`/`skills-core/` test parity, 4-plugin parity, test coverage for new Python scripts, and Tier-1 diff leak scanning (`D-26`).
-- With `OPENROUTER_API_KEY` configured in CI, `--semantic` runs a decoupled, zero-tool read-only Constitution Gatekeeper against the base-branch `ARCHITECTURE.md` ADRs, 5-point checklist, and diff, returning `PASS` (exit `0`), `VIOLATION [D-XX]` (exit `1`, emitting `--emit-remediation` JSON with a hard 1-retry cap), or `NEEDS-HUMAN` (exit `2`, protected-path escalation with no auto-retry) and updating or clearing a single sticky PR comment across verdicts (`D-30`, `D-55`).
+- `scripts/review-diff.sh` validates cross-file invariants on every pull request: monotonic `docs/DECISIONS.md` ADR numbering, `modules/*.nix` systemd unit coverage in `scripts/check.sh`, `SOUL.md`/`skills-core/` test parity, 4-plugin parity, test coverage for new Python scripts, and Tier-1 diff leak scanning (`D-26`).
+- With `OPENROUTER_API_KEY` configured in CI, `--semantic` runs a decoupled, zero-tool read-only Constitution Gatekeeper against the base-branch `ARCHITECTURE.md` Living Constitution and `docs/DECISIONS.md` ADRs, 5-point checklist, and diff, returning `PASS` (exit `0`), `VIOLATION [D-XX]` (exit `1`, emitting `--emit-remediation` JSON with a hard 1-retry cap), or `NEEDS-HUMAN` (exit `2`, protected-path escalation with no auto-retry) and updating or clearing a single sticky PR comment across verdicts (`D-30`, `D-55`).
 - `scripts/verify-pi-ui.py` provides WSL2/PC Playwright smoke tests for Pi web UIs, with an opt-in `--vision` flag for strict-JSON multimodal screenshot grading of blank renders, clipped text, and error banners (`D-38`).
 
 ### Layer 4 — Score (Quantitative Regression Detection)
@@ -154,7 +154,7 @@ Three independent gates enforce this boundary: `net-id-guard` and `D-03` plainte
 
 ## 5. Top 3 Hardware & Linux War Stories (Ratcheted ADRs)
 
-The real value of a declarative infrastructure repo is the scar tissue encoded in its invariants. Three concrete Pi 4B / NixOS failure modes permanently ratcheted in `ARCHITECTURE.md` and `scripts/check.sh`:
+The real value of a declarative infrastructure repo is the scar tissue encoded in its invariants. Three concrete Pi 4B / NixOS failure modes permanently ratcheted in `docs/DECISIONS.md` and `scripts/check.sh` / `tests/`:
 
 | ADR | Failure Mode | Root Cause | Permanent Fix & Mechanical Ratchet |
 | :--- | :--- | :--- | :--- |
@@ -162,7 +162,7 @@ The real value of a declarative infrastructure repo is the scar tissue encoded i
 | **D-10** | **Samba panicked on startup** (`Could not bind to any sockets`) | Samba 4.25 skips `POINTOPOINT` non-broadcast TUN interfaces (`tailscale0`) during interface enumeration when `bind interfaces only = yes` is set | Dropped `bind interfaces only = yes`; enforced tailnet-only access via `openFirewall = false`, `hosts allow = 100.64.0.0/10`, and explicit `tailscale0` TCP allowlist + `--netfilter-mode=nodivert` (`D-43`) |
 | **D-12** | **Supermemory refused to unlock on NixOS** (`Could not unlock local storage`) | `supermemory-server` derives its local store encryption key from `/etc/machine-id`, so NixOS's fresh host ID locked out the existing 13.1 MB SSD store | Mounted the SOPS-managed legacy Debian `machine-id` read-only into `supermemory.service` via `BindReadOnlyPaths`, unlocking the store non-destructively without altering host `/etc/machine-id` |
 
-Additional burn-in incidents (USB-NVMe autosuspend wedges in `D-16`, PGlite retry-storm bloat in `D-17`/`D-18`, and upstream `0700` permission resets in `D-20`) are documented in the complete `D-01..D-43` ledger in [ARCHITECTURE.md](ARCHITECTURE.md).
+Additional burn-in incidents (USB-NVMe autosuspend wedges in `D-16`, PGlite retry-storm bloat in `D-17`/`D-18`, and upstream `0700` permission resets in `D-20`) are documented in the complete `D-01`+ ledger in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## 6. Repository Map & Documentation
 
@@ -171,7 +171,9 @@ pi-nixos/
 ├── flake.nix                  # Pins nixpkgs (nixos-26.11), sops-nix, hermes-agent + WSL2 devShell
 ├── .sops.yaml                 # age public keys (WSL2 operator + Pi ed25519 host key)
 ├── secrets/pi.yaml            # SOPS-encrypted Tier-1 secrets
-├── docs/assets/               # Conceptual architecture diagrams referenced by README.md
+├── docs/
+│   ├── DECISIONS.md           # Append-only monotonic ADR ledger (D-01+)
+│   └── assets/                # Conceptual architecture diagrams referenced by README.md
 ├── hosts/pi/configuration.nix # Pi 4B base OS, extlinux, /mnt/ssd, zramSwap, Samba, Tailscale, sops-nix
 ├── modules/
 │   ├── memory.nix             # Supermemory (:6767, nix-ld, user: aimem) + ai-mem/ ingest, publish & backup
@@ -189,7 +191,7 @@ pi-nixos/
 │   └── wsl/                   # Root-owned hermes-runner ForceCommand dispatcher & setup script (D-41)
 ├── tests/                     # Unit/eval/hardening suites, 20 golden cases & Tier-2-safe baselines
 ├── OPERATIONS.md              # WSL2 deploy, rollback, SOPS, benchmark & live inspection runbook
-├── ARCHITECTURE.md            # Full topology & binding ADRs (D-01..D-43)
+├── ARCHITECTURE.md            # Living Constitution: topology, custody boundaries & keep/cut scope
 ├── AGENTS.md                  # Machine-facing rules & blast-radius guardrails for coding agents
 ├── SECURITY.md                # Tier-1/Tier-2 classification, hard vs. soft boundaries & reporting
 ├── CONTRIBUTING.md            # Solo & AI-agent PR-gated workflow
@@ -198,7 +200,8 @@ pi-nixos/
 
 ### Where to Go Next
 - **Deploy, rollback, edit SOPS secrets, or run benchmarks:** [OPERATIONS.md](OPERATIONS.md)
-- **Full ADR ledger (`D-01..D-43`) & keep/cut scope:** [ARCHITECTURE.md](ARCHITECTURE.md)
+- **Living Constitution, topology & keep/cut scope:** [ARCHITECTURE.md](ARCHITECTURE.md)
+- **Full append-only ADR ledger (`D-01`+):** [docs/DECISIONS.md](docs/DECISIONS.md)
 - **Strict coding-agent rules & bounce-back protocol:** [AGENTS.md](AGENTS.md)
 - **Security policy & reporting:** [SECURITY.md](SECURITY.md) | **Workflow:** [CONTRIBUTING.md](CONTRIBUTING.md) | **License:** [LICENSE](LICENSE) (MIT)
 
