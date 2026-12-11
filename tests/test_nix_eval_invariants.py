@@ -390,13 +390,15 @@ class NixEvalInvariantsTest(unittest.TestCase):
 
         hc = sops["hermesConfigYaml"]
         for required in (
-            "file_read_max_chars: 20000",
-            "max_bytes: 12000",
+            "file_read_max_chars: 16000",
+            "max_bytes: 6000",
+            "max_lines: 400",
             "creation_nudge_interval: 0",
             "context_length: 65536",
             "max_tokens: 6144",
             "preserve_thinking: false",
-            "threshold_tokens: 32000",
+            "threshold: 0.38",
+            "threshold_tokens: 22000",
             "request_timeout_seconds: 120",
         ):
             assert required in hc, f"hermes-config.yaml missing {required!r}"
@@ -408,6 +410,9 @@ class NixEvalInvariantsTest(unittest.TestCase):
             "context_length: 131072",
             "max_tokens: 16384",
             "preserve_thinking: true",
+            "file_read_max_chars: 20000",
+            "max_bytes: 12000",
+            "threshold_tokens: 32000",
             "threshold_tokens: 55000",
         ):
             assert retired not in hc, f"retired setting {retired!r} in hermes-config.yaml"

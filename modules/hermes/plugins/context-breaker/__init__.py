@@ -32,6 +32,8 @@ import urllib.parse
 from typing import Any
 
 DEFAULT_MAX_TOKENS = 200_000
+LOCAL_65K_MAX_PROMPT_TOKENS = 48_000
+LOCAL_65K_MODEL_PREFIXES = ("qwen4-35b",)
 CHARS_PER_TOKEN = 3.6  # conservative for mixed prose + code + JSON
 SPEND_MODE_FREE_ONLY = "free-only-openrouter"
 TASK_CHECKPOINTS_SECTION_ID = "active-task-checkpoints"
@@ -218,14 +220,41 @@ def _render_task_checkpoints_section(_session_info: Any = None) -> str:
     return summarize_active_task_checkpoints()
 
 
-def _limit() -> int:
+def _load_config() -> dict[str, Any]:
     try:
-        with open(_state("context-breaker.json")) as fh:
-            raw = json.load(fh).get("max_prompt_tokens", DEFAULT_MAX_TOKENS)
+        with open(_state("context-breaker.json"), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _limit(cfg: dict[str, Any] | None = None) -> int:
+    try:
+        data = _load_config() if cfg is None else cfg
+        raw = data.get("max_prompt_tokens", DEFAULT_MAX_TOKENS)
+        if isinstance(raw, bool):
+            return DEFAULT_MAX_TOKENS
         value = int(raw)
         return value if value > 0 else DEFAULT_MAX_TOKENS
     except Exception:
         return DEFAULT_MAX_TOKENS
+
+
+def _effective_max_tokens(configured_max: int, model: str | None, cfg: dict[str, Any]) -> int:
+    normalized = str(model or "").strip().lower()
+    if any(normalized.startswith(prefix) for prefix in LOCAL_65K_MODEL_PREFIXES):
+        local_max = LOCAL_65K_MAX_PROMPT_TOKENS
+        raw_local = cfg.get("local_max_prompt_tokens") if isinstance(cfg, dict) else None
+        if raw_local is not None and not isinstance(raw_local, bool):
+            try:
+                parsed = int(raw_local)
+                if parsed > 0:
+                    local_max = parsed
+            except (TypeError, ValueError, OverflowError):
+                local_max = LOCAL_65K_MAX_PROMPT_TOKENS
+        return min(configured_max, local_max)
+    return configured_max
 
 
 def _dry_run() -> bool:
@@ -554,8 +583,9 @@ def _hook(session_id: str = "", conversation_history: Any = None, model: str = "
             if not spend_dry:
                 return {"action": "block", "message": spend_block_message(str(model), spend_mode)}
 
+        cfg = _load_config()
         toks = estimate_tokens(conversation_history)
-        limit = _limit()
+        limit = _effective_max_tokens(_limit(cfg), model, cfg)
         if toks > limit:
             dry = _dry_run()
             _log({

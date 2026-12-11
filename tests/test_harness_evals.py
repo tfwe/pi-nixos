@@ -235,6 +235,10 @@ class CrossFileContractEvals(unittest.TestCase):
             "done",
         ):
             self.assertIn(required, skill_text)
+        self.assertIn("no blocking poll", skill_text.lower())
+        self.assertIn("return", skill_text.lower())
+        self.assertIn("<job_id>", skill_text)
+        self.assertNotIn("Poll until completion", skill_text)
 
     def test_check_sh_step_banners_are_sequential_and_consistent(self) -> None:
         check_sh = (REPO_ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")

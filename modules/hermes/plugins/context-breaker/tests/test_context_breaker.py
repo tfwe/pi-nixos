@@ -406,6 +406,107 @@ class ContextBreakerTests(unittest.TestCase):
         self.assertIn("resume-me.md", rendered)
         self.assertLessEqual(len(rendered), cb.TASK_CHECKPOINTS_MAX_CHARS)
 
+    def test_local_65k_model_blocks_over_48k_even_with_default_or_200k_config(self) -> None:
+        big_text = "x" * int(50_000 * cb.CHARS_PER_TOKEN)
+        for cfg in (None, {"max_prompt_tokens": 200_000}):
+            state_file = self.hermes_home / "state" / "context-breaker.json"
+            log_path = self.hermes_home / "logs" / "context-breaker.jsonl"
+            if log_path.exists():
+                log_path.unlink()
+            if cfg is None:
+                if state_file.exists():
+                    state_file.unlink()
+            else:
+                state_file.write_text(json.dumps(cfg), encoding="utf-8")
+
+            for model_name in ("qwen4-35b-a3b-gsq-rco-iq3_xxs", "QWEN4-35B-a3b-gsq-rco-iq3_xxs"):
+                if log_path.exists():
+                    log_path.unlink()
+                res = cb._hook(
+                    session_id="sess-local-over",
+                    conversation_history=[{"role": "user", "content": big_text}],
+                    model=model_name,
+                )
+                self.assertIsInstance(res, dict)
+                self.assertEqual(res["action"], "block")
+                self.assertIn("48,000", res["message"])
+                records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+                self.assertEqual(len(records), 1)
+                self.assertEqual(records[0]["limit"], 48_000)
+                self.assertEqual(records[0]["action"], "block")
+
+    def test_local_65k_model_allows_under_48k(self) -> None:
+        ok_text = "x" * int(30_000 * cb.CHARS_PER_TOKEN)
+        res = cb._hook(
+            session_id="sess-local-ok",
+            conversation_history=[{"role": "user", "content": ok_text}],
+            model="qwen4-35b-a3b-gsq-rco-iq3_xxs",
+        )
+        self.assertIsNone(res)
+        self.assertFalse((self.hermes_home / "logs" / "context-breaker.jsonl").exists())
+
+    def test_local_65k_model_respects_local_max_prompt_tokens_override(self) -> None:
+        state_file = self.hermes_home / "state" / "context-breaker.json"
+        log_path = self.hermes_home / "logs" / "context-breaker.jsonl"
+
+        state_file.write_text(json.dumps({"local_max_prompt_tokens": 30_000}), encoding="utf-8")
+        text_35k = "x" * int(35_000 * cb.CHARS_PER_TOKEN)
+        res = cb._hook(
+            session_id="sess-local-override-block",
+            conversation_history=[{"role": "user", "content": text_35k}],
+            model="qwen4-35b-a3b-gsq-rco-iq3_xxs",
+        )
+        self.assertIsInstance(res, dict)
+        self.assertEqual(res["action"], "block")
+        self.assertIn("30,000", res["message"])
+        records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(records[-1]["limit"], 30_000)
+
+        state_file.write_text(json.dumps({"local_max_prompt_tokens": 55_000}), encoding="utf-8")
+        text_50k = "x" * int(50_000 * cb.CHARS_PER_TOKEN)
+        res_allow = cb._hook(
+            session_id="sess-local-override-allow",
+            conversation_history=[{"role": "user", "content": text_50k}],
+            model="qwen4-35b-a3b-gsq-rco-iq3_xxs",
+        )
+        self.assertIsNone(res_allow)
+
+        for bad_val in (0, -1, "bad", True):
+            self.assertEqual(
+                cb._effective_max_tokens(
+                    cb.DEFAULT_MAX_TOKENS,
+                    "qwen4-35b-a3b-gsq-rco-iq3_xxs",
+                    {"local_max_prompt_tokens": bad_val},
+                ),
+                cb.LOCAL_65K_MAX_PROMPT_TOKENS,
+            )
+        self.assertEqual(
+            cb._effective_max_tokens(20_000, "qwen4-35b-a3b-gsq-rco-iq3_xxs", {"local_max_prompt_tokens": 48_000}),
+            20_000,
+        )
+
+    def test_non_local_model_preserves_200k_default(self) -> None:
+        text_60k = "x" * int(60_000 * cb.CHARS_PER_TOKEN)
+        res = cb._hook(
+            session_id="sess-nonlocal",
+            conversation_history=[{"role": "user", "content": text_60k}],
+            model="test-model",
+        )
+        self.assertIsNone(res)
+        (self.hermes_home / "state" / "context-breaker.json").write_text(
+            json.dumps({"local_max_prompt_tokens": 30_000}), encoding="utf-8"
+        )
+        res_with_local_cfg = cb._hook(
+            session_id="sess-nonlocal-cfg",
+            conversation_history=[{"role": "user", "content": text_60k}],
+            model="test-model",
+        )
+        self.assertIsNone(res_with_local_cfg)
+        self.assertEqual(
+            cb._effective_max_tokens(cb.DEFAULT_MAX_TOKENS, "test-model", {"local_max_prompt_tokens": 30_000}),
+            cb.DEFAULT_MAX_TOKENS,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

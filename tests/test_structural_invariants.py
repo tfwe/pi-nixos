@@ -645,7 +645,13 @@ class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
             assert forbidden not in hermes_nix, f"modules/hermes.nix still contains {forbidden!r}"
         m = re.search(r"threshold_tokens:\s*(\d+)", hermes_nix)
         assert m is not None, "modules/hermes.nix missing compression.threshold_tokens"
-        assert int(m.group(1)) <= 36000, f"compression.threshold_tokens={m.group(1)} exceeds 36000"
+        assert int(m.group(1)) <= 24000, f"compression.threshold_tokens={m.group(1)} exceeds 24000"
+        m_bytes = re.search(r"tool_output:\s*\n\s*max_bytes:\s*(\d+)", hermes_nix)
+        assert m_bytes is not None, "modules/hermes.nix missing tool_output.max_bytes"
+        assert int(m_bytes.group(1)) <= 8000, f"tool_output.max_bytes={m_bytes.group(1)} exceeds 8000"
+        m_chars = re.search(r"file_read_max_chars:\s*(\d+)", hermes_nix)
+        assert m_chars is not None, "modules/hermes.nix missing file_read_max_chars"
+        assert int(m_chars.group(1)) <= 16000, f"file_read_max_chars={m_chars.group(1)} exceeds 16000"
 
 
 if __name__ == "__main__":
