@@ -29,6 +29,7 @@ HEAD_CONTEXT_MAX_CHARS = 60_000
 HEAD_CONTEXT_PER_FILE_MAX_CHARS = 15_000
 HEAD_CONTEXT_SKIP_NAMES: frozenset[str] = frozenset(
     {
+        "DECISIONS.md",
         "flake.lock",
         "uv.lock",
         "package-lock.json",
@@ -79,6 +80,8 @@ CORE_CONSTITUTION_ADRS: frozenset[str] = frozenset(
     }
 )
 CONSTITUTION_MAX_CHARS = 20_000
+ARCH_INLINE_MAX_CHARS = 15_000
+NEW_ADR_ROW_MAX_CHARS = 900
 CUSTODY_PREFIXES: tuple[str, ...] = (
     "secrets/",
     ".git/",
@@ -101,6 +104,7 @@ FLAKE_FILES: frozenset[str] = frozenset(
 )
 CONSTITUTION_FILES: dict[str, tuple[str, str]] = {
     "ARCHITECTURE.md": ("constitution-mutation", "constitution-amendment"),
+    "docs/DECISIONS.md": ("constitution-mutation", "constitution-amendment"),
     "scripts/nix-invariants.nix": ("invariant-weakening", "invariant-addition"),
     "tests/test_nix_eval_invariants.py": ("invariant-weakening", "invariant-addition"),
     "tests/test_structural_invariants.py": ("invariant-weakening", "invariant-addition"),
@@ -203,8 +207,24 @@ _ADR_ROW_RE = re.compile(
     re.MULTILINE,
 )
 _CUT_PERMANENTLY_RE = re.compile(r"^-\s*\*\*Cut permanently.*$", re.MULTILINE)
-_NON_ROUTING_STEMS: frozenset[str] = frozenset(
+_GENERIC_FILENAME_STEMS: frozenset[str] = frozenset(
     {"__init__", "init", "main", "test", "tests", "readme", "index"}
+)
+_PARENT_ROUTING_STEMS: frozenset[str] = frozenset({"__init__", "init", "main", "index"})
+_NON_ROUTING_STEMS: frozenset[str] = _GENERIC_FILENAME_STEMS | frozenset({"hermes", "flake"})
+_NON_ROUTING_FILES: frozenset[str] = frozenset(
+    {
+        "architecture.md",
+        "docs/decisions.md",
+        "agents.md",
+        "contributing.md",
+        "readme.md",
+        "flake.lock",
+        "scripts/check.sh",
+        "scripts/nix-invariants.nix",
+        "tests/test_structural_invariants.py",
+        "tests/test_nix_eval_invariants.py",
+    }
 )
 
 
@@ -212,50 +232,110 @@ def _is_adr_diff_relevant(decision: str, enforcement: str, changed_files: list[s
     haystack = f"{decision}\n{enforcement}".lower()
     for rel in changed_files:
         rel_low = rel.lower()
-        name_low = Path(rel).name.lower()
-        if rel_low in haystack or name_low in haystack:
+        if rel_low in _NON_ROUTING_FILES:
+            continue
+        p = Path(rel)
+        name_low = p.name.lower()
+        stem = p.stem.lower()
+        if rel_low in haystack:
             return True
-        stem = Path(rel).stem.lower()
+        if stem not in _GENERIC_FILENAME_STEMS and name_low in haystack:
+            return True
         if len(stem) >= 3 and stem not in _NON_ROUTING_STEMS:
             if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(stem)}(?![A-Za-z0-9_-])", haystack):
                 return True
+        if stem in _PARENT_ROUTING_STEMS and len(p.parts) >= 2:
+            parent_low = p.parent.name.lower()
+            if len(parent_low) >= 3 and parent_low not in _NON_ROUTING_STEMS:
+                if re.search(
+                    rf"(?<![A-Za-z0-9_-]){re.escape(parent_low)}(?![A-Za-z0-9_-])", haystack
+                ):
+                    return True
     return False
 
 
 def _load_trusted_constitution(
     repo: Path, base: str, changed_files: list[str]
 ) -> tuple[str, frozenset[str]]:
-    """Load and budget-project ARCHITECTURE.md strictly from base ref via git show."""
-    proc = _git(repo, "show", f"{base}:ARCHITECTURE.md", check=False)
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return "", frozenset()
+    """Load ARCHITECTURE.md + docs/DECISIONS.md strictly from base ref via git show."""
+    arch_proc = _git(repo, "show", f"{base}:ARCHITECTURE.md", check=False)
+    arch_text = arch_proc.stdout if arch_proc.returncode == 0 else ""
 
-    arch_text = proc.stdout
-    rows = _ADR_ROW_RE.findall(arch_text)
-    cut_match = _CUT_PERMANENTLY_RE.search(arch_text)
-    if not rows and cut_match is None:
-        return "", frozenset()
+    dec_proc = _git(repo, "show", f"{base}:docs/DECISIONS.md", check=False)
+    decisions_text = dec_proc.stdout if dec_proc.returncode == 0 else ""
+    decisions_present = bool(decisions_text.strip())
 
+    rows = _ADR_ROW_RE.findall(decisions_text) or _ADR_ROW_RE.findall(arch_text)
+    cut_match = _CUT_PERMANENTLY_RE.search(arch_text) if arch_text else None
+    include_arch_full = (
+        bool(arch_text.strip())
+        and len(arch_text) <= ARCH_INLINE_MAX_CHARS
+        and (decisions_present or not _ADR_ROW_RE.search(arch_text))
+    )
     valid_ids = frozenset(row[0] for row in rows)
-    full_lines: list[str] = []
-    compact_lines: list[str] = []
-    for adr_id, decision, _why, rejected, enforcement in rows:
-        if adr_id in CORE_CONSTITUTION_ADRS or _is_adr_diff_relevant(
-            decision, enforcement, changed_files
-        ):
-            full_lines.append(f"- {adr_id}: {decision} | Rejected: {rejected}")
-        else:
-            compact_lines.append(f"- {adr_id}: {decision[:140]} | Rejected: {rejected[:90]}")
 
-    parts: list[str] = [f"## Base-Branch Constitution ({base}:ARCHITECTURE.md)"]
-    if cut_match is not None:
+    summarized_in_arch: set[str] = set()
+    if include_arch_full:
+        for line in arch_text.splitlines():
+            if line.startswith("|"):
+                first_col = line.split("|", 2)[1]
+                summarized_in_arch.update(re.findall(r"\bD-\d+\b", first_col))
+
+    core_extra_rows: list[tuple[int, str]] = []
+    diff_only_rows: list[tuple[int, str]] = []
+    for adr_id, decision, _why, rejected, enforcement in rows:
+        is_diff = _is_adr_diff_relevant(decision, enforcement, changed_files)
+        is_core_extra = (
+            adr_id in CORE_CONSTITUTION_ADRS
+            and (not include_arch_full or adr_id not in summarized_in_arch)
+        )
+        if not (is_diff or is_core_extra):
+            continue
+        adr_num = int(adr_id.split("-", 1)[1])
+        formatted = f"- {adr_id}: {decision} | Rejected: {rejected}"
+        if is_core_extra:
+            core_extra_rows.append((adr_num, formatted))
+        else:
+            diff_only_rows.append((adr_num, formatted))
+
+    if not (include_arch_full or cut_match is not None or core_extra_rows or diff_only_rows):
+        return "", valid_ids
+
+    if arch_text.strip() and decisions_present:
+        header = f"## Base-Branch Constitution ({base}:ARCHITECTURE.md + {base}:docs/DECISIONS.md)"
+    elif decisions_present:
+        header = f"## Base-Branch Constitution ({base}:docs/DECISIONS.md)"
+    else:
+        header = f"## Base-Branch Constitution ({base}:ARCHITECTURE.md)"
+
+    parts: list[str] = [header]
+    if include_arch_full:
+        parts.append(arch_text.strip())
+    elif cut_match is not None:
         parts.append(cut_match.group(0))
-    if full_lines:
+
+    if core_extra_rows or diff_only_rows:
+        prefix_len = len("\n".join(parts)) + len("\n### Core & Diff-Relevant ADRs")
+        budget = max(0, CONSTITUTION_MAX_CHARS - prefix_len - 80)
+        kept: list[tuple[int, str]] = []
+        used = 0
+        dropped = 0
+        # Keep non-summarized Core ADRs first, then pack diff-relevant ADRs newest-first
+        prioritized = sorted(core_extra_rows, key=lambda item: item[0]) + sorted(
+            diff_only_rows, key=lambda item: item[0], reverse=True
+        )
+        for adr_num, line in prioritized:
+            cost = len(line) + 1
+            if used + cost <= budget:
+                kept.append((adr_num, line))
+                used += cost
+            else:
+                dropped += 1
+        kept_asc = [line for _, line in sorted(kept, key=lambda item: item[0])]
         parts.append("### Core & Diff-Relevant ADRs")
-        parts.extend(full_lines)
-    if compact_lines:
-        parts.append("### Other ADRs (Compact)")
-        parts.extend(compact_lines)
+        parts.extend(kept_asc)
+        if dropped:
+            parts.append(f"... [{dropped} older ADR(s) omitted to budget]")
 
     rendered = "\n".join(parts)
     if len(rendered) > CONSTITUTION_MAX_CHARS:
@@ -299,7 +379,10 @@ def _build_head_file_context(repo: Path, head: str, changed: list[str]) -> str:
     """Include budgeted HEAD file contents for touched non-lock, non-secret text files."""
     sections: list[str] = []
     remaining = HEAD_CONTEXT_MAX_CHARS
-    for rel in changed:
+    ordered = [p for p in changed if Path(p).suffix.lower() != ".md"] + [
+        p for p in changed if Path(p).suffix.lower() == ".md"
+    ]
+    for rel in ordered:
         if remaining <= 256:
             sections.append("... [remaining touched files omitted due to context budget]")
             break
@@ -328,6 +411,13 @@ def _build_head_file_context(repo: Path, head: str, changed: list[str]) -> str:
     return "## Touched File Context (HEAD)\n" + "\n\n".join(sections)
 
 
+def _adr_ledger_rel_path(repo: Path) -> str:
+    """Return the active ADR ledger path matching _check_adr_numbering."""
+    if (repo / "docs" / "DECISIONS.md").is_file():
+        return "docs/DECISIONS.md"
+    return "ARCHITECTURE.md"
+
+
 def _build_review_prompt_and_adrs(
     repo: Path, base: str, head: str
 ) -> tuple[str, frozenset[str]]:
@@ -336,12 +426,13 @@ def _build_review_prompt_and_adrs(
     diff = _git(repo, "diff", f"{base}...{head}").stdout
     constitution_block, valid_adrs = _load_trusted_constitution(repo, base, changed)
     head_context_block = _build_head_file_context(repo, head, changed)
+    adr_ledger_rel = _adr_ledger_rel_path(repo)
 
     checklist = [
         "1. Cross-file consistency: Nix units/paths, structural/nix-eval tests (tests/test_structural_invariants.py, tests/test_nix_eval_invariants.py, scripts/nix-invariants.nix per ADR D-48), CI workflow, docs, and tests agree.",
         "2. Systemd & security boundaries: User/Group, UMask, ProtectSystem/ProtectHome/PrivateTmp, tmpfiles, ordering.",
         "3. SOPS Tier 1 hygiene: zero plaintext secrets, Tailscale/private IPs, MACs, or personal PII in tracked files.",
-        "4. ADR parity: durable architectural, security, custody, or runtime-invariant changes have a monotonic D-NN ADR in ARCHITECTURE.md and a matching structural/nix-eval test (per ADR D-48; never demand raw scripts/check.sh grep ratchets). Minor doc, comment, or CI-hygiene fixes do not require a new ADR.",
+        f"4. ADR parity: durable architectural, security, custody, or cross-module contract changes have a monotonic D-NN ADR in {adr_ledger_rel} and a matching structural/nix-eval test (per ADR D-48; never demand raw scripts/check.sh grep ratchets). Minor doc, comment, or CI-hygiene fixes and pure bug-fix/tuning PRs with test ratchets do not require a new ADR.",
         "5. Test coverage: unit/eval tests cover both pass and failure modes without weakening assertions.",
     ]
 
@@ -763,18 +854,62 @@ def _run_semantic_review(
     return 1
 
 
-def _check_adr_numbering(repo: Path) -> tuple[bool, str]:
+def _check_adr_numbering(
+    repo: Path, base: str | None = None, head: str | None = None
+) -> tuple[bool, str]:
+    del head  # working-tree ledger checked against base for newly added rows
+    rel_label = _adr_ledger_rel_path(repo)
+    ledger = repo / rel_label
     arch = repo / "ARCHITECTURE.md"
-    if not arch.is_file():
-        return True, "SKIP adr-numbering (ARCHITECTURE.md absent)"
-    text = arch.read_text(encoding="utf-8")
-    nums = [int(m) for m in re.findall(r"^\|\s*\*\*D-(\d+)\*\*\s*\|", text, re.MULTILINE)]
+    row_num_re = re.compile(r"^\|\s*\*\*D-(\d+)\*\*\s*\|", re.MULTILINE)
+    if not ledger.is_file():
+        return True, "SKIP adr-numbering (docs/DECISIONS.md and ARCHITECTURE.md absent)"
+    if (
+        rel_label == "docs/DECISIONS.md"
+        and arch.is_file()
+        and row_num_re.search(arch.read_text(encoding="utf-8"))
+    ):
+        return (
+            False,
+            "ARCHITECTURE.md must not duplicate '| **D-NN** |' ledger rows once docs/DECISIONS.md exists",
+        )
+
+    text = ledger.read_text(encoding="utf-8")
+    nums: list[int] = []
+    parsed_rows: list[tuple[int, str]] = []
+    for line in text.splitlines():
+        m = row_num_re.match(line)
+        if m:
+            num = int(m.group(1))
+            nums.append(num)
+            parsed_rows.append((num, line))
     if not nums:
-        return False, "No '| **D-NN** |' ADR rows found in ARCHITECTURE.md"
+        return False, f"No '| **D-NN** |' ADR rows found in {rel_label}"
     expected = list(range(1, len(nums) + 1))
     if nums != expected:
-        return False, f"ADR numbering in ARCHITECTURE.md is not monotonic 1..{len(nums)}: got {nums}"
-    return True, f"ADR numbering monotonic D-01..D-{nums[-1]:02d} ({len(nums)} rows)"
+        return False, f"ADR numbering in {rel_label} is not monotonic 1..{len(nums)}: got {nums}"
+
+    if base is not None and rel_label == "docs/DECISIONS.md":
+        found_base_ledger = False
+        base_max = 0
+        for ref_path in (f"{base}:docs/DECISIONS.md", f"{base}:ARCHITECTURE.md"):
+            proc = _git(repo, "show", ref_path, check=False)
+            if proc.returncode == 0 and proc.stdout.strip():
+                base_nums = [int(m) for m in row_num_re.findall(proc.stdout)]
+                if base_nums:
+                    base_max = max(base_nums)
+                    found_base_ledger = True
+                    break
+        if found_base_ledger:
+            for num, line in parsed_rows:
+                if num > base_max and len(line) > NEW_ADR_ROW_MAX_CHARS:
+                    return (
+                        False,
+                        f"Newly added ADR D-{num:02d} in docs/DECISIONS.md is {len(line)} chars "
+                        f"(> {NEW_ADR_ROW_MAX_CHARS} limit); keep ADR rows concise",
+                    )
+
+    return True, f"ADR numbering monotonic D-01..D-{nums[-1]:02d} ({len(nums)} rows in {rel_label})"
 
 
 def _check_systemd_unit_coverage(repo: Path, base: str, head: str) -> tuple[bool, str]:
@@ -1121,7 +1256,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"[review-diff] INFO constitution-guard: {desc}")
     checks = [
-        ("adr-numbering", _check_adr_numbering(repo)),
+        ("adr-numbering", _check_adr_numbering(repo, base, args.head)),
         ("systemd-unit-coverage", _check_systemd_unit_coverage(repo, base, args.head)),
         ("soul-skills-sync", _check_soul_and_skills_sync(repo, base, args.head, changed)),
         ("plugin-parity", _check_plugin_parity(repo)),
