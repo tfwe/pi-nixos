@@ -1856,6 +1856,62 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             self.assertIn("Minor doc, comment, or CI-hygiene fixes", prompt)
             self.assertNotIn("a check.sh ratchet", prompt)
 
+    def test_review_prompt_checklist_matches_adr_numbering_ledger_path(self) -> None:
+        # Case 1: split layout -> both checklist #4 and _check_adr_numbering use docs/DECISIONS.md
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "README.md").write_text("Split layout tweak\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "split tweak")
+
+            prompt_proc = self._run_review(
+                "--repo", str(repo), "--base", "main", "--head", "HEAD", "--print-review-prompt"
+            )
+            self.assertEqual(prompt_proc.returncode, 0, prompt_proc.stderr)
+            checklist_4 = [
+                line for line in prompt_proc.stdout.splitlines() if line.startswith("4. ADR parity:")
+            ]
+            self.assertEqual(len(checklist_4), 1)
+            self.assertIn("in docs/DECISIONS.md", checklist_4[0])
+            self.assertNotIn("in ARCHITECTURE.md", checklist_4[0])
+
+            check_proc = self._run_review("--repo", str(repo), "--base", "main", "--head", "HEAD")
+            self.assertEqual(check_proc.returncode, 0, check_proc.stdout + check_proc.stderr)
+            self.assertIn("rows in docs/DECISIONS.md", check_proc.stdout)
+
+        # Case 2: legacy pre-split layout -> both fall back to ARCHITECTURE.md
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            _git(repo, "checkout", "main")
+            _git(repo, "rm", "-f", "docs/DECISIONS.md")
+            (repo / "ARCHITECTURE.md").write_text(
+                "# ARCH\n\n| ID | Decision |\n| :--- | :--- |\n| **D-01** | One |\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "ARCHITECTURE.md")
+            _git(repo, "commit", "-m", "legacy single-file layout")
+            _git(repo, "checkout", "-b", "feat/legacy-check")
+            (repo / "README.md").write_text("Legacy layout tweak\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "legacy tweak")
+
+            prompt_proc = self._run_review(
+                "--repo", str(repo), "--base", "main", "--head", "HEAD", "--print-review-prompt"
+            )
+            self.assertEqual(prompt_proc.returncode, 0, prompt_proc.stderr)
+            checklist_4 = [
+                line for line in prompt_proc.stdout.splitlines() if line.startswith("4. ADR parity:")
+            ]
+            self.assertEqual(len(checklist_4), 1)
+            self.assertIn("in ARCHITECTURE.md", checklist_4[0])
+            self.assertNotIn("in docs/DECISIONS.md", checklist_4[0])
+
+            check_proc = self._run_review("--repo", str(repo), "--base", "main", "--head", "HEAD")
+            self.assertEqual(check_proc.returncode, 0, check_proc.stdout + check_proc.stderr)
+            self.assertIn("rows in ARCHITECTURE.md", check_proc.stdout)
+
 
     def test_review_prompt_includes_head_file_context_and_skips_lockfiles(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
