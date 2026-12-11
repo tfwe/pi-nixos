@@ -167,6 +167,10 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "scripts/wsl/hermes-wsl-dispatch.py",
             'stage: "merge-conflict"',
             "current session",
+            "web_extract",
+            "api.github.com",
+            'mergeable: "CONFLICTING"',
+            'mergeStateStatus: "DIRTY"',
         ):
             assert required in triage_skill, f"pi-nixos-issue-triage SKILL.md missing {required!r}"
         assert "Never fetch" in triage_skill and "scripts/wsl/staged-coder.sh" in triage_skill
@@ -378,6 +382,8 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             '"pr-list"',
             '"pr-run-log"',
             '"git-clean"',
+            "title,state,isDraft,mergeable,mergeStateStatus,headRefName,headRefOid,url,comments,reviews",
+            "number,title,headRefName,isDraft,mergeStateStatus,url",
         ):
             assert token in dispatch_py, f"hermes-wsl-dispatch.py missing {token}"
         staged_sh = (REPO_ROOT / "scripts/wsl/staged-coder.sh").read_text(encoding="utf-8")
@@ -577,6 +583,7 @@ class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
         assert "**D-62**" in arch_text, "ARCHITECTURE.md must record ADR D-62"
         assert "**D-63**" in arch_text, "ARCHITECTURE.md must record ADR D-63"
         assert "**D-64**" in arch_text, "ARCHITECTURE.md must record ADR D-64"
+        assert "**D-65**" in arch_text, "ARCHITECTURE.md must record ADR D-65"
 
     def test_hermes_llm_arbiter_loop_guards(self) -> None:
         hermes_nix = (REPO_ROOT / "modules/hermes.nix").read_text(encoding="utf-8")

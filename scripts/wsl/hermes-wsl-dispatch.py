@@ -394,7 +394,17 @@ def build_command(
             )
         if verb == "pr-checks":
             return (["gh", "pr", "checks", *pr_args], False)
-        return (["gh", "pr", "view", *pr_args, "--json", "title,state,url,comments,reviews"], False)
+        return (
+            [
+                "gh",
+                "pr",
+                "view",
+                *pr_args,
+                "--json",
+                "title,state,isDraft,mergeable,mergeStateStatus,headRefName,headRefOid,url,comments,reviews",
+            ],
+            False,
+        )
 
     if verb == "issue-list":
         if args:
@@ -442,7 +452,7 @@ def build_command(
                 "--limit",
                 "20",
                 "--json",
-                "number,title,headRefName,isDraft,url",
+                "number,title,headRefName,isDraft,mergeStateStatus,url",
             ],
             False,
         )

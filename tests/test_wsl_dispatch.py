@@ -309,13 +309,32 @@ class TestWslDispatch(unittest.TestCase):
             cmd, needs_stdin = DISPATCH.build_command(
                 "pr-comments", repo, current_branch="fix/x"
             )
-            self.assertEqual(cmd, ["gh", "pr", "view", "--json", "title,state,url,comments,reviews"])
+            self.assertEqual(
+                cmd,
+                [
+                    "gh",
+                    "pr",
+                    "view",
+                    "--json",
+                    "title,state,isDraft,mergeable,mergeStateStatus,headRefName,headRefOid,url,comments,reviews",
+                ],
+            )
             self.assertFalse(needs_stdin)
 
             cmd, needs_stdin = DISPATCH.build_command(
                 "pr-comments 37", repo, current_branch="main"
             )
-            self.assertEqual(cmd, ["gh", "pr", "view", "37", "--json", "title,state,url,comments,reviews"])
+            self.assertEqual(
+                cmd,
+                [
+                    "gh",
+                    "pr",
+                    "view",
+                    "37",
+                    "--json",
+                    "title,state,isDraft,mergeable,mergeStateStatus,headRefName,headRefOid,url,comments,reviews",
+                ],
+            )
             self.assertFalse(needs_stdin)
 
             for verb in ("pr-checks", "pr-comments"):
@@ -524,7 +543,7 @@ class TestWslDispatch(unittest.TestCase):
                     "--limit",
                     "20",
                     "--json",
-                    "number,title,headRefName,isDraft,url",
+                    "number,title,headRefName,isDraft,mergeStateStatus,url",
                 ],
             )
             self.assertFalse(needs_stdin)
