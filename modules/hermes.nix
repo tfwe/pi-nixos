@@ -272,8 +272,8 @@ in
 
     compression:
       enabled: true
-      threshold: 0.5
-      threshold_tokens: 32000
+      threshold: 0.38
+      threshold_tokens: 22000
 
     skills:
       creation_nudge_interval: 0
@@ -322,7 +322,7 @@ in
                 - provider: openrouter
                   model: nvidia/nemotron-3-ultra-550b-a55b:free
 
-    file_read_max_chars: 20000
+    file_read_max_chars: 16000
 
     memory:
       provider: local-supermemory
@@ -330,8 +330,8 @@ in
       user_profile_enabled: false
 
     tool_output:
-      max_bytes: 12000
-      max_lines: 2000
+      max_bytes: 6000
+      max_lines: 400
       max_line_length: 2000
 
     approvals:

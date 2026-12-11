@@ -29,7 +29,7 @@ Use **only** these exact `wsl-run` verbs (anything else fails with `EXIT 126`):
 3. **Prepare task brief:** Write a concise task brief (issue summary, target paths, constraints) to `/var/lib/hermes/cache/scratch/<slug>.txt`.
 4. **Ensure clean WSL2 checkout:** Check `wsl-run status` and `wsl-run staged-status`. Ignore prior-session terminal (`failed`/`succeeded`) entries in `wsl-run staged-status` once `wsl-run status` confirms no job is currently running; if `wsl-run status` shows leftover dirty state while no job is running, run `wsl-run git-clean` first.
 5. **Dispatch staged coder:** Run `wsl-run staged-run --issue <N> <branch> "<title>" < /var/lib/hermes/cache/scratch/<slug>.txt`.
-6. **Poll until completion:** Poll `wsl-run staged-status <job_id>` for the job dispatched in the **current session** (and `wsl-run staged-logs <job_id> 50` on failure) until `succeeded` or `failed`.
+6. **Return immediately after dispatch (no blocking poll loops):** Once `wsl-run staged-run` returns `<job_id>`, end the current turn immediately and report `<job_id>` and branch to the owner—never poll `wsl-run staged-status` or `wsl-run staged-logs` in a loop inside one turn. On a follow-up check-in turn, run a single `wsl-run staged-status <job_id>` for the job dispatched in the **current session** and call `wsl-run staged-logs <job_id> 50` only if `status` is `failed` (at most once).
 7. **Verify CI & semantic review (ADR D-60):** Run both `wsl-run pr-checks <PR>` and `wsl-run pr-comments <PR>`. If `CI/semantic-review` reports `VIOLATION` or a CI check fails, extract `<run-id>` and run `wsl-run pr-run-log <run-id>`, then remediate via `staged-run` against the same branch.
 
 ## Hard Stopping Rules (ADR D-60, D-63, D-64, D-65 & Anti-Loop)
