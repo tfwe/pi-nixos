@@ -64,8 +64,8 @@ class NetworkAndStorageHardeningTests(unittest.TestCase):
             )
 
     def test_adr_d43_recorded(self) -> None:
-        arch = DECISIONS_MD.read_text(encoding="utf-8")
-        self.assertIn("| **D-43** |", arch)
+        decisions = DECISIONS_MD.read_text(encoding="utf-8")
+        self.assertIn("| **D-43** |", decisions)
 
 
 if __name__ == "__main__":

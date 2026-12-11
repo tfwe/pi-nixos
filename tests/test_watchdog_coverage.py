@@ -101,7 +101,7 @@ class WatchdogDiskHeadroomTests(unittest.TestCase):
         self.assertIn('[ "$pct" -gt 90 ]', WATCHDOGS)
 
 
-class ArchitectureAdrTests(unittest.TestCase):
+class DecisionsAdrTests(unittest.TestCase):
     def test_d69_row_present(self):
         self.assertIn("| **D-69** |", DECISIONS)
 

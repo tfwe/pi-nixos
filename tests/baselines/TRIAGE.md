@@ -1,6 +1,6 @@
 # Golden Eval Baseline Triage (`tests/baselines/`)
 
-Structured root-cause triage for every failed case in committed golden benchmark baselines (ADR D-47, Issue #11). Every failed case ID in `tests/baselines/*.json` must appear here; enforced by `tests/test_bench_golden.py` and `[ratchet D-47]` in `scripts/check.sh`.
+Structured root-cause triage for every failed case in committed golden benchmark baselines (ADR D-47, Issue #11). Every failed case ID in `tests/baselines/*.json` must appear here; enforced by `tests/test_bench_golden.py`, step `[8/8]` (D-47/D-48 parity) in `scripts/check.sh`, and `tests/test_structural_invariants.py`.
 
 ## `qwen4-35b-a3b-gsq-rco-iq3_xxs.json` (14/20 passed, 6 failed)
 

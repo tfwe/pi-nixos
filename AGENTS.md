@@ -93,7 +93,7 @@ Issue #100 closes the Layer 3 loop: `scripts/review-diff.sh --semantic` emits ma
 
 ## Remote File Writes & Repo Facts
 - **No hand-typed base64 or local `execute_code` bash for WSL edits:** Use the `terminal` tool with `ssh -o BatchMode=yes -o ConnectTimeout=10 wsl 'bash -lc "..."'` (WSL login shell is `fish`). Write remote files via single-quoted heredocs (`ssh wsl 'cat > ~/pi-nixos/<path>' << 'EOF' ... EOF`) and verify every edited Python file with `python3 -m py_compile <file>` on `wsl`.
-- **Repository visibility:** `tfwe/pi-nixos` is private until Issue `#20`. Any Pi-side GitHub fetch/clone must use a `sops-nix` token or deploy key—never assume an unauthenticated HTTPS clone will succeed.
+- **Repository visibility:** `tfwe/pi-nixos` is public; private extracted `tfwe/*` app flakes (e.g., `tfwe/jobsearch-serve`, D-61) require fine-grained read-only PATs / `sops-nix` credentials—never assume an unauthenticated clone will succeed for private app flakes.
 - **Bare/mirror git repos:** Never run `git ls-files` on a `--bare` or `--mirror` repository (use `git ls-tree -r --name-only HEAD` on bare repos, or use a non-bare `--depth 1` checkout).
 
 ## SOPS Data Classification Policy
@@ -113,4 +113,4 @@ Because `pi-nixos` is prepared for public release, never hardcode Tier 1 data in
 
 ### Mechanical Enforcement
 - `scripts/check.sh` enforces credential hygiene (D-03) and network identifier hygiene (`net-id-guard` for MACs and private/Tailscale IPs).
-- Any new leak class discovered in review or CI must be ratcheted with a matching assertion in `scripts/check.sh`.
+- Any new leak class discovered in review or CI must be ratcheted with a matching fast-path `net-id-guard` assertion in `scripts/check.sh` (for Tier 1 leak patterns) or a structural/eval test in `tests/test_structural_invariants.py` / `tests/test_nix_eval_invariants.py` (per D-48).

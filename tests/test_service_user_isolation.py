@@ -60,9 +60,9 @@ class ServiceUserIsolationTests(unittest.TestCase):
             watchdogs,
         )
 
-    def test_architecture_documents_d42(self) -> None:
-        arch = DECISIONS_MD.read_text(encoding="utf-8")
-        self.assertIn("| **D-42** |", arch)
+    def test_decisions_documents_d42(self) -> None:
+        decisions = DECISIONS_MD.read_text(encoding="utf-8")
+        self.assertIn("| **D-42** |", decisions)
 
 
 if __name__ == "__main__":

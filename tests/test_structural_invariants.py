@@ -84,6 +84,8 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "tests/test_dr_and_build_verification.py",
             "tests/test_nix_eval_invariants.py",
             "tests/test_structural_invariants.py",
+            "ARCHITECTURE.md",
+            "docs/DECISIONS.md",
         ]
         for rel in required_files:
             assert (REPO_ROOT / rel).is_file(), f"Missing required artifact: {rel}"
@@ -459,17 +461,22 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
         security = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
         assert "security.sudo.wheelNeedsPassword = false" in security
 
-    def test_architecture_adrs_monotonic_and_complete(self) -> None:
+    def test_decisions_adrs_monotonic_and_complete(self) -> None:
         decisions = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
         ids = [int(m) for m in re.findall(r"^\|\s*\*\*D-(\d+)\*\*\s*\|", decisions, flags=re.M)]
         assert ids, "No ADR rows found in docs/DECISIONS.md"
         assert ids == list(range(1, ids[-1] + 1)), f"Non-monotonic ADR sequence: {ids}"
-        assert ids[-1] >= 70, f"Expected ADR D-70+ in docs/DECISIONS.md, got D-{ids[-1]}"
 
         arch = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
         arch_ledger_ids = re.findall(r"^\|\s*\*\*D-(\d+)\*\*\s*\|", arch, flags=re.M)
         assert not arch_ledger_ids, (
             f"ARCHITECTURE.md must not duplicate '**D-NN**' ledger rows: {arch_ledger_ids}"
+        )
+        cited_arch_ids = {int(m) for m in re.findall(r"\bD-(\d+)\b", arch)}
+        missing_in_ledger = sorted(cited_arch_ids - set(ids))
+        assert not missing_in_ledger, (
+            f"ARCHITECTURE.md cites ADR(s) missing from docs/DECISIONS.md: "
+            f"{[f'D-{n:02d}' for n in missing_in_ledger]}"
         )
 
     def test_architecture_md_size_ceiling_and_d70(self) -> None:
@@ -497,7 +504,8 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
 
 class AppFlakeContractDocsTest(unittest.TestCase):
     """ADR D-54: the standalone app-flake contract doc must exist, carry the
-    required clauses, and be referenced from AGENTS.md and ARCHITECTURE.md."""
+    required clauses, be referenced from AGENTS.md and ARCHITECTURE.md,
+    and be recorded as D-54 in docs/DECISIONS.md."""
 
     REQUIRED_CLAUSES = (
         "nixosModules.default",
@@ -636,7 +644,7 @@ class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
         assert "nix flake prefetch" in step
         assert "NIX_CONFIG=" in step
 
-    def test_adr_d61_recorded_in_architecture(self) -> None:
+    def test_adrs_d61_to_d66_recorded_in_decisions(self) -> None:
         dec_text = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
         assert "**D-61**" in dec_text, "docs/DECISIONS.md must record ADR D-61"
         assert "**D-62**" in dec_text, "docs/DECISIONS.md must record ADR D-62"

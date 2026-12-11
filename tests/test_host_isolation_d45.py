@@ -48,14 +48,14 @@ class TestHostIsolationD45(unittest.TestCase):
     def test_photoprism_tailnet_bind_and_security_sudo_doc(self) -> None:
         comms = (REPO_ROOT / "modules" / "comms.nix").read_text(encoding="utf-8")
         sec = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
-        arch = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
+        decisions = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
 
         self.assertNotIn('address = "0.0.0.0";', comms)
         self.assertIn('sops.templates."photoprism.env"', comms)
         self.assertIn("environment.PHOTOPRISM_HTTP_HOST = lib.mkForce null;", comms)
         self.assertIn('"tailscaled.service"', comms)
         self.assertIn("security.sudo.wheelNeedsPassword = false", sec)
-        self.assertIn("| **D-45** |", arch)
+        self.assertIn("| **D-45** |", decisions)
 
     def test_backup_loads_age_recipients_from_sops_yaml(self) -> None:
         mod = _load_backup_module()

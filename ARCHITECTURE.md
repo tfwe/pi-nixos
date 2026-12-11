@@ -26,12 +26,12 @@ Raspberry Pi 4B Rev 1.5 (pi, aarch64, 3.7 GiB RAM)
   ├── Data disk: 256 GB Toshiba NVMe SSD in RTL9210 USB enclosure (/mnt/ssd, nofail)
   │     └── 166 GB live PhotoPrism + Supermemory data
   ├── Memory hub: Supermemory (:6767, container drive-ai-memory) <-> Google Drive AI-Memory/
-  └── Agent & services: hermes-gateway (Telegram), hermes-dashboard (tailnet :9119, basic auth), jobsearch-serve (tailnet :8770), photoprism (:2342, 0770), samba-smbd (tailscale0 allowlist), watchdogs
+  └── Agent & services: hermes-gateway (Telegram), hermes-dashboard (tailnet :9119, basic auth), digest-board (tailnet :9130), jobsearch-serve (tailnet :8770), govee-lights (tailnet :8900), photoprism (:2342, 0770), samba-smbd (tailscale0 allowlist), watchdogs
 ```
 
 ### Hard Security Boundaries vs. Soft Operational Guardrails
 
-- **Hard security boundaries (enforced by kernel, crypto, SSH, or firewall):** `sops-nix` + `age` secret custody (`D-03`), systemd mount-namespace sandboxing (`D-24`, `D-34`), dedicated unprivileged service accounts (`hermes`, `aimem`, `comms`, `jobsearch`, `photoprism`, `D-42`, `D-43`), the WSL2 `hermes-runner` `ForceCommand` allowlist (`D-41`), explicit `tailscale0` TCP port allowlisting with `--netfilter-mode=nodivert` and tailnet-IP SOPS binds (`D-43`), and structural read-only WhatsApp / draft-only Gmail env locks (`D-06`).
+- **Hard security boundaries (enforced by kernel, crypto, SSH, or firewall):** `sops-nix` + `age` secret custody (`D-03`), systemd mount-namespace sandboxing (`D-24`, `D-34`), dedicated unprivileged service accounts (`hermes`, `aimem`, `comms`, `jobsearch`, `photoprism`, `govee`, `D-42`, `D-43`, `D-56`), the WSL2 `hermes-runner` `ForceCommand` allowlist (`D-41`), explicit `tailscale0` TCP port allowlisting with `--netfilter-mode=nodivert` and tailnet-IP SOPS binds (`D-43`), and structural read-only WhatsApp / draft-only Gmail env locks (`D-06`).
 - **Soft, availability-biased operational guardrails (not security boundaries):** Fail-open runtime plugin hooks (`api-spend-breaker` mode checks in `context-breaker` and `dispatch-envelope-gate`, write-size/truncation gates in `D-23`/`D-39`) and tool `approvals.deny` globs. These reduce accidental cost and operational churn without wedging sessions on hook errors; **provider-side billing caps** (OpenRouter key/account credit limits) remain the true hard spending limit.
 
 ## 3. Active Constitutional Invariants
@@ -40,11 +40,11 @@ Core architectural, custody, and runtime invariants enforced on every PR. See [d
 
 | Ref | Constitutional Invariant | Enforcement |
 | :--- | :--- | :--- |
-| D-01 | Build `aarch64-linux` on WSL2 `x86_64`; deploy via `nixos-rebuild switch --target-host --sudo` with `trusted-users = [ "root" "@wheel" ]`. | `./scripts/check.sh` |
-| D-02 | Use cached mainline `nixpkgs` kernel + `generic-extlinux-compatible` (never `nixos-hardware` RPi4 module). | `./scripts/check.sh` |
+| D-01 | Build `aarch64-linux` on WSL2 `x86_64`; deploy via `nixos-rebuild switch --target-host --sudo` with `trusted-users = [ "root" "@wheel" ]`. | `scripts/nix-invariants.nix`, `./scripts/check.sh` |
+| D-02 | Use cached mainline `nixpkgs` kernel + `generic-extlinux-compatible` (never `nixos-hardware` RPi4 module). | `scripts/nix-invariants.nix`, `./scripts/check.sh` |
 | D-03 | Manage all Tier 1 secrets via `sops-nix` + `age` (`secrets/pi.yaml`) and `sops.templates`; zero plaintext keys or IPs. | `./scripts/check.sh`, `net-id-guard` |
 | D-04 | Immutable NixOS core (`config.yaml`, `SOUL.md <= 100` lines, `skills-core/`) vs. Git-backed `/var/lib/hermes/skills-mutable/`. | `tests/test_harness_evals.py` |
-| D-05 | `$7/mo` warn / `$10/mo` hard API spend breaker; `agy` for coding lanes & correspondence; cheap/free models for Pi parent. | `modules/watchdogs.nix`, `modules/hermes.nix` |
+| D-05 | `$7/mo` warn / `$10/mo` soft API spend breaker (provider billing cap is hard); `agy` for coding lanes & correspondence; cheap/free models for Pi parent. | `modules/watchdogs.nix`, `modules/hermes.nix` |
 | D-06 | Structurally read-only WhatsApp (`armReadOnlyGuard`) and draft-only Gmail; zero autonomous outbound messaging. | `modules/comms.nix`, `tests/test_whatsapp_read_only_guard.py` |
 | D-07 | Repo-specific skills and `check.sh` stay in each repo's `.agents/`, never stuffed into global Pi Hermes home. | Repo boundary discipline |
 | D-09 | Keep Debian 13 SD untouched as physical rollback; never format or `autoFormat` `/mnt/ssd` (`166 GB` live data). | `./scripts/check.sh`, `tests/test_nix_eval_invariants.py` |
@@ -55,12 +55,12 @@ Core architectural, custody, and runtime invariants enforced on every PR. See [d
 | D-45 | Isolate `photoprism` and unprivileged workers from `carlo` home, `/run/secrets`, and cross-service state paths. | `tests/test_host_isolation_d45.py`, `nix-invariants.nix` |
 | D-48 | Enforce structural & Nix invariants via batched `scripts/nix-invariants.nix` + `pytest` AST checks instead of grep sprawl. | `tests/test_structural_invariants.py`, `nix-invariants.nix` |
 | D-51 | Fail-closed `+`-line redactor/truncation corruption gate (`redactor_gate.py`) in `apply-patch` and `review-diff.sh`. | `tests/test_redactor_gate.py`, `review-diff.sh` |
-| D-54 / D-55 | Standalone app-flake contract (`docs/app-flake-contract.md`) + base-ref Read-Only Constitution Gatekeeper (`review-diff.sh`). | `tests/test_review_diff.py`, `tests/test_nix_eval_invariants.py` |
+| D-54 / D-55 / D-70 | Standalone app-flake contract (`docs/app-flake-contract.md`), base-ref Gatekeeper (`review-diff.sh`), and `<= 15 KB` Constitution + `docs/DECISIONS.md` ledger split. | `tests/test_review_diff.py`, `tests/test_structural_invariants.py` |
 
 ## 4. Target Scope: Keep vs. Cut (Stages 1–3)
 
-- **Active services (8):** `hermes-gateway`, `hermes-dashboard`, `antigravity-cli-daemon`, `supermemory`, `digest-board`, `jobsearch-serve`, `whatsapp-spike-listener`, `photoprism`.
-- **Active timers (8):** `ai-mem-ingest`, `ai-mem-publish`, `supermemory-backup`, `resume-drive-sync`, `api-spend-breaker`, `hermes-watchdog`, `hermes-state-snapshot`, `hermes-trace-eval`.
+- **Active services (8):** `hermes-gateway`, `hermes-dashboard`, `supermemory`, `digest-board`, `jobsearch-serve`, `govee-lights`, `whatsapp-spike-listener`, `photoprism`.
+- **Active timers (12):** `ai-mem-ingest`, `ai-mem-publish`, `supermemory-backup`, `resume-drive-sync`, `skills-mutable-drive-sync`, `pi-nixos-drive-sync`, `api-spend-breaker`, `hermes-watchdog`, `hermes-state-snapshot`, `hermes-trace-eval`, `govee-lights-off`, `govee-lights-astral`.
 - **Keep plugins (4):** `dispatch-envelope-gate` (active routes + `agy-run`), `context-breaker`, `advanced-delegation`, `local-supermemory`.
-- **Context ceilings:** `SOUL.md <= 100` lines (~3 KB), `file_read_max_chars <= 16000`, `tool_output.max_bytes <= 6000` (`max_lines <= 400`), `compression.threshold_tokens <= 22000` (`threshold: 0.38`), and `context-breaker` 48K cap on 65K local routes.
+- **Context ceilings:** `SOUL.md <= 100` lines (~5.3 KB), `file_read_max_chars <= 16000`, `tool_output.max_bytes <= 6000` (`max_lines <= 400`), `compression.threshold_tokens <= 22000` (`threshold: 0.38`), and `context-breaker` 48K cap on 65K local routes.
 - **Cut permanently (do not reintroduce):** `writer-route-gate`, `claim-gate-hook`, `sync.sh` manual whitelist, `hermes-unit-guard`, `hermes-prompt-sync.py`, `hermes-watchdog-bind.py`, retired `gemini-app` shims, Writer weekly report cron, `delegation-live-stages.patch`.

@@ -1,7 +1,7 @@
 name: CI
 
 # PR-only workflow: the gate runs on pushes to the default branch and on every
-# pull request. check.sh is the source of truth for repo invariants (D-01..D-21);
+# pull request. check.sh + scripts/nix-invariants.nix + tests/test_structural_invariants.py enforce repo invariants (docs/DECISIONS.md, ADR D-48);
 # CI executes it on a fresh x86_64 runner plus pytest for plugins and harness evals.
 on:
   push:
@@ -92,7 +92,7 @@ jobs:
             done
           '
 
-      - name: Full repo checks (incl. aarch64-linux nix eval invariants, [1/14]-[14/14])
+      - name: Full repo checks (incl. aarch64-linux nix eval invariants, [1/8]-[8/8])
         run: nix develop --command ./scripts/check.sh
 
       - name: Pi NixOS system derivation instantiation (aarch64-linux drvPath)
