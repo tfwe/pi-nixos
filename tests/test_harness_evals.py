@@ -185,8 +185,50 @@ class CrossFileContractEvals(unittest.TestCase):
             "wsl-run pr-checks",
             "wsl-run pr-comments",
             "VIOLATION",
+            "pi-nixos-issue-triage",
+            "wsl-run issue-view",
+            "pr-run-log",
         ):
             self.assertIn(required, soul)
+
+    def test_issue_triage_skill_preflight_hard_stop(self) -> None:
+        skill_path = REPO_ROOT / "skills-core" / "pi-nixos-issue-triage" / "SKILL.md"
+        self.assertTrue(skill_path.is_file(), f"Missing {skill_path}")
+        skill_text = skill_path.read_text(encoding="utf-8")
+        self.assertLessEqual(len(skill_text.splitlines()), 120)
+        for required in (
+            "Preflight Hard Stop",
+            'stage: "preflight"',
+            "wsl-run staged-logs <job_id> 50",
+            "Never fetch",
+            "scripts/wsl/staged-coder.sh",
+            "scripts/wsl/hermes-wsl-dispatch.py",
+            "VIOLATION",
+            "current session",
+            "prior-session",
+            "wsl-run staged-status",
+            "wsl-run status",
+            "Max 2 loops",
+            'stage: "merge-conflict"',
+            "conflicting files",
+            "never retry or force-push",
+            "api.github.com",
+            "web_extract",
+            "not installed",
+            "Dirty/Conflicting PR Hard Stop",
+            'mergeable: "CONFLICTING"',
+            'mergeStateStatus: "DIRTY"',
+            "NEEDS-HUMAN",
+            "mergeStateStatus",
+            "headRefOid",
+            "Never run `sudo` or inspect isolated service directories on the Pi",
+            "Never invoke `sudo` on the Pi",
+            "/var/lib/*",
+            "/var/lib/comms/",
+            "/var/lib/jobsearch/",
+            "D-42",
+        ):
+            self.assertIn(required, skill_text)
 
     def test_check_sh_step_banners_are_sequential_and_consistent(self) -> None:
         check_sh = (REPO_ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")

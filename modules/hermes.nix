@@ -114,8 +114,8 @@ in
 - Command: `local-llm-status` (zero-token, read-only check of `wake-pc --status` + `GET /v1/models` on `llm-arbiter` `:8081` and `lmstudio-local` `:1234`; classifies `ok`, `pc_offline`, `port_refused`, `models_empty`, `chat_stalled`). Pass `--probe-chat` only when diagnosing a suspected stream stall.
 
 ## WSL2 PC Build Host SSH
-- Command: `wsl-run <subcommand> [args...]` runs allowlisted repo/CI/Draft-PR subcommands on the x86_64 WSL2 PC build host as unprivileged `hermes-runner` over SOPS-managed SSH (`Host wsl`, pinned host key, `ForceCommand /usr/local/bin/hermes-wsl-dispatch`, zero access to `carlo` credentials or arbitrary shells).
-- Hands-off staged coding PRs (ADR D-59): `wsl-run staged-run [--repo pi-nixos] [--issue <N>] <branch> <pr-title>` (prompt on stdin, returns `job_id` immediately), `wsl-run staged-status [<job_id>]`, `wsl-run staged-logs [<job_id>] [<lines>]`, and `wsl-run staged-cancel <job_id>`.
+- Command: `wsl-run <subcommand> [args...]` runs allowlisted repo/issue/CI/Draft-PR subcommands (`status`, `issue-list`, `issue-view <N>`, `pr-list`, `pr-checks`, `pr-comments`, `pr-run-log <run-id>`, `git-clean`, plus staged coding) on the x86_64 WSL2 PC build host as unprivileged `hermes-runner` over SOPS-managed SSH (`Host wsl`, pinned host key, `ForceCommand /usr/local/bin/hermes-wsl-dispatch`, zero access to `carlo` credentials or arbitrary shells).
+- Hands-off staged coding PRs (ADR D-59, D-62): `wsl-run staged-run [--repo pi-nixos] [--issue <N>] <branch> <pr-title>` (prompt on stdin, returns `job_id` immediately), `wsl-run staged-status [<job_id>]`, `wsl-run staged-logs [<job_id>] [<lines>]`, `wsl-run staged-cancel <job_id>`, and idle-only `wsl-run git-clean`.
 '';
 
   users.groups.hermes = {};
@@ -244,7 +244,7 @@ in
         default_model: qwen4-35b-a3b-gsq-rco-iq3_xxs
         models:
           qwen4-35b-a3b-gsq-rco-iq3_xxs:
-            context_length: 131072
+            context_length: 65536
         extra_body:
           temperature: 0.6
           top_p: 0.95
@@ -252,9 +252,9 @@ in
           min_p: 0.0
           presence_penalty: 0.0
           parallel_tool_calls: true
-          max_tokens: 16384
+          max_tokens: 6144
           chat_template_kwargs:
-            preserve_thinking: true
+            preserve_thinking: false
             reasoning_effort: "low"
 
     auxiliary:
@@ -273,7 +273,7 @@ in
     compression:
       enabled: true
       threshold: 0.5
-      threshold_tokens: 55000
+      threshold_tokens: 32000
 
     skills:
       creation_nudge_interval: 0

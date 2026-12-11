@@ -201,7 +201,7 @@ in
       environmentFile = config.sops.templates."digest-board.env".path;
     };
 
-    # ADR D-62 (Issue #35): jobsearch-serve code + sandbox now live in the
+    # ADR D-66 (Issue #35): jobsearch-serve code + sandbox now live in the
     # private tfwe/jobsearch-serve app flake; host-level resources (user,
     # groups, tmpfiles, sops templates) remain here. Tier 1 state (SQLite DB,
     # packets, bodies, serve.env) stays on the Pi under /var/lib/jobsearch.

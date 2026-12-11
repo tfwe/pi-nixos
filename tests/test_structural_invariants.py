@@ -133,6 +133,48 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
         host_skill = (REPO_ROOT / "skills-core/pi-nixos-host/SKILL.md").read_text(encoding="utf-8")
         assert "local-llm-status" in host_skill
 
+        triage_skill_path = REPO_ROOT / "skills-core/pi-nixos-issue-triage/SKILL.md"
+        assert triage_skill_path.is_file(), "Missing skills-core/pi-nixos-issue-triage/SKILL.md"
+        triage_skill = triage_skill_path.read_text(encoding="utf-8")
+        triage_lines = triage_skill.splitlines()
+        assert len(triage_lines) <= 120, f"pi-nixos-issue-triage SKILL.md has {len(triage_lines)} lines (> 120)"
+        assert triage_skill.startswith("---\n"), "SKILL.md missing YAML frontmatter"
+        assert "name: pi-nixos-issue-triage" in triage_skill
+        assert "description:" in triage_skill
+        assert "~/" not in triage_skill
+        for forbidden in ("find /nix/store", "/run/secrets", "nix-env", "nix profile"):
+            assert forbidden not in triage_skill, f"Deny-list substring {forbidden!r} in SKILL.md"
+        for required in (
+            "issue-list",
+            "issue-view",
+            "pr-list",
+            "pr-checks",
+            "pr-comments",
+            "pr-run-log",
+            "staged-run",
+            "staged-status",
+            "staged-logs",
+            "staged-cancel",
+            "git-clean",
+            "EXIT 126",
+            "NEEDS-HUMAN",
+            "VIOLATION",
+            "/var/lib/hermes/cache/scratch/",
+            "Preflight Hard Stop",
+            'stage: "preflight"',
+            "staged-logs <job_id> 50",
+            "scripts/wsl/staged-coder.sh",
+            "scripts/wsl/hermes-wsl-dispatch.py",
+            'stage: "merge-conflict"',
+            "current session",
+            "web_extract",
+            "api.github.com",
+            'mergeable: "CONFLICTING"',
+            'mergeStateStatus: "DIRTY"',
+        ):
+            assert required in triage_skill, f"pi-nixos-issue-triage SKILL.md missing {required!r}"
+        assert "Never fetch" in triage_skill and "scripts/wsl/staged-coder.sh" in triage_skill
+
         plugins_dir = REPO_ROOT / "modules/hermes/plugins"
         found = sorted(p.name for p in plugins_dir.iterdir() if p.is_dir())
         assert found == [
@@ -335,6 +377,13 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             '"staged-status"',
             '"staged-logs"',
             '"staged-cancel"',
+            '"issue-list"',
+            '"issue-view"',
+            '"pr-list"',
+            '"pr-run-log"',
+            '"git-clean"',
+            "title,state,isDraft,mergeable,mergeStateStatus,headRefName,headRefOid,url,comments,reviews",
+            "number,title,headRefName,isDraft,mergeStateStatus,url",
         ):
             assert token in dispatch_py, f"hermes-wsl-dispatch.py missing {token}"
         staged_sh = (REPO_ROOT / "scripts/wsl/staged-coder.sh").read_text(encoding="utf-8")
@@ -348,8 +397,26 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "ls-remote --exit-code --heads origin",
             "BASE_HEAD",
             "Existing PR updated:",
+            "file_read_max_chars: 16000",
+            "exceeds the context window",
+            "failed.patch",
+            "CHECKOUT_DONE",
+            "git show origin/main:ARCHITECTURE.md",
+            "gh api -X PATCH",
+            "merge-base --is-ancestor origin/main HEAD",
+            "merge --no-edit origin/main",
+            "merge --abort",
+            "merge-conflict",
         ):
             assert token in staged_sh, f"staged-coder.sh missing {token}"
+        active_staged_lines = [
+            line
+            for line in staged_sh.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        assert "gh pr edit" not in "\n".join(active_staged_lines), (
+            "staged-coder.sh must not invoke deprecated gh pr edit"
+        )
         hermes_nix = (REPO_ROOT / "modules/hermes.nix").read_text(encoding="utf-8")
         assert "printf -v q '%q'" in hermes_nix
 
@@ -359,7 +426,14 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
         assert "chmod 0711" in setup_sh
         assert "setfacl" in setup_sh
         soul_md = (REPO_ROOT / "modules/hermes/SOUL.md").read_text(encoding="utf-8")
-        for token in ("wsl-run staged-run", "wsl-run pr-checks", "wsl-run pr-comments", "VIOLATION"):
+        for token in (
+            "wsl-run staged-run",
+            "wsl-run pr-checks",
+            "wsl-run pr-comments",
+            "VIOLATION",
+            "pi-nixos-issue-triage",
+            "pr-run-log",
+        ):
             assert token in soul_md, f"SOUL.md missing {token}"
 
         post_commit = (REPO_ROOT / ".githooks/post-commit").read_text(encoding="utf-8")
@@ -476,6 +550,36 @@ class JobsearchServeSpecStructuralTest(unittest.TestCase):
         for clause in self.REQUIRED_CLAUSES:
             assert clause in text, f"docs/jobsearch-serve-flake-spec.md missing clause {clause!r}"
 
+
+class WhatsappSpikeListenerSpecStructuralTest(unittest.TestCase):
+    """ADR D-54: docs/whatsapp-spike-listener-flake-spec.md must exist and carry required clauses."""
+
+    REQUIRED_CLAUSES = (
+        'inputs.whatsapp-spike-listener.inputs.nixpkgs.follows = "nixpkgs"',
+        "buildNpmPackage",
+        "npmDepsHash",
+        "WHATSAPP_READ_ONLY=1",
+        "ARM_READ_ONLY_GUARD=1",
+        "armReadOnlyGuard",
+        "PrivateDevices = true",
+        "watchdog-alert@%n.service",
+        "/var/lib/comms/whatsapp-spike",
+        "state/whatsapp_chats.json",
+        "gitleaks",
+    )
+
+    def test_spec_doc_exists_with_required_clauses(self) -> None:
+        spec = REPO_ROOT / "docs" / "whatsapp-spike-listener-flake-spec.md"
+        assert spec.is_file(), (
+            "docs/whatsapp-spike-listener-flake-spec.md must exist (ADR D-54, Issue #36)"
+        )
+        text = spec.read_text(encoding="utf-8")
+        for clause in self.REQUIRED_CLAUSES:
+            assert clause in text, (
+                f"docs/whatsapp-spike-listener-flake-spec.md missing clause {clause!r}"
+            )
+
+
 class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
     """ADR D-61 (extending D-44): PRIVATE_FLAKES_TOKEN must only be bound to the
     dedicated prefetch step in .github/workflows/ci.yml and never persisted to nix.conf."""
@@ -506,6 +610,29 @@ class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
     def test_adr_d61_recorded_in_architecture(self) -> None:
         arch_text = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
         assert "**D-61**" in arch_text, "ARCHITECTURE.md must record ADR D-61"
+        assert "**D-62**" in arch_text, "ARCHITECTURE.md must record ADR D-62"
+        assert "**D-63**" in arch_text, "ARCHITECTURE.md must record ADR D-63"
+        assert "**D-64**" in arch_text, "ARCHITECTURE.md must record ADR D-64"
+        assert "**D-65**" in arch_text, "ARCHITECTURE.md must record ADR D-65"
+        assert "**D-66**" in arch_text, "ARCHITECTURE.md must record ADR D-66"
+
+    def test_hermes_llm_arbiter_loop_guards(self) -> None:
+        hermes_nix = (REPO_ROOT / "modules/hermes.nix").read_text(encoding="utf-8")
+        for required in (
+            "context_length: 65536",
+            "max_tokens: 6144",
+            "preserve_thinking: false",
+        ):
+            assert required in hermes_nix, f"modules/hermes.nix missing {required!r}"
+        for forbidden in (
+            "context_length: 131072",
+            "max_tokens: 16384",
+            "preserve_thinking: true",
+        ):
+            assert forbidden not in hermes_nix, f"modules/hermes.nix still contains {forbidden!r}"
+        m = re.search(r"threshold_tokens:\s*(\d+)", hermes_nix)
+        assert m is not None, "modules/hermes.nix missing compression.threshold_tokens"
+        assert int(m.group(1)) <= 36000, f"compression.threshold_tokens={m.group(1)} exceeds 36000"
 
 
 if __name__ == "__main__":
