@@ -203,6 +203,15 @@ class CrossFileContractEvals(unittest.TestCase):
             "Never fetch",
             "scripts/wsl/staged-coder.sh",
             "scripts/wsl/hermes-wsl-dispatch.py",
+            "VIOLATION",
+            "current session",
+            "prior-session",
+            "wsl-run staged-status",
+            "wsl-run status",
+            "Max 2 loops",
+            'stage: "merge-conflict"',
+            "conflicting files",
+            "never retry or force-push",
         ):
             self.assertIn(required, skill_text)
 

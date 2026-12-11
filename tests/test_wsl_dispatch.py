@@ -666,16 +666,42 @@ class TestWslDispatch(unittest.TestCase):
             "failed.patch",
             "failed-untracked.txt",
             "CHECKOUT_DONE",
-            "gh pr edit",
+            "gh api -X PATCH",
+            "merge-base --is-ancestor origin/main HEAD",
+            "merge --no-edit origin/main",
+            "diff --name-only --diff-filter=U",
+            "merge --abort",
+            'write_state_file "stage.txt" "merge-conflict"',
         ):
             self.assertIn(required, text)
+
+        active_lines = [
+            line
+            for line in text.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        self.assertNotIn("gh pr edit", "\n".join(active_lines))
+
+        self.assertLess(
+            text.index("merge --no-edit origin/main"),
+            text.index('BASE_HEAD="$(git rev-parse HEAD)"'),
+        )
+        self.assertLess(
+            text.index('BASE_HEAD="$(git rev-parse HEAD)"'),
+            text.index("# STAGE 2:"),
+        )
 
         stage4_section = text.split("# STAGE 4: COMMIT, PUSH & DRAFT PR", 1)[1]
         self.assertLess(
             stage4_section.index("git add -A"),
             stage4_section.index("assert_no_custody_touch"),
         )
-        self.assertIn('git status --porcelain', stage4_section)
+        self.assertIn("git status --porcelain", stage4_section)
+        self.assertIn(
+            'gh api -X PATCH --silent "repos/${REPO_SLUG}/pulls/${EXISTING_PR_NUM}" -f title="$PR_TITLE"',
+            stage4_section,
+        )
+        self.assertNotIn("gh pr edit", stage4_section)
 
         preflight_before_dirty = text.split("git status --porcelain", 1)[0]
         preflight_code_lines = [

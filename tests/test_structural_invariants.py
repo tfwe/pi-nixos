@@ -165,6 +165,8 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "staged-logs <job_id> 50",
             "scripts/wsl/staged-coder.sh",
             "scripts/wsl/hermes-wsl-dispatch.py",
+            'stage: "merge-conflict"',
+            "current session",
         ):
             assert required in triage_skill, f"pi-nixos-issue-triage SKILL.md missing {required!r}"
         assert "Never fetch" in triage_skill and "scripts/wsl/staged-coder.sh" in triage_skill
@@ -394,9 +396,21 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "failed.patch",
             "CHECKOUT_DONE",
             "git show origin/main:ARCHITECTURE.md",
-            "gh pr edit",
+            "gh api -X PATCH",
+            "merge-base --is-ancestor origin/main HEAD",
+            "merge --no-edit origin/main",
+            "merge --abort",
+            "merge-conflict",
         ):
             assert token in staged_sh, f"staged-coder.sh missing {token}"
+        active_staged_lines = [
+            line
+            for line in staged_sh.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        assert "gh pr edit" not in "\n".join(active_staged_lines), (
+            "staged-coder.sh must not invoke deprecated gh pr edit"
+        )
         hermes_nix = (REPO_ROOT / "modules/hermes.nix").read_text(encoding="utf-8")
         assert "printf -v q '%q'" in hermes_nix
 
@@ -562,6 +576,7 @@ class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
         assert "**D-61**" in arch_text, "ARCHITECTURE.md must record ADR D-61"
         assert "**D-62**" in arch_text, "ARCHITECTURE.md must record ADR D-62"
         assert "**D-63**" in arch_text, "ARCHITECTURE.md must record ADR D-63"
+        assert "**D-64**" in arch_text, "ARCHITECTURE.md must record ADR D-64"
 
     def test_hermes_llm_arbiter_loop_guards(self) -> None:
         hermes_nix = (REPO_ROOT / "modules/hermes.nix").read_text(encoding="utf-8")

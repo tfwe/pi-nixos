@@ -292,10 +292,29 @@ if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
   echo "    Remote branch origin/$BRANCH exists; checking out for remediation/continuation..."
   git fetch origin "$BRANCH"
   git checkout -B "$BRANCH" "origin/$BRANCH"
+  CHECKOUT_DONE=1
+  if ! git -C "$REPO_DIR" merge-base --is-ancestor origin/main HEAD; then
+    echo "    Branch $BRANCH is behind origin/main; merging origin/main..."
+    if ! git -C "$REPO_DIR" merge --no-edit origin/main; then
+      CONFLICT_FILES="$(git -C "$REPO_DIR" diff --name-only --diff-filter=U || true)"
+      git -C "$REPO_DIR" merge --abort >/dev/null 2>&1 || true
+      write_state_file "stage.txt" "merge-conflict"
+      if [ -n "$CONFLICT_FILES" ]; then
+        write_state_file "merge_conflicts.txt" "$CONFLICT_FILES"
+      fi
+      echo "ERROR: merge conflict merging origin/main into $BRANCH (merge aborted; worktree clean)." >&2
+      if [ -n "$CONFLICT_FILES" ]; then
+        echo "Conflicting files:" >&2
+        printf '%s\n' "$CONFLICT_FILES" | sed 's/^/  - /' >&2
+      fi
+      exit 1
+    fi
+    echo "    Cleanly merged origin/main into $BRANCH."
+  fi
 else
   git checkout -B "$BRANCH" origin/main
+  CHECKOUT_DONE=1
 fi
-CHECKOUT_DONE=1
 BASE_HEAD="$(git rev-parse HEAD)"
 
 mkdir -p "$CACHE_DIR"
@@ -752,9 +771,14 @@ EXISTING_PR_URL="$(gh pr list --head "$BRANCH" --state open --json url --jq '.[0
 if [ -n "$EXISTING_PR_URL" ]; then
   if [ -n "$PR_TITLE" ]; then
     CURRENT_PR_TITLE="$(gh pr view "$EXISTING_PR_URL" --json title --jq '.title // empty' 2>/dev/null || true)"
+    EXISTING_PR_NUM="$(gh pr view "$EXISTING_PR_URL" --json number --jq '.number // empty' 2>/dev/null || true)"
     if [ -n "$CURRENT_PR_TITLE" ] && [ "$CURRENT_PR_TITLE" != "$PR_TITLE" ]; then
-      echo "==> Syncing existing PR title to: $PR_TITLE"
-      gh pr edit "$EXISTING_PR_URL" --title "$PR_TITLE"
+      if ! printf '%s' "$EXISTING_PR_NUM" | grep -qE '^[0-9]+$'; then
+        echo "ERROR: unable to resolve numeric PR number for $EXISTING_PR_URL" >&2
+        exit 1
+      fi
+      echo "==> Syncing existing PR #${EXISTING_PR_NUM} title via REST API to: $PR_TITLE"
+      (cd "$REPO_DIR" && gh api -X PATCH --silent "repos/${REPO_SLUG}/pulls/${EXISTING_PR_NUM}" -f title="$PR_TITLE")
     fi
   fi
   PR_URL="$EXISTING_PR_URL"
