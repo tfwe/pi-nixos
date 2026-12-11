@@ -12,6 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DISPATCH_PATH = REPO_ROOT / "scripts" / "wsl" / "hermes-wsl-dispatch.py"
@@ -98,6 +99,21 @@ BAD_COMMANDS = [
     "staged-cancel",
     "staged-cancel ../etc",
     "staged-cancel not-a-job-id",
+    "issue-list extra",
+    "issue-list --all",
+    "issue-view",
+    "issue-view abc",
+    "issue-view 0",
+    "issue-view 35 extra",
+    "pr-list extra",
+    "pr-list --all",
+    "pr-run-log",
+    "pr-run-log abc",
+    "pr-run-log 0",
+    "pr-run-log 100000000000000",
+    "pr-run-log 12345 extra",
+    "git-clean extra",
+    "git-clean --force",
 ]
 
 BAD_PATCHES = [
@@ -459,6 +475,158 @@ class TestWslDispatch(unittest.TestCase):
             self.assertEqual(done_status["elapsed_s"], 300)
             self.assertEqual(done_status["pr_url"], "https://github.com/tfwe/pi-nixos/pull/99")
 
+    def test_issue_pr_list_run_log_and_git_clean_verbs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+
+            cmd, needs_stdin = DISPATCH.build_command("issue-list", repo, current_branch="main")
+            self.assertEqual(
+                cmd,
+                [
+                    "gh",
+                    "issue",
+                    "list",
+                    "--state",
+                    "open",
+                    "--limit",
+                    "30",
+                    "--json",
+                    "number,title,labels,milestone",
+                ],
+            )
+            self.assertFalse(needs_stdin)
+
+            cmd, needs_stdin = DISPATCH.build_command("issue-view 35", repo, current_branch="main")
+            self.assertEqual(
+                cmd,
+                [
+                    "gh",
+                    "issue",
+                    "view",
+                    "35",
+                    "--json",
+                    "number,title,state,body,labels,milestone,comments",
+                ],
+            )
+            self.assertFalse(needs_stdin)
+
+            cmd, needs_stdin = DISPATCH.build_command("pr-list", repo, current_branch="main")
+            self.assertEqual(
+                cmd,
+                [
+                    "gh",
+                    "pr",
+                    "list",
+                    "--state",
+                    "open",
+                    "--limit",
+                    "20",
+                    "--json",
+                    "number,title,headRefName,isDraft,url",
+                ],
+            )
+            self.assertFalse(needs_stdin)
+
+            cmd, needs_stdin = DISPATCH.build_command(
+                "pr-run-log 1234567890", repo, current_branch="main"
+            )
+            self.assertEqual(cmd, ["__pr_run_log__", "1234567890"])
+            self.assertFalse(needs_stdin)
+
+            cmd, needs_stdin = DISPATCH.build_command("git-clean", repo, current_branch="main")
+            self.assertEqual(cmd, ["__git_clean__"])
+            self.assertFalse(needs_stdin)
+
+    def test_pr_run_log_truncates_to_120_lines_and_validates_id(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            for bad_id in ("", "abc", "0", "100000000000000"):
+                with (
+                    self.subTest(bad_id=bad_id),
+                    self.assertRaises(DISPATCH.DispatchRejectedError),
+                ):
+                    DISPATCH.get_pr_run_log(repo, bad_id)
+
+            long_output = "\n".join(f"line-{i}" for i in range(1, 201)) + "\n"
+            fake_proc = subprocess.CompletedProcess(
+                args=["gh", "run", "view", "987654", "--log-failed"],
+                returncode=0,
+                stdout=long_output,
+                stderr="",
+            )
+            with mock.patch.object(DISPATCH.subprocess, "run", return_value=fake_proc) as run_mock:
+                rc, out, err = DISPATCH.get_pr_run_log(repo, "987654")
+            self.assertEqual(rc, 0)
+            self.assertEqual(err, "")
+            out_lines = out.splitlines()
+            self.assertEqual(len(out_lines), DISPATCH.MAX_RUN_LOG_LINES)
+            self.assertEqual(out_lines[0], "line-81")
+            self.assertEqual(out_lines[-1], "line-200")
+            run_mock.assert_called_once_with(
+                ["gh", "run", "view", "987654", "--log-failed"],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+
+    def test_git_clean_refuses_while_staged_active_and_cleans_when_idle(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            state_dir = root / "state"
+            jobs_dir = state_dir / "jobs"
+            job_id = "20261210T120000Z-abcdef01"
+            (jobs_dir / job_id).mkdir(parents=True)
+
+            def _git(*git_args: str) -> None:
+                proc = subprocess.run(  # noqa: S603
+                    ["git", *git_args],  # noqa: S607
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+
+            _git("init", "-b", "feat/test-clean")
+            _git("config", "user.name", "Test User")
+            _git("config", "user.email", "test@example.com")
+            tracked = repo / "tracked.txt"
+            tracked.write_text("clean\n", encoding="utf-8")
+            _git("add", "tracked.txt")
+            _git("commit", "-m", "init")
+
+            tracked.write_text("dirty\n", encoding="utf-8")
+            untracked = repo / "stray.txt"
+            untracked.write_text("stray\n", encoding="utf-8")
+
+            (state_dir / "active-pi-nixos.json").write_text(
+                json.dumps({"job_id": job_id, "pid": os.getpid()}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(DISPATCH.DispatchRejectedError):
+                DISPATCH.clean_repo_worktree(repo, state_root=state_dir)
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "SSH_ORIGINAL_COMMAND": "git-clean",
+                    "HERMES_RUNNER_REPO": str(repo),
+                    "HERMES_STAGED_STATE_DIR": str(state_dir),
+                },
+            ):
+                self.assertEqual(DISPATCH.main(), DISPATCH.EXIT_REJECTED)
+            self.assertEqual(tracked.read_text(encoding="utf-8"), "dirty\n")
+            self.assertTrue(untracked.is_file())
+
+            (jobs_dir / job_id / "exit_code.txt").write_text("0\n", encoding="utf-8")
+            res = DISPATCH.clean_repo_worktree(repo, state_root=state_dir)
+            self.assertEqual(res, {"cleaned": True, "branch": "feat/test-clean"})
+            self.assertEqual(tracked.read_text(encoding="utf-8"), "clean\n")
+            self.assertFalse(untracked.exists())
+
     def test_staged_coder_script_syntax_and_invariants(self) -> None:
         self.assertTrue(STAGED_CODER_PATH.is_file())
         proc = subprocess.run(  # noqa: S603
@@ -483,8 +651,26 @@ class TestWslDispatch(unittest.TestCase):
             "GIT_CONFIG_GLOBAL=/dev/null",
             "git_meta_before.sha256",
             "core.hooksPath=/dev/null",
+            "git show origin/main:ARCHITECTURE.md",
+            "Latest ADR on origin/main:",
+            "file_read_max_chars: 16000",
+            "max_bytes: 10000",
+            "threshold: 0.35",
+            "threshold_tokens: 22000",
+            "exceeds the context window|HTTP 400|repetition loop",
+            "STAGE2_BAD",
+            "failed.patch",
+            "CHECKOUT_DONE",
+            "gh pr edit",
         ):
             self.assertIn(required, text)
+
+        stage4_section = text.split("# STAGE 4: COMMIT, PUSH & DRAFT PR", 1)[1]
+        self.assertLess(
+            stage4_section.index("git add -A"),
+            stage4_section.index("assert_no_custody_touch"),
+        )
+        self.assertIn('git status --porcelain', stage4_section)
 
 
 if __name__ == "__main__":

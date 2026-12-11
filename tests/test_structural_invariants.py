@@ -133,6 +133,36 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
         host_skill = (REPO_ROOT / "skills-core/pi-nixos-host/SKILL.md").read_text(encoding="utf-8")
         assert "local-llm-status" in host_skill
 
+        triage_skill_path = REPO_ROOT / "skills-core/pi-nixos-issue-triage/SKILL.md"
+        assert triage_skill_path.is_file(), "Missing skills-core/pi-nixos-issue-triage/SKILL.md"
+        triage_skill = triage_skill_path.read_text(encoding="utf-8")
+        triage_lines = triage_skill.splitlines()
+        assert len(triage_lines) <= 120, f"pi-nixos-issue-triage SKILL.md has {len(triage_lines)} lines (> 120)"
+        assert triage_skill.startswith("---\n"), "SKILL.md missing YAML frontmatter"
+        assert "name: pi-nixos-issue-triage" in triage_skill
+        assert "description:" in triage_skill
+        assert "~/" not in triage_skill
+        for forbidden in ("find /nix/store", "/run/secrets", "nix-env", "nix profile"):
+            assert forbidden not in triage_skill, f"Deny-list substring {forbidden!r} in SKILL.md"
+        for required in (
+            "issue-list",
+            "issue-view",
+            "pr-list",
+            "pr-checks",
+            "pr-comments",
+            "pr-run-log",
+            "staged-run",
+            "staged-status",
+            "staged-logs",
+            "staged-cancel",
+            "git-clean",
+            "EXIT 126",
+            "NEEDS-HUMAN",
+            "VIOLATION",
+            "/var/lib/hermes/cache/scratch/",
+        ):
+            assert required in triage_skill, f"pi-nixos-issue-triage SKILL.md missing {required!r}"
+
         plugins_dir = REPO_ROOT / "modules/hermes/plugins"
         found = sorted(p.name for p in plugins_dir.iterdir() if p.is_dir())
         assert found == [
@@ -335,6 +365,11 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             '"staged-status"',
             '"staged-logs"',
             '"staged-cancel"',
+            '"issue-list"',
+            '"issue-view"',
+            '"pr-list"',
+            '"pr-run-log"',
+            '"git-clean"',
         ):
             assert token in dispatch_py, f"hermes-wsl-dispatch.py missing {token}"
         staged_sh = (REPO_ROOT / "scripts/wsl/staged-coder.sh").read_text(encoding="utf-8")
@@ -348,6 +383,12 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "ls-remote --exit-code --heads origin",
             "BASE_HEAD",
             "Existing PR updated:",
+            "file_read_max_chars: 16000",
+            "exceeds the context window",
+            "failed.patch",
+            "CHECKOUT_DONE",
+            "git show origin/main:ARCHITECTURE.md",
+            "gh pr edit",
         ):
             assert token in staged_sh, f"staged-coder.sh missing {token}"
         hermes_nix = (REPO_ROOT / "modules/hermes.nix").read_text(encoding="utf-8")
@@ -359,7 +400,14 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
         assert "chmod 0711" in setup_sh
         assert "setfacl" in setup_sh
         soul_md = (REPO_ROOT / "modules/hermes/SOUL.md").read_text(encoding="utf-8")
-        for token in ("wsl-run staged-run", "wsl-run pr-checks", "wsl-run pr-comments", "VIOLATION"):
+        for token in (
+            "wsl-run staged-run",
+            "wsl-run pr-checks",
+            "wsl-run pr-comments",
+            "VIOLATION",
+            "pi-nixos-issue-triage",
+            "pr-run-log",
+        ):
             assert token in soul_md, f"SOUL.md missing {token}"
 
         post_commit = (REPO_ROOT / ".githooks/post-commit").read_text(encoding="utf-8")
@@ -506,6 +554,7 @@ class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
     def test_adr_d61_recorded_in_architecture(self) -> None:
         arch_text = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
         assert "**D-61**" in arch_text, "ARCHITECTURE.md must record ADR D-61"
+        assert "**D-62**" in arch_text, "ARCHITECTURE.md must record ADR D-62"
 
 
 if __name__ == "__main__":
