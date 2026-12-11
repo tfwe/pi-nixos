@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Staged 3-agent WSL2 coding orchestrator (ADR D-59):
 #   Stage 1: Plan with Neon via agy-run (--mode plan --yes, 1 short read-only call, fail-closed)
-#   Stage 2: Execute & verify with ephemeral headless hermes (--oneshot, 65k ctx, llm-arbiter :8081)
+#   Stage 2: Execute & verify with ephemeral headless hermes (--oneshot, 65k ctx, llm-arbiter :8081),
+#            or offload directly to agy (--mode accept-edits) when llm-arbiter reports gpu_busy (ADR D-67)
 #   Stage 3: Conditional Neon rescue via agy-run (--mode accept-edits --yes, ONLY if Stage 2 fails)
 #   Stage 4: Custody & redactor gate, commit on feature branch, push, and open Draft PR
 #
@@ -54,9 +55,11 @@ ARBITER_BASE_URL="${ARBITER_BASE_URL:-}"
 ARBITER_API_KEY="${ARBITER_API_KEY:-strata-local}"
 ARBITER_MODEL="${ARBITER_MODEL:-}"
 ARBITER_CTX="${ARBITER_CTX:-65536}"
+STAGED_OFFLOAD_ON_GPU_BUSY="${STAGED_OFFLOAD_ON_GPU_BUSY:-1}"
+PROBE_HEALTH_ONLY="${PROBE_HEALTH_ONLY:-0}"
 
 usage() {
-  sed -n '2,12p' "$0"
+  sed -n '2,13p' "$0"
 }
 
 while [ "$#" -gt 0 ]; do
@@ -73,6 +76,7 @@ while [ "$#" -gt 0 ]; do
     --max-retries) MAX_LOCAL_RETRIES="${2:-}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --no-pr) NO_PR=1; shift ;;
+    --probe-health) PROBE_HEALTH_ONLY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: unknown flag: $1" >&2; exit 2 ;;
   esac
@@ -116,6 +120,99 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+
+GPU_BUSY="0"
+GPU_BUSY_REASON=""
+ARBITER_HEALTH_URL=""
+
+parse_arbiter_health_json() {
+  local raw_json="${1:-}"
+  python3 - "$raw_json" << 'PYEOF'
+import json, re, sys
+
+raw = sys.argv[1] if len(sys.argv) > 1 else ""
+busy = False
+reason = ""
+if raw.strip():
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        payload = None
+    if isinstance(payload, dict):
+        state = payload.get("state")
+        if not isinstance(state, dict):
+            state = {}
+        if payload.get("gpu_busy") is True or state.get("gaming_active") is True:
+            busy = True
+            raw_reason = payload.get("gpu_busy_reason")
+            if isinstance(raw_reason, str) and raw_reason.strip():
+                reason = raw_reason.strip()
+            else:
+                detected_game = state.get("detected_game")
+                if isinstance(detected_game, str) and detected_game.strip():
+                    reason = f"game:{detected_game.strip()}"
+                else:
+                    reason = "gpu_busy"
+if busy:
+    reason = " ".join(reason.split())
+    reason = re.sub(r"[^A-Za-z0-9._:() -]", "", reason).strip()[:80].strip()
+    if not reason:
+        reason = "gpu_busy"
+else:
+    reason = ""
+print("1" if busy else "0")
+print(reason)
+PYEOF
+}
+
+probe_arbiter_health() {
+  local health_json parsed_out parsed_busy parsed_reason
+  ARBITER_BASE_URL="${ARBITER_BASE_URL%/}"
+  ARBITER_HEALTH_URL="${ARBITER_BASE_URL%/v1}/health"
+  GPU_BUSY="0"
+  GPU_BUSY_REASON=""
+  health_json="$(curl -fsS --max-time 3 "$ARBITER_HEALTH_URL" 2>/dev/null || true)"
+  if [ -z "$health_json" ]; then
+    return 0
+  fi
+  parsed_out="$(parse_arbiter_health_json "$health_json" 2>/dev/null || true)"
+  parsed_busy="$(printf '%s
+' "$parsed_out" | sed -n '1p')"
+  parsed_reason="$(printf '%s
+' "$parsed_out" | sed -n '2p')"
+  if [ "$parsed_busy" = "1" ]; then
+    GPU_BUSY="1"
+    GPU_BUSY_REASON="${parsed_reason:-gpu_busy}"
+  fi
+}
+
+if [ "$PROBE_HEALTH_ONLY" = "1" ]; then
+  if [ -z "$ARBITER_BASE_URL" ] && command -v ss >/dev/null 2>&1; then
+    ARBITER_ADDR="$(ss -tlnH 'sport = :8081' | awk '{print $4}' | head -n 1 || true)"
+    if [ -n "$ARBITER_ADDR" ]; then
+      case "$ARBITER_ADDR" in
+        0.0.0.0:8081|\*:8081) ARBITER_ADDR="127.0.0.1:8081" ;;
+      esac
+      ARBITER_BASE_URL="http://${ARBITER_ADDR}/v1"
+    fi
+  fi
+  if [ -n "$ARBITER_BASE_URL" ]; then
+    probe_arbiter_health
+  fi
+  OFFLOAD_TO_AGY="0"
+  if [ "$STAGED_OFFLOAD_ON_GPU_BUSY" = "1" ] && [ "$GPU_BUSY" = "1" ]; then
+    OFFLOAD_TO_AGY="1"
+  fi
+  printf 'ARBITER_HEALTH_URL=%s
+' "$ARBITER_HEALTH_URL"
+  printf 'GPU_BUSY=%s
+' "$GPU_BUSY"
+  printf 'GPU_BUSY_REASON=%s
+' "$GPU_BUSY_REASON"
+  printf 'OFFLOAD_TO_AGY=%s
+' "$OFFLOAD_TO_AGY"
+  exit 0
+fi
 
 write_state_file "stage.txt" "preflight"
 
@@ -212,14 +309,20 @@ if [ -z "$ARBITER_BASE_URL" ]; then
   ARBITER_BASE_URL="http://${ARBITER_ADDR}/v1"
 fi
 
-echo "==> Checking llm-arbiter at ${ARBITER_BASE_URL}..."
-MODELS_JSON="$(curl -fsS --max-time 4 -H "Authorization: Bearer ${ARBITER_API_KEY}" "${ARBITER_BASE_URL}/models" 2>/dev/null || true)"
-if [ -z "$MODELS_JSON" ]; then
-  echo "ERROR: llm-arbiter is not reachable at ${ARBITER_BASE_URL}." >&2
-  exit 1
-fi
+probe_arbiter_health
+STAGE2_OFFLOADED_TO_AGY=0
+if [ "$STAGED_OFFLOAD_ON_GPU_BUSY" = "1" ] && [ "$GPU_BUSY" = "1" ]; then
+  STAGE2_OFFLOADED_TO_AGY=1
+  echo "==> llm-arbiter /health reports GPU busy (${GPU_BUSY_REASON}); skipping local /models check and hermes CLI resolution (Stage 2 will offload to agy)."
+else
+  echo "==> Checking llm-arbiter at ${ARBITER_BASE_URL}..."
+  MODELS_JSON="$(curl -fsS --max-time 4 -H "Authorization: Bearer ${ARBITER_API_KEY}" "${ARBITER_BASE_URL}/models" 2>/dev/null || true)"
+  if [ -z "$MODELS_JSON" ]; then
+    echo "ERROR: llm-arbiter is not reachable at ${ARBITER_BASE_URL}." >&2
+    exit 1
+  fi
 
-ARBITER_MODEL="$(python3 - "$MODELS_JSON" "$ARBITER_MODEL" << 'PYEOF'
+  ARBITER_MODEL="$(python3 - "$MODELS_JSON" "$ARBITER_MODEL" << 'PYEOF'
 import json, sys
 raw, preferred = sys.argv[1], sys.argv[2]
 data = json.loads(raw)
@@ -235,17 +338,17 @@ for m in ids:
         sys.exit(0)
 print(ids[0])
 PYEOF
-)" || {
-  echo "ERROR: llm-arbiter at ${ARBITER_BASE_URL} returned no loaded models." >&2
-  exit 1
-}
-echo "    Using llm-arbiter model: ${ARBITER_MODEL} @ ${ARBITER_BASE_URL} (ctx=${ARBITER_CTX})"
+  )" || {
+    echo "ERROR: llm-arbiter at ${ARBITER_BASE_URL} returned no loaded models." >&2
+    exit 1
+  }
+  echo "    Using llm-arbiter model: ${ARBITER_MODEL} @ ${ARBITER_BASE_URL} (ctx=${ARBITER_CTX})"
 
-# Resolve declarative hermes binary from pinned hermes-agent flake input (pure read-only; never mutates flake.lock).
-echo "==> Resolving declarative hermes CLI from ${FLAKE_DIR} flake.lock..."
-HERMES_BIN="$(command -v hermes 2>/dev/null || true)"
-if [ -z "$HERMES_BIN" ]; then
-  HERMES_FLAKE_PATH="$(python3 - "$FLAKE_DIR" << 'PYEOF'
+  # Resolve declarative hermes binary from pinned hermes-agent flake input (pure read-only; never mutates flake.lock).
+  echo "==> Resolving declarative hermes CLI from ${FLAKE_DIR} flake.lock..."
+  HERMES_BIN="$(command -v hermes 2>/dev/null || true)"
+  if [ -z "$HERMES_BIN" ]; then
+    HERMES_FLAKE_PATH="$(python3 - "$FLAKE_DIR" << 'PYEOF'
 import json, pathlib, subprocess, sys
 flake_dir = sys.argv[1]
 proc = subprocess.run(
@@ -267,15 +370,16 @@ if not isinstance(key, str) or key not in nodes:
 locked = nodes[key]["locked"]
 print("github:{owner}/{repo}/{rev}".format(**locked))
 PYEOF
-  )"
-  HERMES_STORE_OUT="$(nix build --no-link --print-out-paths "${HERMES_FLAKE_PATH}#packages.x86_64-linux.default")"
-  HERMES_BIN="${HERMES_STORE_OUT}/bin/hermes"
+    )"
+    HERMES_STORE_OUT="$(nix build --no-link --print-out-paths "${HERMES_FLAKE_PATH}#packages.x86_64-linux.default")"
+    HERMES_BIN="${HERMES_STORE_OUT}/bin/hermes"
+  fi
+  if [ ! -x "$HERMES_BIN" ]; then
+    echo "ERROR: unable to resolve executable hermes binary ($HERMES_BIN)" >&2
+    exit 1
+  fi
+  echo "    Using hermes CLI: $HERMES_BIN"
 fi
-if [ ! -x "$HERMES_BIN" ]; then
-  echo "ERROR: unable to resolve executable hermes binary ($HERMES_BIN)" >&2
-  exit 1
-fi
-echo "    Using hermes CLI: $HERMES_BIN"
 
 cd "$REPO_DIR"
 REPO_SLUG="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
@@ -570,16 +674,26 @@ fi
 # ==============================================================================
 # STAGE 2: EXECUTE WITH EPHEMERAL HEADLESS HERMES (llm-arbiter qwen4 35b, $0)
 # ==============================================================================
-write_state_file "stage.txt" "stage2-execute"
 : > "$CHECK_LOG"
 VERIFY_OK=0
 PREV_STAGE2_BAD=0
 PREV_STAGE2_LOG=""
-for attempt in $(seq 1 "$((MAX_LOCAL_RETRIES + 1))"); do
-  EXEC_PROMPT="$WORKDIR/exec_prompt_${attempt}.txt"
-  if [ "$attempt" -eq 1 ]; then
-    echo "==> [Stage 2/4] Executing plan locally with ephemeral hermes (${ARBITER_MODEL} via llm-arbiter, attempt ${attempt})..."
-    cat > "$EXEC_PROMPT" << EOF
+if [ "$STAGED_OFFLOAD_ON_GPU_BUSY" = "1" ] && [ "$STAGE2_OFFLOADED_TO_AGY" -ne 1 ]; then
+  probe_arbiter_health
+  if [ "$GPU_BUSY" = "1" ]; then
+    STAGE2_OFFLOADED_TO_AGY=1
+  fi
+fi
+if [ "$STAGE2_OFFLOADED_TO_AGY" -eq 1 ]; then
+  write_state_file "stage.txt" "stage2-agy-offload"
+  echo "==> [Stage 2/4] GPU busy (${GPU_BUSY_REASON}); skipping local qwen4 and offloading directly to agy (--mode accept-edits)..."
+else
+  write_state_file "stage.txt" "stage2-execute"
+  for attempt in $(seq 1 "$((MAX_LOCAL_RETRIES + 1))"); do
+    EXEC_PROMPT="$WORKDIR/exec_prompt_${attempt}.txt"
+    if [ "$attempt" -eq 1 ]; then
+      echo "==> [Stage 2/4] Executing plan locally with ephemeral hermes (${ARBITER_MODEL} via llm-arbiter, attempt ${attempt})..."
+      cat > "$EXEC_PROMPT" << EOF
 Execute the implementation plan below in ${REPO_DIR} on branch ${BRANCH}.
 
 CRITICAL EFFICIENCY & SAFETY RULES:
@@ -591,9 +705,9 @@ CRITICAL EFFICIENCY & SAFETY RULES:
 === IMPLEMENTATION PLAN ===
 $(cat "$PLAN_MD")
 EOF
-  elif [ "$PREV_STAGE2_BAD" -eq 1 ]; then
-    echo "==> [Stage 2/4] Prior local attempt exited abnormally or hit context/loop ceiling; retrying (${ARBITER_MODEL}, attempt ${attempt})..."
-    cat > "$EXEC_PROMPT" << EOF
+    elif [ "$PREV_STAGE2_BAD" -eq 1 ]; then
+      echo "==> [Stage 2/4] Prior local attempt exited abnormally or hit context/loop ceiling; retrying (${ARBITER_MODEL}, attempt ${attempt})..."
+      cat > "$EXEC_PROMPT" << EOF
 The previous Stage 2 execution attempt exited abnormally or hit a context/repetition ceiling in ${REPO_DIR} on branch ${BRANCH}.
 Inspect ONLY the remaining target files from the plan (using targeted line ranges), finish the remaining edits cleanly, run \`git add -A\`, and STOP immediately (the orchestrator runs verification after you exit).
 Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never run git commit, never push, never run nixos-rebuild.
@@ -607,17 +721,17 @@ $(git diff HEAD --stat)
 === LAST 40 LINES OF PRIOR STAGE 2 LOG ===
 $(tail -n 40 "$PREV_STAGE2_LOG" 2>/dev/null || true)
 EOF
-    if [ -s "$CHECK_LOG" ]; then
-      {
-        printf '
-=== LAST 100 LINES OF VERIFICATION FAILURE ===
-'
-        tail -n 100 "$CHECK_LOG"
-      } >> "$EXEC_PROMPT"
-    fi
-  else
-    echo "==> [Stage 2/4] Local verification failed; retrying with ephemeral hermes (${ARBITER_MODEL}, attempt ${attempt})..."
-    cat > "$EXEC_PROMPT" << EOF
+      if [ -s "$CHECK_LOG" ]; then
+        {
+          printf '
+  === LAST 100 LINES OF VERIFICATION FAILURE ===
+  '
+          tail -n 100 "$CHECK_LOG"
+        } >> "$EXEC_PROMPT"
+      fi
+    else
+      echo "==> [Stage 2/4] Local verification failed; retrying with ephemeral hermes (${ARBITER_MODEL}, attempt ${attempt})..."
+      cat > "$EXEC_PROMPT" << EOF
 The verification gate failed after your previous edits in ${REPO_DIR} on branch ${BRANCH}.
 Read ONLY the failing file(s) mentioned below, fix the exact failures without weakening any tests or invariants, run \`git add -A\`, and STOP immediately (the orchestrator re-runs verification).
 Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never run git commit, never push, never run nixos-rebuild.
@@ -625,67 +739,82 @@ Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/re
 === LAST 100 LINES OF VERIFICATION FAILURE ===
 $(tail -n 100 "$CHECK_LOG")
 EOF
-  fi
-
-  STAGE2_LOG="$WORKDIR/stage2_attempt_${attempt}.log"
-  STAGE2_RC=0
-  set +e
-  run_local_hermes "$EXEC_PROMPT" 2>&1 | tee "$STAGE2_LOG"
-  STAGE2_RC="${PIPESTATUS[0]}"
-  set -e
-
-  STAGE2_BAD=0
-  if [ "$STAGE2_RC" -ne 0 ] || grep -qiE 'exceeds the context window|HTTP 400|repetition loop' "$STAGE2_LOG"; then
-    STAGE2_BAD=1
-  fi
-
-  git add -A
-  assert_no_custody_touch
-
-  if [ "$STAGE2_BAD" -eq 1 ]; then
-    echo "WARNING: Stage 2 exited abnormally or hit context/loop ceiling on attempt ${attempt}; forcing retry/escalation"
-    PREV_STAGE2_BAD=1
-    PREV_STAGE2_LOG="$STAGE2_LOG"
-    continue
-  fi
-  PREV_STAGE2_BAD=0
-  PREV_STAGE2_LOG=""
-
-  if [ -n "$(git -C "$REPO_DIR" diff --name-only "$BASE_HEAD" -- flake.nix)" ]; then
-    echo "==> flake.nix changed relative to ${BASE_HEAD}; running outer-shell nix flake lock (attempt ${attempt})..."
-    LOCK_RC=0
-    set +e
-    timeout 180 nix flake lock "$REPO_DIR" 2>&1 | tee -a "$STAGE2_LOG"
-    LOCK_RC="${PIPESTATUS[0]}"
-    set -e
-    if [ "$LOCK_RC" -ne 0 ]; then
-      echo "WARNING: outer-shell nix flake lock failed (rc=${LOCK_RC}) on attempt ${attempt}; retrying/escalating" >&2
-      tail -n 60 "$STAGE2_LOG" > "$CHECK_LOG" 2>/dev/null || true
-      continue
     fi
+
+    STAGE2_LOG="$WORKDIR/stage2_attempt_${attempt}.log"
+    STAGE2_RC=0
+    set +e
+    run_local_hermes "$EXEC_PROMPT" 2>&1 | tee "$STAGE2_LOG"
+    STAGE2_RC="${PIPESTATUS[0]}"
+    set -e
+
+    STAGE2_BAD=0
+    if [ "$STAGE2_RC" -ne 0 ] || grep -qiE 'exceeds the context window|HTTP 400|repetition loop' "$STAGE2_LOG"; then
+      STAGE2_BAD=1
+    fi
+
     git add -A
     assert_no_custody_touch
-  fi
 
-  echo "==> Running verification gate (attempt ${attempt})..."
-  if run_verify; then
-    echo "    Verification PASSED on local attempt ${attempt} (0 Neon rescue calls used)!"
-    VERIFY_OK=1
-    break
-  else
-    echo "    Verification failed on attempt ${attempt} (last 25 lines):"
-    tail -n 25 "$CHECK_LOG" || true
-  fi
-done
+    if [ "$STAGE2_BAD" -eq 1 ]; then
+      echo "WARNING: Stage 2 exited abnormally or hit context/loop ceiling on attempt ${attempt}; forcing retry/escalation"
+      PREV_STAGE2_BAD=1
+      PREV_STAGE2_LOG="$STAGE2_LOG"
+      continue
+    fi
+    PREV_STAGE2_BAD=0
+    PREV_STAGE2_LOG=""
+
+    if [ -n "$(git -C "$REPO_DIR" diff --name-only "$BASE_HEAD" -- flake.nix)" ]; then
+      echo "==> flake.nix changed relative to ${BASE_HEAD}; running outer-shell nix flake lock (attempt ${attempt})..."
+      LOCK_RC=0
+      set +e
+      timeout 180 nix flake lock "$REPO_DIR" 2>&1 | tee -a "$STAGE2_LOG"
+      LOCK_RC="${PIPESTATUS[0]}"
+      set -e
+      if [ "$LOCK_RC" -ne 0 ]; then
+        echo "WARNING: outer-shell nix flake lock failed (rc=${LOCK_RC}) on attempt ${attempt}; retrying/escalating" >&2
+        tail -n 60 "$STAGE2_LOG" > "$CHECK_LOG" 2>/dev/null || true
+        continue
+      fi
+      git add -A
+      assert_no_custody_touch
+    fi
+
+    echo "==> Running verification gate (attempt ${attempt})..."
+    if run_verify; then
+      echo "    Verification PASSED on local attempt ${attempt} (0 Neon rescue calls used)!"
+      VERIFY_OK=1
+      break
+    else
+      echo "    Verification failed on attempt ${attempt} (last 25 lines):"
+      tail -n 25 "$CHECK_LOG" || true
+    fi
+  done
+fi
 
 # ==============================================================================
 # STAGE 3: CONDITIONAL NEON RESCUE (ONLY IF STAGE 2 STALLED)
 # ==============================================================================
 if [ "$VERIFY_OK" -ne 1 ]; then
-  write_state_file "stage.txt" "stage3-rescue"
-  echo "==> [Stage 3/4] Local retries exhausted; escalating to Neon (${AGY_RESCUE_MODEL}, --mode accept-edits)..."
   RESCUE_PROMPT="$WORKDIR/rescue_prompt.txt"
-  cat > "$RESCUE_PROMPT" << EOF
+  if [ "$STAGE2_OFFLOADED_TO_AGY" -eq 1 ]; then
+    AGY_PHASE_LABEL="agy direct offload"
+    write_state_file "stage.txt" "stage2-agy-offload"
+    echo "    Executing Stage 1 plan with agy (${AGY_RESCUE_MODEL}, --mode accept-edits --yes; GPU busy: ${GPU_BUSY_REASON})..."
+    cat > "$RESCUE_PROMPT" << EOF
+Execute the implementation plan below in ${REPO_DIR} on branch ${BRANCH} (local qwen4 Stage 2 was skipped because GPU is busy: ${GPU_BUSY_REASON}).
+Apply all edits cleanly without weakening any tests or invariants, run \`git add -A\`, and STOP immediately (do NOT run \`nix flake lock\` or \`./scripts/check.sh\` yourself — the outer orchestrator runs both automatically right after you exit).
+Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never run git commit, never push, never merge, never run nixos-rebuild.
+
+=== PLAN ===
+$(cat "$PLAN_MD")
+EOF
+  else
+    AGY_PHASE_LABEL="Neon rescue"
+    write_state_file "stage.txt" "stage3-rescue"
+    echo "==> [Stage 3/4] Local retries exhausted; escalating to Neon (${AGY_RESCUE_MODEL}, --mode accept-edits)..."
+    cat > "$RESCUE_PROMPT" << EOF
 Local qwen4 35b implemented the plan in ${REPO_DIR} on branch ${BRANCH}, but verification still fails.
 Make the minimal surgical fix so verification passes. Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never weaken invariants, never run git commit, never push, never run nixos-rebuild.
 
@@ -698,11 +827,12 @@ $(git diff --cached --stat)
 === LAST 120 LINES OF VERIFICATION FAILURE ===
 $(tail -n 120 "$CHECK_LOG")
 EOF
-  if [ "$PREV_STAGE2_BAD" -eq 1 ] && [ -f "$PREV_STAGE2_LOG" ]; then
-    {
-      printf '\n=== LAST 40 LINES OF PRIOR STAGE 2 LOG ===\n'
-      tail -n 40 "$PREV_STAGE2_LOG" 2>/dev/null || true
-    } >> "$RESCUE_PROMPT"
+    if [ "$PREV_STAGE2_BAD" -eq 1 ] && [ -f "$PREV_STAGE2_LOG" ]; then
+      {
+        printf '\n=== LAST 40 LINES OF PRIOR STAGE 2 LOG ===\n'
+        tail -n 40 "$PREV_STAGE2_LOG" 2>/dev/null || true
+      } >> "$RESCUE_PROMPT"
+    fi
   fi
 
   AGY_RUN_AGY="$AGY_BIN" AGY_RUN_JOURNAL="$AGY_JOURNAL" \
@@ -713,9 +843,9 @@ EOF
   assert_no_custody_touch
 
   if [ -n "$(git -C "$REPO_DIR" diff --name-only "$BASE_HEAD" -- flake.nix)" ]; then
-    echo "==> flake.nix changed after Neon rescue; running outer-shell nix flake lock..."
+    echo "==> flake.nix changed after ${AGY_PHASE_LABEL}; running outer-shell nix flake lock..."
     if ! timeout 180 nix flake lock "$REPO_DIR" >> "$CHECK_LOG" 2>&1; then
-      echo "ERROR: outer-shell nix flake lock failed after Neon rescue." >&2
+      echo "ERROR: outer-shell nix flake lock failed after ${AGY_PHASE_LABEL}." >&2
       tail -n 60 "$CHECK_LOG" >&2
       exit 1
     fi
@@ -723,12 +853,12 @@ EOF
     assert_no_custody_touch
   fi
 
-  echo "==> Re-running verification gate after Neon rescue..."
+  echo "==> Running verification gate after ${AGY_PHASE_LABEL}..."
   if run_verify; then
-    echo "    Verification PASSED after Neon rescue!"
+    echo "    Verification PASSED after ${AGY_PHASE_LABEL}!"
     VERIFY_OK=1
   else
-    echo "ERROR: Verification still failing after Neon rescue. Leaving changes staged on branch $BRANCH." >&2
+    echo "ERROR: Verification still failing after ${AGY_PHASE_LABEL}. Leaving changes staged on branch $BRANCH." >&2
     tail -n 60 "$CHECK_LOG" >&2
     exit 1
   fi
@@ -795,6 +925,11 @@ if [ -n "$EXISTING_PR_URL" ]; then
   echo "  gh pr checks --watch --required"
   exit 0
 fi
+if [ "$STAGE2_OFFLOADED_TO_AGY" -eq 1 ]; then
+  STAGE2_SUMMARY="offloaded directly to \`agy\` (\`${AGY_RESCUE_MODEL}\`, \`--mode accept-edits\`) due to GPU busy (${GPU_BUSY_REASON})"
+else
+  STAGE2_SUMMARY="ephemeral headless \`hermes\` (\`--oneshot\`) via \`llm-arbiter\` (\`${ARBITER_MODEL}\`)"
+fi
 PR_BODY_FILE="$WORKDIR/pr_body.md"
 {
   if [ -n "$ISSUE_NUM" ]; then
@@ -803,7 +938,7 @@ PR_BODY_FILE="$WORKDIR/pr_body.md"
   cat << EOF
 Generated via staged WSL2 orchestrator (ADR D-59):
 - Stage 1 (Plan): \`${AGY_PLAN_MODEL}\` via \`agy-run --mode plan --yes\`
-- Stage 2 (Execute): ephemeral headless \`hermes\` (\`--oneshot\`) via \`llm-arbiter\` (\`${ARBITER_MODEL}\`)
+- Stage 2 (Execute): ${STAGE2_SUMMARY}
 - Verification: \`./scripts/check.sh\` / \`nix flake check\` PASSED locally.
 EOF
 } > "$PR_BODY_FILE"

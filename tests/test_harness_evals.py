@@ -227,6 +227,12 @@ class CrossFileContractEvals(unittest.TestCase):
             "/var/lib/comms/",
             "/var/lib/jobsearch/",
             "D-42",
+            "stage1-plan",
+            "stage2-execute",
+            "stage2-agy-offload",
+            "stage3-rescue",
+            "stage4-pr",
+            "done",
         ):
             self.assertIn(required, skill_text)
 

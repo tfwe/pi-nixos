@@ -171,8 +171,14 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "api.github.com",
             'mergeable: "CONFLICTING"',
             'mergeStateStatus: "DIRTY"',
+            "stage2-agy-offload",
         ):
             assert required in triage_skill, f"pi-nixos-issue-triage SKILL.md missing {required!r}"
+        staged_coder_src = (REPO_ROOT / "scripts/wsl/staged-coder.sh").read_text(encoding="utf-8")
+        for stage_name in sorted(set(re.findall(r'write_state_file\s+"stage\.txt"\s+"([^"]+)"', staged_coder_src))):
+            assert stage_name in triage_skill, (
+                f"stage.txt value {stage_name!r} from staged-coder.sh missing in pi-nixos-issue-triage SKILL.md"
+            )
         assert "Never fetch" in triage_skill and "scripts/wsl/staged-coder.sh" in triage_skill
 
         plugins_dir = REPO_ROOT / "modules/hermes/plugins"
@@ -407,6 +413,13 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "merge --no-edit origin/main",
             "merge --abort",
             "merge-conflict",
+            "STAGED_OFFLOAD_ON_GPU_BUSY",
+            "${ARBITER_BASE_URL%/v1}/health",
+            "parse_arbiter_health_json",
+            "probe_arbiter_health",
+            "stage2-agy-offload",
+            "--mode accept-edits",
+            "[^A-Za-z0-9._:() -]",
         ):
             assert token in staged_sh, f"staged-coder.sh missing {token}"
         active_staged_lines = [

@@ -15,7 +15,7 @@ Use **only** these exact `wsl-run` verbs (anything else fails with `EXIT 126`):
 - `wsl-run pr-comments <PR>` — PR title, state, draft/mergeability (`isDraft`, `mergeable`, `mergeStateStatus`, `headRefName`, `headRefOid`), comments, and `CI/semantic-review` sticky verdict.
 - `wsl-run pr-run-log <run-id>` — failed CI job log tail (last 120 lines).
 - `wsl-run staged-run [--repo pi-nixos] [--issue <N>] <branch> "<title>"` — launch async staged coder (brief on stdin).
-- `wsl-run staged-status [<job_id>]` — poll latest or specific job state/stage/`pr_url`.
+- `wsl-run staged-status [<job_id>]` — poll latest or specific job state/stage/`pr_url` (active stages: `preflight`, `stage1-plan`, `stage2-execute`, `stage2-agy-offload`, `stage3-rescue`, `stage4-pr`; terminal/error stages: `done`, `merge-conflict`).
 - `wsl-run staged-logs [<job_id>] [1..200]` — read tail of staged job `run.log` (max `200` lines).
 - `wsl-run staged-cancel <job_id>` — stop an active staged job.
 - `wsl-run git-clean` — reset/clean WSL2 repo ONLY when no `staged-run` job is active.
