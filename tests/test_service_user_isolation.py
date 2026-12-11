@@ -49,8 +49,8 @@ class ServiceUserIsolationTests(unittest.TestCase):
         watchdogs = WATCHDOGS_NIX.read_text(encoding="utf-8")
         self.assertIn("/var/lib/comms/whatsapp-spike/listen.mjs", watchdogs)
         self.assertNotIn("/var/lib/comms/digest-board/server.py", watchdogs)
-        self.assertIn("photoprism digest-board", watchdogs)
-        self.assertIn("/var/lib/jobsearch/jobsearch/jobsearch/serve.py", watchdogs)
+        self.assertIn("photoprism digest-board jobsearch-serve", watchdogs)
+        self.assertNotIn("/var/lib/jobsearch/jobsearch/jobsearch/serve.py", watchdogs)
         self.assertIn(
             "/var/lib/ai-memory/.local/ai-memory/.state/skills-mutable-manifest.json",
             watchdogs,

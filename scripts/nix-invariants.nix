@@ -279,5 +279,35 @@ in
     };
   };
 
+  jobsearchServe = {
+    user = cfg.systemd.services.jobsearch-serve.serviceConfig.User;
+    group = cfg.systemd.services.jobsearch-serve.serviceConfig.Group;
+    supplementaryGroups = cfg.systemd.services.jobsearch-serve.serviceConfig.SupplementaryGroups or [ ];
+    protectSystem = cfg.systemd.services.jobsearch-serve.serviceConfig.ProtectSystem;
+    protectHome = cfg.systemd.services.jobsearch-serve.serviceConfig.ProtectHome;
+    privateTmp = cfg.systemd.services.jobsearch-serve.serviceConfig.PrivateTmp;
+    privateDevices = cfg.systemd.services.jobsearch-serve.serviceConfig.PrivateDevices;
+    noNewPrivileges = cfg.systemd.services.jobsearch-serve.serviceConfig.NoNewPrivileges;
+    umask = cfg.systemd.services.jobsearch-serve.serviceConfig.UMask;
+    capabilityBoundingSet = cfg.systemd.services.jobsearch-serve.serviceConfig.CapabilityBoundingSet;
+    ambientCapabilities = cfg.systemd.services.jobsearch-serve.serviceConfig.AmbientCapabilities;
+    restrictNamespaces = cfg.systemd.services.jobsearch-serve.serviceConfig.RestrictNamespaces;
+    restrictRealtime = cfg.systemd.services.jobsearch-serve.serviceConfig.RestrictRealtime;
+    protectKernelLogs = cfg.systemd.services.jobsearch-serve.serviceConfig.ProtectKernelLogs;
+    protectClock = cfg.systemd.services.jobsearch-serve.serviceConfig.ProtectClock;
+    protectHostname = cfg.systemd.services.jobsearch-serve.serviceConfig.ProtectHostname;
+    systemCallArchitectures = cfg.systemd.services.jobsearch-serve.serviceConfig.SystemCallArchitectures;
+    restartPreventExitStatus = cfg.systemd.services.jobsearch-serve.serviceConfig.RestartPreventExitStatus or null;
+    onFailure = cfg.systemd.services.jobsearch-serve.unitConfig.OnFailure or [ ];
+    after = cfg.systemd.services.jobsearch-serve.after;
+    envFiles = cfg.systemd.services.jobsearch-serve.serviceConfig.EnvironmentFile or [ ];
+    environment = cfg.systemd.services.jobsearch-serve.serviceConfig.Environment or [ ];
+    readWritePaths = cfg.systemd.services.jobsearch-serve.serviceConfig.ReadWritePaths;
+    execStart = cfg.systemd.services.jobsearch-serve.serviceConfig.ExecStart or "";
+    sopsEnv = {
+      inherit (cfg.sops.templates."jobsearch-serve.env") owner group mode;
+    };
+  };
+
   tmpfilesRules = cfg.systemd.tmpfiles.rules;
 }

@@ -485,7 +485,6 @@ class NixEvalInvariantsTest(unittest.TestCase):
         workloads = self.cfg["piCommsWorkloads"]
         expected_entrypoints = {
             "whatsapp-spike-listener": ("whatsappSpike", "/var/lib/comms/whatsapp-spike/listen.mjs"),
-            "jobsearch-serve": ("jobsearchServe", "/var/lib/jobsearch/jobsearch/jobsearch/serve.py"),
             "resume-drive-sync": ("resumeDriveSync", "/var/lib/ai-memory/resume/sync_drive.py"),
         }
         for unit, (opt_key, entrypoint) in expected_entrypoints.items():
@@ -557,6 +556,19 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert (db["sopsEnv"]["owner"], db["sopsEnv"]["group"], db["sopsEnv"]["mode"]) == (
             "comms",
             "comms",
+            "0400",
+        )
+
+    def test_jobsearch_serve_live_module_parity(self) -> None:
+        js = self.cfg["jobsearchServe"]
+        assert_jobsearch_serve_service_parity("jobsearch-serve", js)
+        assert js["user"] == "jobsearch" and js["group"] == "jobsearch"
+        assert js["restartPreventExitStatus"] == 78
+        assert any("jobsearch-serve.env" in str(p) for p in js["envFiles"])
+        assert "tailscaled.service" in js["after"]
+        assert (js["sopsEnv"]["owner"], js["sopsEnv"]["group"], js["sopsEnv"]["mode"]) == (
+            "jobsearch",
+            "jobsearch",
             "0400",
         )
 
