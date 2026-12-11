@@ -43,7 +43,7 @@ jobs:
           fi
           refs="$(python3 -c 'import json; d = json.load(open("flake.lock", encoding="utf-8")); print(chr(10).join("github:tfwe/" + l["repo"] + "/" + l["rev"] for n in d.get("nodes", {}).values() for l in [n.get("locked") or {}] if l.get("type") == "github" and l.get("owner") == "tfwe" and l.get("repo") and l.get("rev")))')"
           for ref in $refs; do
-            NIX_CONFIG="access-tokens = github.com=${PRIVATE_FLAKES_TOKEN}" \n              nix flake prefetch "$ref"
+            NIX_CONFIG="access-tokens = github.com=${PRIVATE_FLAKES_TOKEN}" nix flake prefetch "$ref"
           done
 
       - name: Fast repo checks (static greps, no nix eval)
