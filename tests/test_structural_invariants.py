@@ -476,6 +476,37 @@ class JobsearchServeSpecStructuralTest(unittest.TestCase):
         for clause in self.REQUIRED_CLAUSES:
             assert clause in text, f"docs/jobsearch-serve-flake-spec.md missing clause {clause!r}"
 
+class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
+    """ADR D-61 (extending D-44): PRIVATE_FLAKES_TOKEN must only be bound to the
+    dedicated prefetch step in .github/workflows/ci.yml and never persisted to nix.conf."""
+
+    STEP_NAME = "Prefetch private tfwe/* flake inputs into Nix store"
+
+    def test_private_flakes_token_isolated_and_never_persisted(self) -> None:
+        ci_text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        assert "nix.conf" not in ci_text, (
+            "ci.yml must never write private flake tokens to nix.conf (ADR D-44/D-61)"
+        )
+        assert "JOBSEARCH_FLAKE_TOKEN" not in ci_text, (
+            "Use the generic PRIVATE_FLAKES_TOKEN secret instead of repo-specific tokens (ADR D-61)"
+        )
+        steps = re.split(r"(?m)^      - name: ", ci_text)
+        assert "PRIVATE_FLAKES_TOKEN" not in steps[0], (
+            "PRIVATE_FLAKES_TOKEN must not be bound at job scope in ci (ADR D-44/D-61)"
+        )
+        token_steps = [s for s in steps[1:] if "PRIVATE_FLAKES_TOKEN" in s]
+        assert len(token_steps) == 1, (
+            f"Expected PRIVATE_FLAKES_TOKEN in exactly 1 step, found {len(token_steps)}"
+        )
+        step = token_steps[0]
+        assert step.splitlines()[0].strip() == self.STEP_NAME
+        assert "nix flake prefetch" in step
+        assert "NIX_CONFIG=" in step
+
+    def test_adr_d61_recorded_in_architecture(self) -> None:
+        arch_text = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+        assert "**D-61**" in arch_text, "ARCHITECTURE.md must record ADR D-61"
+
 
 if __name__ == "__main__":
     unittest.main()
