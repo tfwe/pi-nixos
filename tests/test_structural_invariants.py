@@ -160,8 +160,14 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "NEEDS-HUMAN",
             "VIOLATION",
             "/var/lib/hermes/cache/scratch/",
+            "Preflight Hard Stop",
+            'stage: "preflight"',
+            "staged-logs <job_id> 50",
+            "scripts/wsl/staged-coder.sh",
+            "scripts/wsl/hermes-wsl-dispatch.py",
         ):
             assert required in triage_skill, f"pi-nixos-issue-triage SKILL.md missing {required!r}"
+        assert "Never fetch" in triage_skill and "scripts/wsl/staged-coder.sh" in triage_skill
 
         plugins_dir = REPO_ROOT / "modules/hermes/plugins"
         found = sorted(p.name for p in plugins_dir.iterdir() if p.is_dir())
@@ -555,6 +561,25 @@ class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
         arch_text = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
         assert "**D-61**" in arch_text, "ARCHITECTURE.md must record ADR D-61"
         assert "**D-62**" in arch_text, "ARCHITECTURE.md must record ADR D-62"
+        assert "**D-63**" in arch_text, "ARCHITECTURE.md must record ADR D-63"
+
+    def test_hermes_llm_arbiter_loop_guards(self) -> None:
+        hermes_nix = (REPO_ROOT / "modules/hermes.nix").read_text(encoding="utf-8")
+        for required in (
+            "context_length: 65536",
+            "max_tokens: 6144",
+            "preserve_thinking: false",
+        ):
+            assert required in hermes_nix, f"modules/hermes.nix missing {required!r}"
+        for forbidden in (
+            "context_length: 131072",
+            "max_tokens: 16384",
+            "preserve_thinking: true",
+        ):
+            assert forbidden not in hermes_nix, f"modules/hermes.nix still contains {forbidden!r}"
+        m = re.search(r"threshold_tokens:\s*(\d+)", hermes_nix)
+        assert m is not None, "modules/hermes.nix missing compression.threshold_tokens"
+        assert int(m.group(1)) <= 36000, f"compression.threshold_tokens={m.group(1)} exceeds 36000"
 
 
 if __name__ == "__main__":

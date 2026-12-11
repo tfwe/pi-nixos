@@ -677,6 +677,33 @@ class TestWslDispatch(unittest.TestCase):
         )
         self.assertIn('git status --porcelain', stage4_section)
 
+        preflight_before_dirty = text.split("git status --porcelain", 1)[0]
+        preflight_code_lines = [
+            line.strip()
+            for line in preflight_before_dirty.splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        for line in preflight_code_lines:
+            if "nix flake metadata" in line:
+                self.assertIn("--no-write-lock-file", line)
+        self.assertNotIn("nix flake metadata", "\n".join(preflight_code_lines))
+        self.assertIn("origin/main:flake.lock", preflight_before_dirty)
+
+        stage2_section = text.split("# STAGE 2:", 1)[1].split("# STAGE 3:", 1)[0]
+        self.assertIn('git -C "$REPO_DIR" diff --name-only "$BASE_HEAD" -- flake.nix', stage2_section)
+        self.assertIn('timeout 180 nix flake lock "$REPO_DIR"', stage2_section)
+        self.assertLess(
+            stage2_section.index('timeout 180 nix flake lock "$REPO_DIR"'),
+            stage2_section.index("if run_verify; then"),
+        )
+        run_local_fn = text.split("run_local_hermes() {", 1)[1].split("# STAGE 1:", 1)[0]
+        self.assertNotIn("nix flake lock", run_local_fn)
+
+        self.assertIn("preserve_thinking: false", text)
+        self.assertNotIn("preserve_thinking: true", text)
+        self.assertIn("max_tokens: 8192", text)
+        self.assertIn('reasoning_effort: "low"', text)
+
 
 if __name__ == "__main__":
     unittest.main()

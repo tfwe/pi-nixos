@@ -241,21 +241,33 @@ PYEOF
 }
 echo "    Using llm-arbiter model: ${ARBITER_MODEL} @ ${ARBITER_BASE_URL} (ctx=${ARBITER_CTX})"
 
-# Resolve declarative hermes binary from pinned hermes-agent flake input.
-echo "==> Resolving declarative hermes CLI from ${FLAKE_DIR} flake input..."
+# Resolve declarative hermes binary from pinned hermes-agent flake input (pure read-only; never mutates flake.lock).
+echo "==> Resolving declarative hermes CLI from ${FLAKE_DIR} flake.lock..."
 HERMES_BIN="$(command -v hermes 2>/dev/null || true)"
 if [ -z "$HERMES_BIN" ]; then
-  HERMES_META_TMP="$(mktemp)"
-  nix flake metadata "$FLAKE_DIR" --json > "$HERMES_META_TMP"
-  HERMES_FLAKE_PATH="$(python3 - "$HERMES_META_TMP" << 'PYEOF'
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as f:
-    d = json.load(f)
-locked = d["locks"]["nodes"]["hermes-agent"]["locked"]
+  HERMES_FLAKE_PATH="$(python3 - "$FLAKE_DIR" << 'PYEOF'
+import json, pathlib, subprocess, sys
+flake_dir = sys.argv[1]
+proc = subprocess.run(
+    ["git", "-C", flake_dir, "show", "origin/main:flake.lock"],
+    capture_output=True,
+    text=True,
+    check=False,
+)
+raw = (
+    proc.stdout
+    if proc.returncode == 0 and proc.stdout.strip()
+    else (pathlib.Path(flake_dir) / "flake.lock").read_text(encoding="utf-8")
+)
+d = json.loads(raw)
+nodes = d["nodes"]
+key = nodes.get("root", {}).get("inputs", {}).get("hermes-agent", "hermes-agent")
+if not isinstance(key, str) or key not in nodes:
+    key = "hermes-agent"
+locked = nodes[key]["locked"]
 print("github:{owner}/{repo}/{rev}".format(**locked))
 PYEOF
   )"
-  rm -f "$HERMES_META_TMP"
   HERMES_STORE_OUT="$(nix build --no-link --print-out-paths "${HERMES_FLAKE_PATH}#packages.x86_64-linux.default")"
   HERMES_BIN="${HERMES_STORE_OUT}/bin/hermes"
 fi
@@ -421,7 +433,7 @@ providers:
     extra_body:
       max_tokens: 8192
       chat_template_kwargs:
-        preserve_thinking: true
+        preserve_thinking: false
         reasoning_effort: "low"
 
 file_read_max_chars: 16000
@@ -547,7 +559,7 @@ Execute the implementation plan below in ${REPO_DIR} on branch ${BRANCH}.
 
 CRITICAL EFFICIENCY & SAFETY RULES:
 - Context window is strictly 65k tokens. Do NOT explore unrelated files, do NOT audit external repos, and do NOT run repo-wide searches.
-- Read ONLY the exact target files named in the plan (using targeted line ranges), apply all edits cleanly, run any required \`nix flake lock\` update named in the plan and \`git add -A\`, then STOP immediately.
+- Read ONLY the exact target files named in the plan (using targeted line ranges), apply all edits cleanly, and run \`git add -A\`, then STOP immediately (do NOT run \`nix flake lock\` yourself — the outer orchestrator locks \`flake.nix\` automatically with host Nix credentials right after you exit).
 - Do NOT run \`./scripts/check.sh\` yourself — the outer orchestrator runs it automatically right after you exit.
 - Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never run git commit, never push, never merge, never run nixos-rebuild.
 
@@ -614,6 +626,22 @@ EOF
   PREV_STAGE2_BAD=0
   PREV_STAGE2_LOG=""
 
+  if [ -n "$(git -C "$REPO_DIR" diff --name-only "$BASE_HEAD" -- flake.nix)" ]; then
+    echo "==> flake.nix changed relative to ${BASE_HEAD}; running outer-shell nix flake lock (attempt ${attempt})..."
+    LOCK_RC=0
+    set +e
+    timeout 180 nix flake lock "$REPO_DIR" 2>&1 | tee -a "$STAGE2_LOG"
+    LOCK_RC="${PIPESTATUS[0]}"
+    set -e
+    if [ "$LOCK_RC" -ne 0 ]; then
+      echo "WARNING: outer-shell nix flake lock failed (rc=${LOCK_RC}) on attempt ${attempt}; retrying/escalating" >&2
+      tail -n 60 "$STAGE2_LOG" > "$CHECK_LOG" 2>/dev/null || true
+      continue
+    fi
+    git add -A
+    assert_no_custody_touch
+  fi
+
   echo "==> Running verification gate (attempt ${attempt})..."
   if run_verify; then
     echo "    Verification PASSED on local attempt ${attempt} (0 Neon rescue calls used)!"
@@ -658,6 +686,17 @@ EOF
 
   git add -A
   assert_no_custody_touch
+
+  if [ -n "$(git -C "$REPO_DIR" diff --name-only "$BASE_HEAD" -- flake.nix)" ]; then
+    echo "==> flake.nix changed after Neon rescue; running outer-shell nix flake lock..."
+    if ! timeout 180 nix flake lock "$REPO_DIR" >> "$CHECK_LOG" 2>&1; then
+      echo "ERROR: outer-shell nix flake lock failed after Neon rescue." >&2
+      tail -n 60 "$CHECK_LOG" >&2
+      exit 1
+    fi
+    git add -A
+    assert_no_custody_touch
+  fi
 
   echo "==> Re-running verification gate after Neon rescue..."
   if run_verify; then

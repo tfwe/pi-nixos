@@ -244,7 +244,7 @@ in
         default_model: qwen4-35b-a3b-gsq-rco-iq3_xxs
         models:
           qwen4-35b-a3b-gsq-rco-iq3_xxs:
-            context_length: 131072
+            context_length: 65536
         extra_body:
           temperature: 0.6
           top_p: 0.95
@@ -252,9 +252,9 @@ in
           min_p: 0.0
           presence_penalty: 0.0
           parallel_tool_calls: true
-          max_tokens: 16384
+          max_tokens: 6144
           chat_template_kwargs:
-            preserve_thinking: true
+            preserve_thinking: false
             reasoning_effort: "low"
 
     auxiliary:
@@ -273,7 +273,7 @@ in
     compression:
       enabled: true
       threshold: 0.5
-      threshold_tokens: 55000
+      threshold_tokens: 32000
 
     skills:
       creation_nudge_interval: 0
