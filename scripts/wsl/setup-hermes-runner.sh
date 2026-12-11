@@ -150,6 +150,26 @@ install_runner() {
   su -s /bin/bash - "$RUNNER_USER" -c \
     "git -C /home/$RUNNER_USER/pi-nixos config user.name '$RUNNER_GIT_NAME' && git -C /home/$RUNNER_USER/pi-nixos config user.email '$RUNNER_GIT_EMAIL'"
 
+  echo "==> Configuring WSL2 Plan9 traversal on /home/$RUNNER_USER/pi-nixos for $ADMIN_USER (agy.exe cwd)..."
+  for runner_priv_dir in ".ssh" ".config" ".local" ".cache"; do
+    if [[ -d "/home/$RUNNER_USER/$runner_priv_dir" ]]; then
+      chmod 0700 "/home/$RUNNER_USER/$runner_priv_dir"
+    fi
+  done
+  # Traversal-only for WSL2 Plan9 cwd access (agy.exe); .ssh/.config/.local/.cache stay 0700.
+  chmod 0711 "/home/$RUNNER_USER"
+  if command -v setfacl >/dev/null 2>&1; then
+    setfacl -R -m "u:${ADMIN_USER}:rwX" "/home/$RUNNER_USER/pi-nixos"
+    setfacl -R -d -m "u:${ADMIN_USER}:rwX" "/home/$RUNNER_USER/pi-nixos"
+    # Defense-in-depth (ADR D-41): keep .git read-only for Plan9/agy.exe (git runs as hermes-runner).
+    setfacl -R -m "u:${ADMIN_USER}:r-X" "/home/$RUNNER_USER/pi-nixos/.git"
+    setfacl -R -d -m "u:${ADMIN_USER}:r-X" "/home/$RUNNER_USER/pi-nixos/.git"
+  else
+    chgrp -R "$ADMIN_USER" "/home/$RUNNER_USER/pi-nixos"
+    chmod -R g+rwX "/home/$RUNNER_USER/pi-nixos"
+    chmod -R g-w "/home/$RUNNER_USER/pi-nixos/.git"
+  fi
+
   echo "==> Reloading sshd..."
   systemctl reload ssh 2>/dev/null || service ssh reload 2>/dev/null || true
   echo "OK: hermes-runner installed. Next: configure a fine-grained repo-only PAT for '$RUNNER_USER' if PR creation is desired."
@@ -250,6 +270,13 @@ verify_runner() {
     fi
   else
     echo "INFO: $STAGED_ENV_FILE not present (pass --agy-exe during --install to enable staged-run)"
+  fi
+
+  if su -s /bin/bash - "$ADMIN_USER" -c "test -r /home/$RUNNER_USER/pi-nixos/.git/HEAD && test -w /home/$RUNNER_USER/pi-nixos && ! test -w /home/$RUNNER_USER/pi-nixos/.git/config" 2>/dev/null; then
+    echo "PASS: $ADMIN_USER can traverse /home/$RUNNER_USER and access /home/$RUNNER_USER/pi-nixos (WSL2 Plan9; .git read-only)"
+  else
+    echo "FAIL: $ADMIN_USER Plan9 permissions on /home/$RUNNER_USER/pi-nixos are invalid (expect working tree rw, .git ro)" >&2
+    failures=$((failures + 1))
   fi
 
   if [[ "$failures" -gt 0 ]]; then
