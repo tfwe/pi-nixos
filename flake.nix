@@ -16,9 +16,13 @@
       url = "github:tfwe/digest-board";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    jobsearch-serve = {
+      url = "github:tfwe/jobsearch-serve";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { self, nixpkgs, sops-nix, hermes-agent, govee-lights, digest-board, ... }@inputs:
+  outputs = { self, nixpkgs, sops-nix, hermes-agent, govee-lights, digest-board, jobsearch-serve, ... }@inputs:
     let
       adminPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHNx18NSj3eSyULkt6szSC8a7Binsdon+SbCf9rOZRc2 carlo@pc";
     in {
@@ -59,6 +63,7 @@
           ./modules/watchdogs.nix
           ./modules/comms.nix
           digest-board.nixosModules.default
+          jobsearch-serve.nixosModules.default
           govee-lights.nixosModules.default
           ./modules/govee-lights.nix
         ];

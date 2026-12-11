@@ -614,6 +614,7 @@ class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
         assert "**D-63**" in arch_text, "ARCHITECTURE.md must record ADR D-63"
         assert "**D-64**" in arch_text, "ARCHITECTURE.md must record ADR D-64"
         assert "**D-65**" in arch_text, "ARCHITECTURE.md must record ADR D-65"
+        assert "**D-66**" in arch_text, "ARCHITECTURE.md must record ADR D-66"
 
     def test_hermes_llm_arbiter_loop_guards(self) -> None:
         hermes_nix = (REPO_ROOT / "modules/hermes.nix").read_text(encoding="utf-8")

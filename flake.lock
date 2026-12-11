@@ -105,6 +105,26 @@
         "type": "github"
       }
     },
+    "jobsearch-serve": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796956892,
+        "narHash": "sha256-C8SNxYjBUmnI1D5XumijEUrZKwlZNbP1dq97PFyDESc=",
+        "owner": "tfwe",
+        "repo": "jobsearch-serve",
+        "rev": "ae887c6bfe0c3fe86c0de2b938e9b32184d0d363",
+        "type": "github"
+      },
+      "original": {
+        "owner": "tfwe",
+        "repo": "jobsearch-serve",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1792502884,
@@ -192,6 +212,7 @@
         "digest-board": "digest-board",
         "govee-lights": "govee-lights",
         "hermes-agent": "hermes-agent",
+        "jobsearch-serve": "jobsearch-serve",
         "nixpkgs": "nixpkgs_2",
         "sops-nix": "sops-nix"
       }

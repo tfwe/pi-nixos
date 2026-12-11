@@ -80,15 +80,6 @@ in
       workingDirectory = "/var/lib/comms/whatsapp-spike";
       readWritePaths = [ "/var/lib/comms/whatsapp-spike" ];
     };
-    jobsearchServe = mkWorkloadOption {
-      description = "jobsearch local service";
-      entrypoint = "/var/lib/jobsearch/jobsearch/jobsearch/serve.py";
-      workingDirectory = "/var/lib/jobsearch/jobsearch";
-      readWritePaths = [
-        "/var/lib/jobsearch/jobsearch"
-        "/var/lib/jobsearch/.cache/Tectonic"
-      ];
-    };
     resumeDriveSync = mkWorkloadOption {
       description = "resume facts.yaml Google Drive sync";
       entrypoint = "/var/lib/ai-memory/resume/sync_drive.py";
@@ -210,38 +201,17 @@ in
       environmentFile = config.sops.templates."digest-board.env".path;
     };
 
-    systemd.services.jobsearch-serve = lib.mkIf workloads.jobsearchServe.enable {
-      description = "Portfolio & job search local service backed by facts.yaml";
-      after = [ "network-online.target" "tailscaled.service" ];
-      wants = [ "network-online.target" ];
-      wantedBy = [ "multi-user.target" ];
-      unitConfig.ConditionPathExists = workloads.jobsearchServe.entrypoint;
-      serviceConfig = commsSandboxBase // {
-        Type = "simple";
-        User = "jobsearch";
-        Group = "jobsearch";
-        WorkingDirectory = workloads.jobsearchServe.workingDirectory;
-        EnvironmentFile = [
-          config.sops.templates."jobsearch-serve.env".path
-          "-/var/lib/jobsearch/.config/jobsearch/serve.env"
-        ];
-        Environment = [
-          "RESUME_FACTS_PATH=/var/lib/hermes-shared/resume/facts.yaml"
-          "PYTHONPATH=${workloads.jobsearchServe.workingDirectory}"
-          "TECTONIC_BIN=${pkgs.tectonic}/bin/tectonic"
-          "PATH=/run/current-system/sw/bin"
-        ];
-        ExecStart = "${commsPython}/bin/python3 -m jobsearch.serve --host \${JOBSEARCH_HOST} --port 8770";
-        Restart = "on-failure";
-        RestartSec = 10;
-        RestartPreventExitStatus = 78;
-        StandardOutput = "journal";
-        StandardError = "journal";
-        # SQLite DB + packets/ in the working dir; tectonic cache under
-        # /var/lib/jobsearch/.cache/Tectonic; entrypoint pinned read-only (D-49).
-        ReadWritePaths = workloads.jobsearchServe.readWritePaths;
-        ReadOnlyPaths = [ workloads.jobsearchServe.entrypoint ];
-      };
+    # ADR D-66 (Issue #35): jobsearch-serve code + sandbox now live in the
+    # private tfwe/jobsearch-serve app flake; host-level resources (user,
+    # groups, tmpfiles, sops templates) remain here. Tier 1 state (SQLite DB,
+    # packets, bodies, serve.env) stays on the Pi under /var/lib/jobsearch.
+    services.jobsearch-serve = {
+      enable = true;
+      environmentFiles = [
+        config.sops.templates."jobsearch-serve.env".path
+        "-/var/lib/jobsearch/.config/jobsearch/serve.env"
+      ];
+      onFailure = [ "watchdog-alert@%n.service" ];
     };
 
     services.photoprism = {
