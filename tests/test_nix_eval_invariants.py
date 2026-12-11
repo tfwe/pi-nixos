@@ -270,6 +270,48 @@ def assert_jobsearch_serve_service_parity(unit_name: str, svc_cfg: dict[str, Any
         )
 
 
+def assert_whatsapp_spike_listener_service_parity(
+    unit_name: str, svc_cfg: dict[str, Any]
+) -> None:
+    """Assert ADR D-06/D-42/D-45/D-49/D-54 parity for whatsapp-spike-listener."""
+    assert_app_flake_service_sandbox_parity(unit_name, svc_cfg, allow_private_devices_false=False)
+    assert _svc_setting(svc_cfg, "User") == "comms", f"{unit_name}: User must be 'comms'"
+    supplementary = _svc_setting(svc_cfg, "SupplementaryGroups") or []
+    assert "hermes" not in supplementary, (
+        f"{unit_name}: 'hermes' must not be a supplementary group (ADR D-45)"
+    )
+    env = _svc_setting(svc_cfg, "Environment")
+    env_items: list[str] = (
+        [str(item) for item in env]
+        if isinstance(env, list)
+        else (env.split() if isinstance(env, str) else [])
+    )
+    for required in (
+        "WHATSAPP_READ_ONLY=1",
+        "ARM_READ_ONLY_GUARD=1",
+        "HERMES_HOME=/var/lib/comms/whatsapp-spike",
+    ):
+        assert required in env_items, f"{unit_name}: Environment must include {required!r}"
+    for forbidden in ("WHATSAPP_READ_ONLY=0", "ARM_READ_ONLY_GUARD=0"):
+        assert forbidden not in env_items, f"{unit_name}: Environment must not include {forbidden!r}"
+    read_write = _svc_setting(svc_cfg, "ReadWritePaths") or []
+    assert "/var/lib/comms/whatsapp-spike" in read_write, (
+        f"{unit_name}: ReadWritePaths must include /var/lib/comms/whatsapp-spike"
+    )
+    assert "/var/lib/hermes" not in read_write, (
+        f"{unit_name}: ReadWritePaths must not include broad /var/lib/hermes (ADR D-45)"
+    )
+    exec_start = _svc_setting(svc_cfg, "ExecStart")
+    if exec_start is not None:
+        exec_str = exec_start if isinstance(exec_start, str) else " ".join(map(str, exec_start))
+        assert exec_str.startswith("/nix/store/"), (
+            f"{unit_name}: ExecStart must resolve to an immutable Nix store path"
+        )
+        assert "/var/lib/" not in exec_str, (
+            f"{unit_name}: ExecStart must not reference /var/lib/ app code"
+        )
+
+
 class NixEvalInvariantsTest(unittest.TestCase):
     cfg: dict[str, Any]
 
@@ -972,6 +1014,73 @@ class JobsearchServeFixtureParityTest(unittest.TestCase):
         for case_name, fixture in mutations:
             with self.subTest(case=case_name), self.assertRaises(AssertionError):
                 assert_jobsearch_serve_service_parity("jobsearch-serve", fixture)
+
+
+class WhatsappSpikeListenerFixtureParityTest(unittest.TestCase):
+    """ADR D-54 whatsapp-spike-listener fixture: pass mode and negative failure modes."""
+
+    @staticmethod
+    def _valid_fixture() -> dict[str, Any]:
+        return {
+            "User": "comms",
+            "SupplementaryGroups": [],
+            "ProtectSystem": "strict",
+            "ProtectHome": True,
+            "PrivateTmp": True,
+            "PrivateDevices": True,
+            "NoNewPrivileges": True,
+            "UMask": "0027",
+            "CapabilityBoundingSet": "",
+            "AmbientCapabilities": "",
+            "RestrictNamespaces": True,
+            "RestrictRealtime": True,
+            "ProtectKernelLogs": True,
+            "ProtectClock": True,
+            "ProtectHostname": True,
+            "SystemCallArchitectures": "native",
+            "OnFailure": ["watchdog-alert@%n.service"],
+            "Environment": [
+                "WHATSAPP_READ_ONLY=1",
+                "ARM_READ_ONLY_GUARD=1",
+                "HERMES_HOME=/var/lib/comms/whatsapp-spike",
+                "PATH=/run/current-system/sw/bin",
+            ],
+            "ReadWritePaths": ["/var/lib/comms/whatsapp-spike"],
+            "ExecStart": "/nix/store/00000000000000000000000000000000-whatsapp-spike-listener/bin/whatsapp-spike-listener",
+        }
+
+    def test_valid_fixture_passes(self) -> None:
+        assert_whatsapp_spike_listener_service_parity(
+            "whatsapp-spike-listener", self._valid_fixture()
+        )
+
+    def test_regressions_rejected(self) -> None:
+        mutations: list[tuple[str, dict[str, Any]]] = []
+        for name, key, val in (
+            ("user_carlo", "User", "carlo"),
+            ("wrong_user", "User", "hermes"),
+            ("hermes_supplementary_group", "SupplementaryGroups", ["hermes"]),
+            ("private_devices_false", "PrivateDevices", False),
+            ("missing_on_failure", "OnFailure", []),
+            ("missing_whatsapp_read_only", "Environment", ["ARM_READ_ONLY_GUARD=1", "HERMES_HOME=/var/lib/comms/whatsapp-spike"]),
+            ("whatsapp_read_only_zero", "Environment", ["WHATSAPP_READ_ONLY=0", "ARM_READ_ONLY_GUARD=1", "HERMES_HOME=/var/lib/comms/whatsapp-spike"]),
+            ("missing_arm_read_only_guard", "Environment", ["WHATSAPP_READ_ONLY=1", "HERMES_HOME=/var/lib/comms/whatsapp-spike"]),
+            ("arm_read_only_guard_zero", "Environment", ["WHATSAPP_READ_ONLY=1", "ARM_READ_ONLY_GUARD=0", "HERMES_HOME=/var/lib/comms/whatsapp-spike"]),
+            ("missing_hermes_home", "Environment", ["WHATSAPP_READ_ONLY=1", "ARM_READ_ONLY_GUARD=1"]),
+            ("missing_state_rw", "ReadWritePaths", []),
+            ("broad_var_lib_hermes_rw", "ReadWritePaths", ["/var/lib/comms/whatsapp-spike", "/var/lib/hermes"]),
+            ("imperative_var_lib_execstart", "ExecStart", "/nix/store/00000000000000000000000000000000-nodejs/bin/node /var/lib/comms/whatsapp-spike/listen.mjs"),
+        ):
+            fx = self._valid_fixture()
+            fx[key] = val
+            mutations.append((name, fx))
+        missing_user = self._valid_fixture()
+        del missing_user["User"]
+        mutations.append(("missing_user", missing_user))
+
+        for case_name, fixture in mutations:
+            with self.subTest(case=case_name), self.assertRaises(AssertionError):
+                assert_whatsapp_spike_listener_service_parity("whatsapp-spike-listener", fixture)
 
 
 if __name__ == "__main__":
