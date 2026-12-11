@@ -122,6 +122,11 @@ in
         fi
       done
 
+      if ! ${pkgs.curl}/bin/curl -fsS -m 5 -o /dev/null http://127.0.0.1:6767/; then
+        echo "WATCHDOG FAIL: supermemory HTTP liveness check failed on 127.0.0.1:6767" >&2
+        FAILED=1
+      fi
+
       check_if_staged() {
         local path="$1" unit="$2"
         if [ -e "$path" ] && ! ${pkgs.systemd}/bin/systemctl is-active --quiet "$unit"; then
@@ -170,7 +175,7 @@ in
         fi
       }
 
-      check_http_health "supermemory" "http://127.0.0.1:6767/"
+      # supermemory (http://127.0.0.1:6767/) is probed strictly via curl -fsS above
 
       PI_TAILSCALE_IP=""
       if [ -r "${config.sops.secrets.pi_tailscale_ip.path}" ]; then
