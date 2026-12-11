@@ -1,0 +1,602 @@
+#!/usr/bin/env bash
+# Staged 3-agent WSL2 coding orchestrator (ADR D-59):
+#   Stage 1: Plan with Neon via agy-run (--mode plan --yes, 1 short read-only call, fail-closed)
+#   Stage 2: Execute & verify with ephemeral headless hermes (--oneshot, 65k ctx, llm-arbiter :8081)
+#   Stage 3: Conditional Neon rescue via agy-run (--mode accept-edits --yes, ONLY if Stage 2 fails)
+#   Stage 4: Custody & redactor gate, commit on feature branch, push, and open Draft PR
+#
+# Usage:
+#   staged-coder.sh --branch feat/my-change --title "feat: my change" --task "..."
+#   staged-coder.sh --repo ~/pi-nixos --branch feat/issue-35 --issue 35 --prompt-file task.md
+#   staged-coder.sh --branch feat/test --dry-run --task "..."
+set -euo pipefail
+
+# Ensure Nix and /usr/local/bin are on PATH in non-interactive SSH ForceCommand shells.
+for p in "/nix/var/nix/profiles/default/bin" "/usr/local/bin"; do
+  case ":$PATH:" in
+    *":$p:"*) ;;
+    *) PATH="$p:$PATH" ;;
+  esac
+done
+export PATH
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Load optional host-local environment (e.g., STAGED_CODER_AGY_BIN, STAGED_CODER_AGY_RUN)
+# written by setup-hermes-runner.sh so personal Windows paths stay out of public Git.
+HOST_ENV_FILE="${STAGED_CODER_ENV_FILE:-/etc/hermes-runner/staged-coder.env}"
+if [ -r "$HOST_ENV_FILE" ]; then
+  # shellcheck source=/dev/null
+  source "$HOST_ENV_FILE"
+fi
+
+REPO_DIR="${REPO_DIR:-$HOME/pi-nixos}"
+FLAKE_DIR="${FLAKE_DIR:-$HOME/pi-nixos}"
+BRANCH="${BRANCH:-}"
+PR_TITLE="${PR_TITLE:-}"
+ISSUE_NUM="${ISSUE_NUM:-}"
+TASK_EXTRA="${TASK_EXTRA:-}"
+PROMPT_FILE="${PROMPT_FILE:-}"
+PLAN_FILE="${PLAN_FILE:-}"
+STATE_DIR="${STATE_DIR:-}"
+
+AGY_BIN="${STAGED_CODER_AGY_BIN:-${AGY_BIN:-}}"
+AGY_RUN="${STAGED_CODER_AGY_RUN:-${AGY_RUN:-}}"
+AGY_PLAN_MODEL="${AGY_PLAN_MODEL:-gemini-4-neon-low}"
+AGY_RESCUE_MODEL="${AGY_RESCUE_MODEL:-gemini-4-neon-low}"
+MAX_LOCAL_RETRIES="${MAX_LOCAL_RETRIES:-2}"
+DRY_RUN="${DRY_RUN:-0}"
+NO_PR="${NO_PR:-0}"
+CACHE_DIR="${CACHE_DIR:-$HOME/.cache/neon-qwen-orchestrator}"
+
+# Strict llm-arbiter routing (auto-detects live :8081 bind via ss; never bypasses to :1234).
+ARBITER_BASE_URL="${ARBITER_BASE_URL:-}"
+ARBITER_API_KEY="${ARBITER_API_KEY:-strata-local}"
+ARBITER_MODEL="${ARBITER_MODEL:-}"
+ARBITER_CTX="${ARBITER_CTX:-65536}"
+
+usage() {
+  sed -n '2,12p' "$0"
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --repo) REPO_DIR="${2:-}"; shift 2 ;;
+    --flake-dir) FLAKE_DIR="${2:-}"; shift 2 ;;
+    --branch) BRANCH="${2:-}"; shift 2 ;;
+    --title) PR_TITLE="${2:-}"; shift 2 ;;
+    --issue) ISSUE_NUM="${2:-}"; shift 2 ;;
+    --task) TASK_EXTRA="${2:-}"; shift 2 ;;
+    --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
+    --plan-file) PLAN_FILE="${2:-}"; shift 2 ;;
+    --state-dir) STATE_DIR="${2:-}"; shift 2 ;;
+    --max-retries) MAX_LOCAL_RETRIES="${2:-}"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --no-pr) NO_PR=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "ERROR: unknown flag: $1" >&2; exit 2 ;;
+  esac
+done
+
+write_state_file() {
+  local name="$1"
+  local value="$2"
+  if [ -n "$STATE_DIR" ] && [ -d "$STATE_DIR" ]; then
+    printf '%s\n' "$value" > "$STATE_DIR/${name}.tmp"
+    mv -f "$STATE_DIR/${name}.tmp" "$STATE_DIR/${name}"
+  fi
+}
+
+WORKDIR=""
+cleanup() {
+  local rc=$?
+  if [ -n "$STATE_DIR" ] && [ -d "$STATE_DIR" ]; then
+    write_state_file "exit_code.txt" "$rc"
+    write_state_file "finished_at.txt" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    if [ "$rc" -eq 0 ]; then
+      write_state_file "stage.txt" "done"
+    fi
+  fi
+  if [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
+    chmod -R u+w "$WORKDIR" 2>/dev/null || true
+    rm -rf "$WORKDIR"
+  fi
+}
+trap cleanup EXIT
+
+write_state_file "stage.txt" "preflight"
+
+if [ -z "$BRANCH" ]; then
+  echo "ERROR: --branch is required" >&2
+  exit 2
+fi
+if [ "$BRANCH" = "main" ] || [ "$BRANCH" = "master" ]; then
+  echo "ERROR: refusing to run on protected branch: $BRANCH" >&2
+  exit 2
+fi
+if ! printf '%s' "$BRANCH" | grep -qE '^(feat|fix|docs|refactor|test|chore|security)/[a-z0-9][a-z0-9._-]{0,79}$'; then
+  echo "ERROR: invalid feature branch name: $BRANCH" >&2
+  exit 2
+fi
+if [ -n "$ISSUE_NUM" ] && ! printf '%s' "$ISSUE_NUM" | grep -qE '^[0-9]+$'; then
+  echo "ERROR: --issue must be numeric: $ISSUE_NUM" >&2
+  exit 2
+fi
+if ! printf '%s' "$MAX_LOCAL_RETRIES" | grep -qE '^[0-5]$'; then
+  echo "ERROR: --max-retries must be 0..5: $MAX_LOCAL_RETRIES" >&2
+  exit 2
+fi
+
+if [ -n "$PROMPT_FILE" ]; then
+  if [ ! -r "$PROMPT_FILE" ]; then
+    echo "ERROR: --prompt-file not readable: $PROMPT_FILE" >&2
+    exit 2
+  fi
+  TASK_EXTRA="$(cat "$PROMPT_FILE")"
+fi
+
+if [ -z "$TASK_EXTRA" ] && [ -z "$ISSUE_NUM" ]; then
+  echo "ERROR: provide at least one of --prompt-file, --task, or --issue" >&2
+  exit 2
+fi
+
+for cmd in git gh nix python3 curl ss; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "ERROR: required command not found: $cmd" >&2
+    exit 1
+  fi
+done
+
+if [ ! -d "$REPO_DIR/.git" ]; then
+  echo "ERROR: $REPO_DIR is not a git repository" >&2
+  exit 1
+fi
+
+# Resolve agy-run wrapper without hardcoding user-specific paths.
+if [ -z "$AGY_RUN" ]; then
+  if command -v agy-run >/dev/null 2>&1; then
+    AGY_RUN="$(command -v agy-run)"
+  elif [ -x "/usr/local/bin/agy-run" ]; then
+    AGY_RUN="/usr/local/bin/agy-run"
+  elif [ -x "$HOME/bin/agy-run" ]; then
+    AGY_RUN="$HOME/bin/agy-run"
+  fi
+fi
+if [ -z "$AGY_RUN" ] || [ ! -x "$AGY_RUN" ]; then
+  echo "ERROR: agy-run wrapper not found (install via setup-hermes-runner.sh or set STAGED_CODER_AGY_RUN)" >&2
+  exit 1
+fi
+if [ -z "$AGY_BIN" ] || [ ! -x "$AGY_BIN" ]; then
+  echo "ERROR: agy binary not found or not executable (configure STAGED_CODER_AGY_BIN in $HOST_ENV_FILE)" >&2
+  exit 1
+fi
+
+# Auto-detect llm-arbiter (:8081) live bind address without hardcoding Tier 1 IPs.
+if [ -z "$ARBITER_BASE_URL" ]; then
+  ARBITER_ADDR="$(ss -tlnH 'sport = :8081' | awk '{print $4}' | head -n 1 || true)"
+  if [ -z "$ARBITER_ADDR" ]; then
+    echo "ERROR: llm-arbiter is not listening on :8081 in WSL2." >&2
+    exit 1
+  fi
+  case "$ARBITER_ADDR" in
+    0.0.0.0:8081|\*:8081) ARBITER_ADDR="127.0.0.1:8081" ;;
+  esac
+  ARBITER_BASE_URL="http://${ARBITER_ADDR}/v1"
+fi
+
+echo "==> Checking llm-arbiter at ${ARBITER_BASE_URL}..."
+MODELS_JSON="$(curl -fsS --max-time 4 -H "Authorization: Bearer ${ARBITER_API_KEY}" "${ARBITER_BASE_URL}/models" 2>/dev/null || true)"
+if [ -z "$MODELS_JSON" ]; then
+  echo "ERROR: llm-arbiter is not reachable at ${ARBITER_BASE_URL}." >&2
+  exit 1
+fi
+
+ARBITER_MODEL="$(python3 - "$MODELS_JSON" "$ARBITER_MODEL" << 'PYEOF'
+import json, sys
+raw, preferred = sys.argv[1], sys.argv[2]
+data = json.loads(raw)
+ids = [m.get("id", "") for m in data.get("data", []) if m.get("id")]
+if not ids:
+    sys.exit(1)
+if preferred and preferred in ids:
+    print(preferred)
+    sys.exit(0)
+for m in ids:
+    if "qwen4" in m.lower():
+        print(m)
+        sys.exit(0)
+print(ids[0])
+PYEOF
+)" || {
+  echo "ERROR: llm-arbiter at ${ARBITER_BASE_URL} returned no loaded models." >&2
+  exit 1
+}
+echo "    Using llm-arbiter model: ${ARBITER_MODEL} @ ${ARBITER_BASE_URL} (ctx=${ARBITER_CTX})"
+
+# Resolve declarative hermes binary from pinned hermes-agent flake input.
+echo "==> Resolving declarative hermes CLI from ${FLAKE_DIR} flake input..."
+HERMES_BIN="$(command -v hermes 2>/dev/null || true)"
+if [ -z "$HERMES_BIN" ]; then
+  HERMES_META_TMP="$(mktemp)"
+  nix flake metadata "$FLAKE_DIR" --json > "$HERMES_META_TMP"
+  HERMES_FLAKE_PATH="$(python3 - "$HERMES_META_TMP" << 'PYEOF'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    d = json.load(f)
+locked = d["locks"]["nodes"]["hermes-agent"]["locked"]
+print("github:{owner}/{repo}/{rev}".format(**locked))
+PYEOF
+  )"
+  rm -f "$HERMES_META_TMP"
+  HERMES_STORE_OUT="$(nix build --no-link --print-out-paths "${HERMES_FLAKE_PATH}#packages.x86_64-linux.default")"
+  HERMES_BIN="${HERMES_STORE_OUT}/bin/hermes"
+fi
+if [ ! -x "$HERMES_BIN" ]; then
+  echo "ERROR: unable to resolve executable hermes binary ($HERMES_BIN)" >&2
+  exit 1
+fi
+echo "    Using hermes CLI: $HERMES_BIN"
+
+cd "$REPO_DIR"
+REPO_SLUG="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
+
+if [ -n "$(git status --porcelain)" ]; then
+  echo "ERROR: $REPO_DIR has uncommitted changes. Commit or stash before running orchestrator." >&2
+  git status --short
+  exit 1
+fi
+
+echo "==> Syncing origin/main and cutting feature branch $BRANCH in $REPO_DIR..."
+git fetch origin main
+git checkout -B "$BRANCH" origin/main
+
+mkdir -p "$CACHE_DIR"
+WORKDIR="$(mktemp -d -t neon_qwen_orch_XXXXXX)"
+
+ISSUE_MD="$WORKDIR/issue.md"
+PLAN_MD="$WORKDIR/plan.md"
+CHECK_LOG="$WORKDIR/check.log"
+AGY_JOURNAL="$CACHE_DIR/agy-usage.jsonl"
+GIT_META_SNAPSHOT="$WORKDIR/git_meta_before.sha256"
+snapshot_git_meta() {
+  {
+    sha256sum "$REPO_DIR/.git/config"
+    if [ -d "$REPO_DIR/.git/hooks" ]; then
+      find "$REPO_DIR/.git/hooks" -type f -print0 | sort -z | xargs -0 -r sha256sum
+    fi
+  }
+}
+snapshot_git_meta > "$GIT_META_SNAPSHOT"
+
+if [ -n "$ISSUE_NUM" ]; then
+  echo "==> Fetching ${REPO_SLUG}#${ISSUE_NUM}..."
+  gh issue view "$ISSUE_NUM" -R "$REPO_SLUG" --json number,title,body,labels \
+    -q '"# Issue #" + (.number|tostring) + ": " + .title + "\n\n" + .body' > "$ISSUE_MD"
+else
+  printf '%s\n' "# Task Specification" "" "$TASK_EXTRA" > "$ISSUE_MD"
+fi
+
+# Resolve shared redactor_gate.py (ADR D-51)
+REDACTOR_GATE=""
+for candidate in "$SCRIPT_DIR/redactor_gate.py" "/usr/local/bin/redactor_gate.py" "$REPO_DIR/scripts/wsl/redactor_gate.py"; do
+  if [ -r "$candidate" ]; then
+    REDACTOR_GATE="$candidate"
+    break
+  fi
+done
+if [ -z "$REDACTOR_GATE" ]; then
+  echo "ERROR: missing redactor_gate.py (ADR D-51)" >&2
+  exit 1
+fi
+
+# Helper: run repo verification gate
+run_verify() {
+  : > "$CHECK_LOG"
+  if [ -x "$REPO_DIR/scripts/check.sh" ]; then
+    nix develop --command ./scripts/check.sh >"$CHECK_LOG" 2>&1
+  else
+    nix flake check --print-build-logs >"$CHECK_LOG" 2>&1
+  fi
+}
+
+# Helper: fail-closed custody + ADR D-51 redactor corruption check
+assert_no_custody_touch() {
+  local touched diff_tmp hooks_path after_meta
+  hooks_path="$(git config --local --get core.hooksPath 2>/dev/null || true)"
+  if [ -n "$hooks_path" ]; then
+    echo "FAIL-CLOSED: core.hooksPath was set to $hooks_path" >&2
+    exit 1
+  fi
+  after_meta="$WORKDIR/git_meta_after.sha256"
+  snapshot_git_meta > "$after_meta"
+  if ! cmp -s "$GIT_META_SNAPSHOT" "$after_meta"; then
+    echo "FAIL-CLOSED: .git/config or .git/hooks modified during agent run" >&2
+    exit 1
+  fi
+  touched="$(git status --porcelain | awk '{print $NF}' | grep -E '^(secrets/|\.sops\.yaml$|\.git/|\.github/|\.githooks/|scripts/wsl/|scripts/review-diff\.sh$|scripts/check\.sh$)' || true)"
+  if [ -n "$touched" ]; then
+    echo "FAIL-CLOSED: agent modified protected custody path(s):" >&2
+    echo "$touched" >&2
+    exit 1
+  fi
+  diff_tmp="$WORKDIR/staged.diff"
+  git diff --cached > "$diff_tmp"
+  if [ -s "$diff_tmp" ]; then
+    python3 - "$REDACTOR_GATE" "$diff_tmp" << 'PYEOF'
+import importlib.util
+import sys
+from pathlib import Path
+
+gate_path = Path(sys.argv[1])
+diff_text = Path(sys.argv[2]).read_text(encoding="utf-8", errors="replace")
+spec = importlib.util.spec_from_file_location("redactor_gate", gate_path)
+if spec is None or spec.loader is None:
+    print(f"FAIL-CLOSED: unable to load {gate_path}", file=sys.stderr)
+    sys.exit(1)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+hits = mod.scan_diff_for_redactor_corruption(diff_text)
+if hits:
+    print("FAIL-CLOSED: redactor/truncation corruption detected:", file=sys.stderr)
+    for h in hits[:10]:
+        print(f"  - {h}", file=sys.stderr)
+    sys.exit(1)
+PYEOF
+  fi
+}
+
+# Helper: invoke ephemeral headless hermes (--oneshot, 65k context, thinking off for compression)
+# Note: HERMES_HOME points to an isolated empty temp dir with ONLY our generated config.yaml
+# (do NOT pass --ignore-user-config, which ignores $HERMES_HOME/config.yaml).
+run_local_hermes() {
+  local prompt_file="$1"
+  local eph_home
+  eph_home="$(mktemp -d "$WORKDIR/hermes_home_XXXXXX")"
+
+  cat > "$eph_home/config.yaml" << EOF
+model:
+  default: ${ARBITER_MODEL}
+  provider: custom
+  base_url: ${ARBITER_BASE_URL}
+  api_mode: chat_completions
+  context_length: ${ARBITER_CTX}
+
+providers:
+  llm-arbiter:
+    api: ${ARBITER_BASE_URL}
+    api_key: "${ARBITER_API_KEY}"
+    transport: chat_completions
+    request_timeout_seconds: 180
+    default_model: ${ARBITER_MODEL}
+    models:
+      ${ARBITER_MODEL}:
+        context_length: ${ARBITER_CTX}
+    extra_body:
+      max_tokens: 8192
+      chat_template_kwargs:
+        preserve_thinking: true
+        reasoning_effort: "low"
+
+compression:
+  enabled: true
+  threshold: 0.45
+  threshold_tokens: 28000
+
+auxiliary:
+  compression:
+    provider: auto
+    model: ""
+    extra_body:
+      max_tokens: 4096
+      chat_template_kwargs:
+        enable_thinking: false
+  title_generation:
+    enabled: false
+
+agent:
+  max_turns: 18
+EOF
+
+  env -i \
+    PATH="$PATH" \
+    HOME="$eph_home" \
+    XDG_CONFIG_HOME="$eph_home/.config" \
+    XDG_CACHE_HOME="$eph_home/.cache" \
+    TMPDIR="$WORKDIR" \
+    GH_CONFIG_DIR="$eph_home/no-gh" \
+    GIT_CONFIG_NOSYSTEM=1 \
+    GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_TERMINAL_PROMPT=0 \
+    HERMES_HOME="$eph_home" \
+    OPENAI_API_KEY="$ARBITER_API_KEY" \
+    OPENAI_BASE_URL="$ARBITER_BASE_URL" \
+    "$HERMES_BIN" chat \
+      --query-file "$prompt_file" \
+      --oneshot \
+      --reasoning low \
+      --yolo
+}
+
+# ==============================================================================
+# STAGE 1: PLAN WITH NEON (or reuse PLAN_FILE to spend 0 agy quota)
+# ==============================================================================
+write_state_file "stage.txt" "stage1-plan"
+if [ -n "$PLAN_FILE" ] && [ -f "$PLAN_FILE" ]; then
+  echo "==> [Stage 1/4] Reusing cached plan from $PLAN_FILE (0 agy quota used)..."
+  cp "$PLAN_FILE" "$PLAN_MD"
+else
+  echo "==> [Stage 1/4] Planning with Neon (${AGY_PLAN_MODEL}, read-only --mode plan --yes)..."
+  PLAN_PROMPT="$WORKDIR/plan_prompt.txt"
+  cat > "$PLAN_PROMPT" << EOF
+You are the Staff Architect planning a single PR in ${REPO_SLUG} (working directory: ${REPO_DIR}).
+Read ONLY the relevant repository files and output a compact, self-contained Markdown implementation blueprint (<= 160 lines) for a local qwen4 35b coding agent with a 65k context window.
+
+Hard rules:
+- PR-only: zero live nixos-rebuild switch, zero edits to secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh.
+- Keep scope strictly minimal and faithful to ARCHITECTURE.md and docs/app-flake-contract.md (if present).
+- Give exact file paths, exact symbols/blocks to add or replace, and exact snippets so the local worker does NOT need to explore unrelated files.
+- Do NOT edit any files yourself in this planning stage.
+
+Additional directive:
+${TASK_EXTRA}
+
+Issue / Task context:
+$(cat "$ISSUE_MD")
+EOF
+
+  AGY_RUN_AGY="$AGY_BIN" AGY_RUN_JOURNAL="$AGY_JOURNAL" \
+    "$AGY_RUN" --mode plan --model "$AGY_PLAN_MODEL" --no-remote-control --yes --timeout 300 \
+    < "$PLAN_PROMPT" > "$PLAN_MD"
+
+  PLAN_LINES="$(wc -l < "$PLAN_MD")"
+  if [ "$PLAN_LINES" -lt 10 ] || grep -qi "no output produced" "$PLAN_MD"; then
+    echo "ERROR: Stage 1 Neon plan failed or returned empty ($PLAN_LINES lines):" >&2
+    cat "$PLAN_MD" >&2
+    exit 1
+  fi
+
+  cp "$PLAN_MD" "$CACHE_DIR/last-plan.md"
+  echo "    Plan cached at $CACHE_DIR/last-plan.md (${PLAN_LINES} lines)."
+fi
+
+if [ "$DRY_RUN" = "1" ]; then
+  echo ""
+  echo "=== DRY_RUN=1: GENERATED NEON PLAN ==="
+  cat "$PLAN_MD"
+  exit 0
+fi
+
+# ==============================================================================
+# STAGE 2: EXECUTE WITH EPHEMERAL HEADLESS HERMES (llm-arbiter qwen4 35b, $0)
+# ==============================================================================
+write_state_file "stage.txt" "stage2-execute"
+VERIFY_OK=0
+for attempt in $(seq 1 "$((MAX_LOCAL_RETRIES + 1))"); do
+  EXEC_PROMPT="$WORKDIR/exec_prompt_${attempt}.txt"
+  if [ "$attempt" -eq 1 ]; then
+    echo "==> [Stage 2/4] Executing plan locally with ephemeral hermes (${ARBITER_MODEL} via llm-arbiter, attempt ${attempt})..."
+    cat > "$EXEC_PROMPT" << EOF
+Execute the implementation plan below in ${REPO_DIR} on branch ${BRANCH}.
+
+CRITICAL EFFICIENCY & SAFETY RULES:
+- Context window is strictly 65k tokens. Do NOT explore unrelated files, do NOT audit external repos, and do NOT run repo-wide searches.
+- Read ONLY the exact target files named in the plan (using targeted line ranges), apply all edits cleanly, run any required \`nix flake lock\` update named in the plan and \`git add -A\`, then STOP immediately.
+- Do NOT run \`./scripts/check.sh\` yourself — the outer orchestrator runs it automatically right after you exit.
+- Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never push, never merge, never run nixos-rebuild.
+
+=== IMPLEMENTATION PLAN ===
+$(cat "$PLAN_MD")
+EOF
+  else
+    echo "==> [Stage 2/4] Local verification failed; retrying with ephemeral hermes (${ARBITER_MODEL}, attempt ${attempt})..."
+    cat > "$EXEC_PROMPT" << EOF
+The verification gate failed after your previous edits in ${REPO_DIR} on branch ${BRANCH}.
+Read ONLY the failing file(s) mentioned below, fix the exact failures without weakening any tests or invariants, run \`git add -A\`, and STOP immediately (the orchestrator re-runs verification).
+Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never push, never run nixos-rebuild.
+
+=== LAST 100 LINES OF VERIFICATION FAILURE ===
+$(tail -n 100 "$CHECK_LOG")
+EOF
+  fi
+
+  run_local_hermes "$EXEC_PROMPT" || true
+  git add -A
+  assert_no_custody_touch
+
+  echo "==> Running verification gate (attempt ${attempt})..."
+  if run_verify; then
+    echo "    Verification PASSED on local attempt ${attempt} (0 Neon rescue calls used)!"
+    VERIFY_OK=1
+    break
+  else
+    echo "    Verification failed on attempt ${attempt} (last 25 lines):"
+    tail -n 25 "$CHECK_LOG" || true
+  fi
+done
+
+# ==============================================================================
+# STAGE 3: CONDITIONAL NEON RESCUE (ONLY IF STAGE 2 STALLED)
+# ==============================================================================
+if [ "$VERIFY_OK" -ne 1 ]; then
+  write_state_file "stage.txt" "stage3-rescue"
+  echo "==> [Stage 3/4] Local retries exhausted; escalating to Neon (${AGY_RESCUE_MODEL}, --mode accept-edits)..."
+  RESCUE_PROMPT="$WORKDIR/rescue_prompt.txt"
+  cat > "$RESCUE_PROMPT" << EOF
+Local qwen4 35b implemented the plan in ${REPO_DIR} on branch ${BRANCH}, but verification still fails.
+Make the minimal surgical fix so verification passes. Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never weaken invariants, never push, never run nixos-rebuild.
+
+=== PLAN ===
+$(cat "$PLAN_MD")
+
+=== CURRENT GIT DIFF (STAT) ===
+$(git diff --cached --stat)
+
+=== LAST 120 LINES OF VERIFICATION FAILURE ===
+$(tail -n 120 "$CHECK_LOG")
+EOF
+
+  AGY_RUN_AGY="$AGY_BIN" AGY_RUN_JOURNAL="$AGY_JOURNAL" \
+    "$AGY_RUN" --mode accept-edits --model "$AGY_RESCUE_MODEL" --no-remote-control --yes --timeout 300 \
+    < "$RESCUE_PROMPT"
+
+  git add -A
+  assert_no_custody_touch
+
+  echo "==> Re-running verification gate after Neon rescue..."
+  if run_verify; then
+    echo "    Verification PASSED after Neon rescue!"
+    VERIFY_OK=1
+  else
+    echo "ERROR: Verification still failing after Neon rescue. Leaving changes staged on branch $BRANCH." >&2
+    tail -n 60 "$CHECK_LOG" >&2
+    exit 1
+  fi
+fi
+
+# ==============================================================================
+# STAGE 4: COMMIT, PUSH & DRAFT PR
+# ==============================================================================
+write_state_file "stage.txt" "stage4-pr"
+assert_no_custody_touch
+if [ -z "$(git diff --cached --name-only)" ]; then
+  echo "ERROR: No staged changes to commit on $BRANCH." >&2
+  exit 1
+fi
+
+if [ -z "$PR_TITLE" ]; then
+  if [ -n "$ISSUE_NUM" ]; then
+    PR_TITLE="feat: ${BRANCH#*/} (#${ISSUE_NUM})"
+  else
+    PR_TITLE="feat: ${BRANCH#*/}"
+  fi
+fi
+COMMIT_MSG="$PR_TITLE"
+echo "==> [Stage 4/4] Committing on $BRANCH..."
+git -c core.hooksPath=/dev/null commit --no-verify -m "$COMMIT_MSG"
+
+if [ "$NO_PR" = "1" ]; then
+  echo "NO_PR=1: Committed locally on $BRANCH. Skipping push and PR creation."
+  exit 0
+fi
+
+git -c core.hooksPath=/dev/null push -u origin "$BRANCH"
+PR_BODY_FILE="$WORKDIR/pr_body.md"
+{
+  if [ -n "$ISSUE_NUM" ]; then
+    printf 'Closes #%s\n\n' "$ISSUE_NUM"
+  fi
+  cat << EOF
+Generated via staged WSL2 orchestrator (ADR D-59):
+- Stage 1 (Plan): \`${AGY_PLAN_MODEL}\` via \`agy-run --mode plan --yes\`
+- Stage 2 (Execute): ephemeral headless \`hermes\` (\`--oneshot\`) via \`llm-arbiter\` (\`${ARBITER_MODEL}\`)
+- Verification: \`./scripts/check.sh\` / \`nix flake check\` PASSED locally.
+EOF
+} > "$PR_BODY_FILE"
+
+PR_URL="$(gh pr create --draft --title "$PR_TITLE" --body-file "$PR_BODY_FILE")"
+write_state_file "pr_url.txt" "$PR_URL"
+
+echo ""
+echo "Draft PR opened: $PR_URL"
+echo "Watch required CI checks:"
+echo "  gh pr checks --watch --required"

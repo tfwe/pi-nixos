@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Idempotent WSL2 host setup & live boundary verifier for Issue #5 (ADR D-41).
+# Idempotent WSL2 host setup & live boundary verifier for Issue #5 (ADR D-41) & ADR D-59.
 # Usage:
-#   sudo ./scripts/wsl/setup-hermes-runner.sh --install --pubkey "<ssh-ed25519 ... hermes@pi-wsl>"
+#   sudo ./scripts/wsl/setup-hermes-runner.sh --install [--pubkey "<ssh-ed25519 ...>"] [--agy-exe "<path>"] [--agy-run "<path>"]
 #   sudo ./scripts/wsl/setup-hermes-runner.sh --verify
 set -euo pipefail
 
@@ -11,17 +11,25 @@ REPO_URL="https://github.com/tfwe/pi-nixos.git"
 RUNNER_GIT_NAME="${RUNNER_GIT_NAME:-Hermes Runner}"
 RUNNER_GIT_EMAIL="${RUNNER_GIT_EMAIL:-hermes-runner@users.noreply.github.com}"
 DISPATCH_DST="/usr/local/bin/hermes-wsl-dispatch"
+STAGED_CODER_DST="/usr/local/bin/staged-coder"
+AGY_RUN_DST="/usr/local/bin/agy-run"
+STAGED_ENV_DIR="/etc/hermes-runner"
+STAGED_ENV_FILE="$STAGED_ENV_DIR/staged-coder.env"
 SSHD_DROPIN_DST="/etc/ssh/sshd_config.d/90-hermes-runner.conf"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 MODE=""
 PUBKEY=""
+AGY_EXE=""
+AGY_RUN_SRC=""
 
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --install) MODE="install"; shift ;;
     --verify) MODE="verify"; shift ;;
     --pubkey) PUBKEY="${2:-}"; shift 2 ;;
+    --agy-exe) AGY_EXE="${2:-}"; shift 2 ;;
+    --agy-run) AGY_RUN_SRC="${2:-}"; shift 2 ;;
     -h|--help)
       sed -n '2,6p' "$0"
       exit 0
@@ -64,9 +72,37 @@ install_runner() {
     fi
   done
 
-  echo "==> Installing root-owned ForceCommand dispatcher at $DISPATCH_DST..."
+  echo "==> Installing root-owned ForceCommand dispatcher & staged-coder at /usr/local/bin..."
   install -o root -g root -m 0755 "$SCRIPT_DIR/hermes-wsl-dispatch.py" "$DISPATCH_DST"
   install -o root -g root -m 0644 "$SCRIPT_DIR/redactor_gate.py" "$(dirname "$DISPATCH_DST")/redactor_gate.py"
+  install -o root -g root -m 0755 "$SCRIPT_DIR/staged-coder.sh" "$STAGED_CODER_DST"
+
+  if [[ -z "$AGY_RUN_SRC" ]] && [[ -x "/home/$ADMIN_USER/bin/agy-run" ]]; then
+    AGY_RUN_SRC="/home/$ADMIN_USER/bin/agy-run"
+  fi
+  if [[ -n "$AGY_RUN_SRC" ]]; then
+    if [[ ! -r "$AGY_RUN_SRC" ]]; then
+      echo "ERROR: --agy-run source not readable: $AGY_RUN_SRC" >&2
+      exit 2
+    fi
+    echo "==> Installing root-owned agy-run wrapper at $AGY_RUN_DST..."
+    install -o root -g root -m 0755 "$AGY_RUN_SRC" "$AGY_RUN_DST"
+  fi
+
+  if [[ -n "$AGY_EXE" ]]; then
+    if [[ ! -x "$AGY_EXE" ]]; then
+      echo "ERROR: --agy-exe is not executable: $AGY_EXE" >&2
+      exit 2
+    fi
+    echo "==> Writing host-local staged-coder env at $STAGED_ENV_FILE..."
+    install -d -o root -g root -m 0755 "$STAGED_ENV_DIR"
+    {
+      printf 'STAGED_CODER_AGY_BIN=%q\n' "$AGY_EXE"
+      printf 'STAGED_CODER_AGY_RUN=%q\n' "$AGY_RUN_DST"
+    } > "$STAGED_ENV_FILE"
+    chown root:root "$STAGED_ENV_FILE"
+    chmod 0644 "$STAGED_ENV_FILE"
+  fi
 
   echo "==> Installing sshd drop-in at $SSHD_DROPIN_DST..."
   install -o root -g root -m 0644 "$SCRIPT_DIR/90-hermes-runner.conf" "$SSHD_DROPIN_DST"
@@ -120,7 +156,7 @@ install_runner() {
 }
 
 verify_runner() {
-  echo "==> Verifying Issue #5 (ADR D-41) trust boundary on WSL2..."
+  echo "==> Verifying Issue #5 (ADR D-41) & ADR D-59 trust boundary on WSL2..."
   local failures=0
 
   if id -nG "$RUNNER_USER" | grep -qwE 'sudo|wheel|adm|docker'; then
@@ -189,6 +225,31 @@ verify_runner() {
   else
     echo "FAIL: $RUNNER_USER gh auth status failed" >&2
     failures=$((failures + 1))
+  fi
+
+  if [[ -x "$STAGED_CODER_DST" ]]; then
+    echo "PASS: $STAGED_CODER_DST is installed and executable"
+  else
+    echo "FAIL: $STAGED_CODER_DST missing or not executable" >&2
+    failures=$((failures + 1))
+  fi
+
+  if su -s /bin/bash - "$RUNNER_USER" -c "PATH=/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin command -v nix >/dev/null 2>&1"; then
+    echo "PASS: $RUNNER_USER can resolve nix on PATH"
+  else
+    echo "FAIL: $RUNNER_USER cannot resolve nix" >&2
+    failures=$((failures + 1))
+  fi
+
+  if [[ -r "$STAGED_ENV_FILE" ]]; then
+    if su -s /bin/bash - "$RUNNER_USER" -c "source '$STAGED_ENV_FILE' && test -x \"\$STAGED_CODER_AGY_BIN\" && test -x \"\$STAGED_CODER_AGY_RUN\""; then
+      echo "PASS: $RUNNER_USER can execute configured agy-run and agy binary"
+    else
+      echo "FAIL: $RUNNER_USER cannot execute STAGED_CODER_AGY_BIN or STAGED_CODER_AGY_RUN from $STAGED_ENV_FILE" >&2
+      failures=$((failures + 1))
+    fi
+  else
+    echo "INFO: $STAGED_ENV_FILE not present (pass --agy-exe during --install to enable staged-run)"
   fi
 
   if [[ "$failures" -gt 0 ]]; then

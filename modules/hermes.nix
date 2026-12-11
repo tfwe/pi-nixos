@@ -115,6 +115,7 @@ in
 
 ## WSL2 PC Build Host SSH
 - Command: `wsl-run <subcommand> [args...]` runs allowlisted repo/CI/Draft-PR subcommands on the x86_64 WSL2 PC build host as unprivileged `hermes-runner` over SOPS-managed SSH (`Host wsl`, pinned host key, `ForceCommand /usr/local/bin/hermes-wsl-dispatch`, zero access to `carlo` credentials or arbitrary shells).
+- Hands-off staged coding PRs (ADR D-59): `wsl-run staged-run [--repo pi-nixos] [--issue <N>] <branch> <pr-title>` (prompt on stdin, returns `job_id` immediately), `wsl-run staged-status [<job_id>]`, `wsl-run staged-logs [<job_id>] [<lines>]`, and `wsl-run staged-cancel <job_id>`.
 '';
 
   users.groups.hermes = {};

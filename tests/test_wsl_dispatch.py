@@ -1,16 +1,21 @@
-"""Unit and negative security tests for the WSL2 ForceCommand dispatcher (Issue #5, ADR D-41)."""
+"""Unit and negative security tests for the WSL2 ForceCommand dispatcher (Issue #5, ADR D-41, D-53, D-59)."""
 
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
+import subprocess  # noqa: S404
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DISPATCH_PATH = REPO_ROOT / "scripts" / "wsl" / "hermes-wsl-dispatch.py"
+STAGED_CODER_PATH = REPO_ROOT / "scripts" / "wsl" / "staged-coder.sh"
 HERMES_NIX_PATH = REPO_ROOT / "modules" / "hermes.nix"
 SSHD_CONF_PATH = REPO_ROOT / "scripts" / "wsl" / "90-hermes-runner.conf"
 SETUP_SH_PATH = REPO_ROOT / "scripts" / "wsl" / "setup-hermes-runner.sh"
@@ -72,6 +77,27 @@ BAD_COMMANDS = [
     "pr-checks 37 extra",
     "pr-comments --json",
     "pr-comments 0",
+    "staged-run",
+    "staged-run feat/only-branch",
+    "staged-run main 'bad branch'",
+    "staged-run master 'bad branch'",
+    "staged-run --repo ../escape feat/x 'title'",
+    "staged-run --repo unknown-repo feat/x 'title'",
+    "staged-run --issue abc feat/x 'title'",
+    "staged-run --issue 0 feat/x 'title'",
+    "staged-run --unknown feat/x 'title'",
+    "staged-run feat/x ''",
+    "staged-status ../etc",
+    "staged-status not-a-job-id",
+    "staged-status 20261210T120000Z-deadbeef extra",
+    "staged-logs ../etc",
+    "staged-logs 0",
+    "staged-logs 201",
+    "staged-logs 20261210T120000Z-deadbeef 500",
+    "staged-logs 20261210T120000Z-deadbeef abc",
+    "staged-cancel",
+    "staged-cancel ../etc",
+    "staged-cancel not-a-job-id",
 ]
 
 BAD_PATCHES = [
@@ -181,7 +207,7 @@ class TestWslDispatch(unittest.TestCase):
         self.assertIn("printf -v q '%q'", nix_text)
 
         setup_text = SETUP_SH_PATH.read_text(encoding="utf-8")
-        for required in ("user.name", "user.email", "/usr/bin/gh", "gh auth status"):
+        for required in ("user.name", "user.email", "/usr/bin/gh", "gh auth status", "staged-coder.sh"):
             self.assertIn(required, setup_text)
 
     def test_read_file_allows_safe_files_and_blocks_symlink_to_secrets(self) -> None:
@@ -280,6 +306,185 @@ class TestWslDispatch(unittest.TestCase):
                     self.assertRaises(DISPATCH.DispatchRejectedError),
                 ):
                     DISPATCH.build_command(verb, repo, current_branch="main")
+
+    def test_staged_verbs_parse_and_validate(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            cmd, needs_stdin = DISPATCH.build_command(
+                "staged-run --repo pi-nixos --issue 35 feat/issue-35-jobsearch 'feat(jobsearch): wire flake (#35)'",
+                repo,
+                current_branch="main",
+            )
+            self.assertEqual(
+                cmd,
+                [
+                    "__staged_run__",
+                    "pi-nixos",
+                    "35",
+                    "feat/issue-35-jobsearch",
+                    "feat(jobsearch): wire flake (#35)",
+                ],
+            )
+            self.assertTrue(needs_stdin)
+
+            cmd, needs_stdin = DISPATCH.build_command(
+                "staged-status", repo, current_branch="main"
+            )
+            self.assertEqual(cmd, ["__staged_status__", ""])
+            self.assertFalse(needs_stdin)
+
+            cmd, needs_stdin = DISPATCH.build_command(
+                "staged-status 20261210T120000Z-deadbeef", repo, current_branch="main"
+            )
+            self.assertEqual(cmd, ["__staged_status__", "20261210T120000Z-deadbeef"])
+            self.assertFalse(needs_stdin)
+
+            cmd, needs_stdin = DISPATCH.build_command(
+                "staged-logs 20261210T120000Z-deadbeef 80", repo, current_branch="main"
+            )
+            self.assertEqual(cmd, ["__staged_logs__", "20261210T120000Z-deadbeef", "80"])
+            self.assertFalse(needs_stdin)
+
+            cmd, needs_stdin = DISPATCH.build_command(
+                "staged-cancel 20261210T120000Z-deadbeef", repo, current_branch="main"
+            )
+            self.assertEqual(cmd, ["__staged_cancel__", "20261210T120000Z-deadbeef"])
+            self.assertFalse(needs_stdin)
+
+    def test_staged_job_lifecycle_single_flight_logs_and_cancel(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "pi-nixos"
+            repo.mkdir()
+            state_dir = root / "state"
+            fake_coder = root / "fake-staged-coder.sh"
+            fake_coder.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                "STATE=''\n"
+                "while [ $# -gt 0 ]; do\n"
+                "  if [ \"$1\" = '--state-dir' ]; then STATE=\"$2\"; shift 2; else shift; fi\n"
+                "done\n"
+                "printf 'stage2-execute\\n' > \"$STATE/stage.txt\"\n"
+                "echo 'line-one'\n"
+                "echo 'line-two'\n"
+                "sleep 5\n",
+                encoding="utf-8",
+            )
+            os.chmod(fake_coder, 0o700)
+
+            with self.assertRaises(DISPATCH.DispatchRejectedError):
+                DISPATCH.start_staged_job(
+                    repo, "pi-nixos", "35", "feat/issue-35", "title", "   ",
+                    state_root=state_dir, coder_bin=fake_coder,
+                )
+
+            with self.assertRaises(DISPATCH.DispatchRejectedError):
+                DISPATCH.start_staged_job(
+                    repo, "pi-nixos", "35", "feat/issue-35", "title", "x" * 40000,
+                    state_root=state_dir, coder_bin=fake_coder,
+                )
+
+            meta = DISPATCH.start_staged_job(
+                repo,
+                "pi-nixos",
+                "35",
+                "feat/issue-35",
+                "feat(jobsearch): wire flake (#35)",
+                "Implement Issue #35.",
+                state_root=state_dir,
+                coder_bin=fake_coder,
+            )
+            job_id = meta["job_id"]
+            self.assertRegex(job_id, DISPATCH.JOB_ID_RE)
+
+            # Single-flight lock rejects concurrent job for same repo.
+            with self.assertRaises(DISPATCH.DispatchRejectedError):
+                DISPATCH.start_staged_job(
+                    repo,
+                    "pi-nixos",
+                    "36",
+                    "feat/issue-36",
+                    "feat: concurrent",
+                    "Second task.",
+                    state_root=state_dir,
+                    coder_bin=fake_coder,
+                )
+
+            # Wait briefly for fake script to emit log + stage.
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                logs = DISPATCH.get_staged_logs(job_id, 10, state_root=state_dir)
+                if "line-two" in logs:
+                    break
+                time.sleep(0.05)
+
+            status = DISPATCH.get_staged_status("", state_root=state_dir)
+            self.assertEqual(status["job_id"], job_id)
+            self.assertEqual(status["state"], "running")
+            self.assertEqual(status["stage"], "stage2-execute")
+
+            logs = DISPATCH.get_staged_logs("", 1, state_root=state_dir)
+            self.assertEqual(logs.strip(), "line-two")
+
+            cancelled = DISPATCH.cancel_staged_job(job_id, state_root=state_dir)
+            self.assertEqual(cancelled["state"], "cancelled")
+            self.assertTrue(cancelled["signaled"])
+
+            after = DISPATCH.get_staged_status(job_id, state_root=state_dir)
+            self.assertEqual(after["state"], "cancelled")
+
+            # Verify synthetic succeeded status with pr_url.
+            done_dir = state_dir / "jobs" / "20261210T120000Z-abcdef01"
+            done_dir.mkdir(parents=True)
+            (done_dir / "meta.json").write_text(
+                json.dumps({
+                    "job_id": "20261210T120000Z-abcdef01",
+                    "repo": "pi-nixos",
+                    "branch": "feat/ok",
+                    "title": "feat: ok",
+                    "issue": "35",
+                    "pid": 999999,
+                    "pgid": 999999,
+                    "started_at": "2026-12-10T12:00:00Z",
+                }),
+                encoding="utf-8",
+            )
+            (done_dir / "stage.txt").write_text("done\n", encoding="utf-8")
+            (done_dir / "exit_code.txt").write_text("0\n", encoding="utf-8")
+            (done_dir / "finished_at.txt").write_text("2026-12-10T12:05:00Z\n", encoding="utf-8")
+            (done_dir / "pr_url.txt").write_text("https://github.com/tfwe/pi-nixos/pull/99\n", encoding="utf-8")
+            done_status = DISPATCH.get_staged_status("20261210T120000Z-abcdef01", state_root=state_dir)
+            self.assertEqual(done_status["state"], "succeeded")
+            self.assertEqual(done_status["elapsed_s"], 300)
+            self.assertEqual(done_status["pr_url"], "https://github.com/tfwe/pi-nixos/pull/99")
+
+    def test_staged_coder_script_syntax_and_invariants(self) -> None:
+        self.assertTrue(STAGED_CODER_PATH.is_file())
+        proc = subprocess.run(  # noqa: S603
+            ["bash", "-n", str(STAGED_CODER_PATH)],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        text = STAGED_CODER_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("/mnt/c/Users/", text)
+        for required in (
+            "sport = :8081",
+            "context_length: ${ARBITER_CTX}",
+            "enable_thinking: false",
+            "chmod -R u+w",
+            "scan_diff_for_redactor_corruption",
+            "no output produced",
+            "env -i",
+            'HOME="$eph_home"',
+            'GH_CONFIG_DIR="$eph_home/no-gh"',
+            "GIT_CONFIG_GLOBAL=/dev/null",
+            "git_meta_before.sha256",
+            "core.hooksPath=/dev/null",
+        ):
+            self.assertIn(required, text)
 
 
 if __name__ == "__main__":
