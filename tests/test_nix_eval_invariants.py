@@ -228,6 +228,48 @@ def assert_digest_board_service_parity(unit_name: str, svc_cfg: dict[str, Any]) 
         )
 
 
+def assert_jobsearch_serve_service_parity(unit_name: str, svc_cfg: dict[str, Any]) -> None:
+    """Assert ADR D-42/D-45/D-49/D-54 parity plus the jobsearch-serve host contract."""
+    assert_app_flake_service_sandbox_parity(unit_name, svc_cfg, allow_private_devices_false=False)
+    assert _svc_setting(svc_cfg, "User") == "jobsearch", (
+        f"{unit_name}: User must be 'jobsearch'"
+    )
+    supplementary = _svc_setting(svc_cfg, "SupplementaryGroups") or []
+    assert "hermes" not in supplementary, (
+        f"{unit_name}: 'hermes' must not be a supplementary group (ADR D-45)"
+    )
+    env = _svc_setting(svc_cfg, "Environment")
+    env_items: list[str] = (
+        [str(item) for item in env]
+        if isinstance(env, list)
+        else (env.split() if isinstance(env, str) else [])
+    )
+    assert "RESUME_FACTS_PATH=/var/lib/hermes-shared/resume/facts.yaml" in env_items, (
+        f"{unit_name}: Environment must include RESUME_FACTS_PATH=/var/lib/hermes-shared/resume/facts.yaml"
+    )
+    assert any(item.startswith("TECTONIC_BIN=") for item in env_items), (
+        f"{unit_name}: Environment must include a TECTONIC_BIN= entry"
+    )
+    read_write = _svc_setting(svc_cfg, "ReadWritePaths") or []
+    for req_rw in ("/var/lib/jobsearch/jobsearch", "/var/lib/jobsearch/.cache/Tectonic"):
+        assert req_rw in read_write, f"{unit_name}: ReadWritePaths must include {req_rw}"
+    assert "/var/lib/hermes" not in read_write, (
+        f"{unit_name}: ReadWritePaths must not include broad /var/lib/hermes (ADR D-45)"
+    )
+    exec_start = _svc_setting(svc_cfg, "ExecStart")
+    if exec_start is not None:
+        exec_str = exec_start if isinstance(exec_start, str) else " ".join(map(str, exec_start))
+        assert exec_str.startswith("/nix/store/"), (
+            f"{unit_name}: ExecStart must resolve to an immutable Nix store path"
+        )
+        assert "/var/lib/" not in exec_str, (
+            f"{unit_name}: ExecStart must not reference /var/lib/ app code"
+        )
+        assert "0.0.0.0" not in exec_str, (  # noqa: S104
+            f"{unit_name}: ExecStart must not bind 0.0.0.0"
+        )
+
+
 class NixEvalInvariantsTest(unittest.TestCase):
     cfg: dict[str, Any]
 
@@ -857,6 +899,72 @@ class DigestBoardFixtureParityTest(unittest.TestCase):
         for case_name, fixture in cases:
             with self.subTest(case=case_name), self.assertRaises(AssertionError):
                 assert_digest_board_service_parity("digest-board", fixture)
+
+
+class JobsearchServeFixtureParityTest(unittest.TestCase):
+    """ADR D-54 jobsearch-serve fixture: pass mode and negative failure modes."""
+
+    @staticmethod
+    def _valid_fixture() -> dict[str, Any]:
+        return {
+            "User": "jobsearch",
+            "SupplementaryGroups": ["hermes-shared"],
+            "ProtectSystem": "strict",
+            "ProtectHome": True,
+            "PrivateTmp": True,
+            "PrivateDevices": True,
+            "NoNewPrivileges": True,
+            "UMask": "0027",
+            "CapabilityBoundingSet": "",
+            "AmbientCapabilities": "",
+            "RestrictNamespaces": True,
+            "RestrictRealtime": True,
+            "ProtectKernelLogs": True,
+            "ProtectClock": True,
+            "ProtectHostname": True,
+            "SystemCallArchitectures": "native",
+            "OnFailure": ["watchdog-alert@%n.service"],
+            "Environment": [
+                "RESUME_FACTS_PATH=/var/lib/hermes-shared/resume/facts.yaml",
+                "TECTONIC_BIN=/nix/store/00000000000000000000000000000000-tectonic/bin/tectonic",
+                "PATH=/run/current-system/sw/bin",
+            ],
+            "ReadWritePaths": [
+                "/var/lib/jobsearch/jobsearch",
+                "/var/lib/jobsearch/.cache/Tectonic",
+            ],
+            "ExecStart": "/nix/store/00000000000000000000000000000000-jobsearch-serve/bin/jobsearch-serve --host ${JOBSEARCH_HOST} --port 8770",
+        }
+
+    def test_valid_fixture_passes(self) -> None:
+        assert_jobsearch_serve_service_parity("jobsearch-serve", self._valid_fixture())
+
+    def test_regressions_rejected(self) -> None:
+        mutations: list[tuple[str, dict[str, Any]]] = []
+        for name, key, val in (
+            ("user_carlo", "User", "carlo"),
+            ("wrong_user", "User", "comms"),
+            ("hermes_supplementary_group", "SupplementaryGroups", ["hermes"]),
+            ("private_devices_false", "PrivateDevices", False),
+            ("missing_on_failure", "OnFailure", []),
+            ("missing_resume_facts", "Environment", ["TECTONIC_BIN=/nix/store/x/bin/tectonic"]),
+            ("missing_tectonic_bin", "Environment", ["RESUME_FACTS_PATH=/var/lib/hermes-shared/resume/facts.yaml"]),
+            ("missing_jobsearch_rw", "ReadWritePaths", ["/var/lib/jobsearch/.cache/Tectonic"]),
+            ("missing_tectonic_cache_rw", "ReadWritePaths", ["/var/lib/jobsearch/jobsearch"]),
+            ("broad_var_lib_hermes_rw", "ReadWritePaths", ["/var/lib/jobsearch/jobsearch", "/var/lib/jobsearch/.cache/Tectonic", "/var/lib/hermes"]),
+            ("imperative_var_lib_execstart", "ExecStart", "/nix/store/00000000000000000000000000000000-python3/bin/python3 /var/lib/jobsearch/jobsearch/jobsearch/serve.py"),
+            ("bind_all_interfaces_execstart", "ExecStart", "/nix/store/00000000000000000000000000000000-jobsearch-serve/bin/jobsearch-serve --host 0.0.0.0 --port 8770"),
+        ):
+            fx = self._valid_fixture()
+            fx[key] = val
+            mutations.append((name, fx))
+        missing_user = self._valid_fixture()
+        del missing_user["User"]
+        mutations.append(("missing_user", missing_user))
+
+        for case_name, fixture in mutations:
+            with self.subTest(case=case_name), self.assertRaises(AssertionError):
+                assert_jobsearch_serve_service_parity("jobsearch-serve", fixture)
 
 
 if __name__ == "__main__":
