@@ -29,6 +29,16 @@ jobs:
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@v23
 
+      - name: Configure private flake access token
+        if: env.JOBSEARCH_FLAKE_TOKEN != ''
+        env:
+          JOBSEARCH_FLAKE_TOKEN: ${{ secrets.JOBSEARCH_FLAKE_TOKEN }}
+        run: |
+          mkdir -p "$HOME/.config/nix"
+          chmod 700 "$HOME/.config/nix"
+          printf 'access-tokens = github.com=%s\n' "$JOBSEARCH_FLAKE_TOKEN" >> "$HOME/.config/nix/nix.conf"
+          chmod 600 "$HOME/.config/nix/nix.conf"
+
       - name: Enable magic Nix cache
         uses: DeterminateSystems/magic-nix-cache-action@v15
 
