@@ -87,10 +87,13 @@ def _run_probe(
     *,
     offload_toggle: str = "1",
 ) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
-    env["ARBITER_BASE_URL"] = base_url
-    env["STAGED_OFFLOAD_ON_GPU_BUSY"] = offload_toggle
-    env["STAGED_CODER_ENV_FILE"] = "/dev/null"
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", str(REPO_ROOT)),
+        "ARBITER_BASE_URL": base_url,
+        "STAGED_OFFLOAD_ON_GPU_BUSY": offload_toggle,
+        "STAGED_CODER_ENV_FILE": "/dev/null",
+    }
     return subprocess.run(  # noqa: S603
         ["bash", str(STAGED_CODER_PATH), "--probe-health"],  # noqa: S607
         capture_output=True,
@@ -176,6 +179,26 @@ class TestArbiterHealthProbe(unittest.TestCase):
         self.assertEqual(proc_down.returncode, 0, proc_down.stderr)
         self.assertEqual(_parse_kv_output(proc_down.stdout)["OFFLOAD_TO_AGY"], "0")
 
+    def test_untrusted_gpu_busy_reason_is_sanitized_and_capped(self) -> None:
+        dirty_reason = "game:`rm -rf /`\n[inject](https://evil) " + ("a" * 100)
+        payload = json.dumps({"gpu_busy": True, "gpu_busy_reason": dirty_reason})
+        with _MockArbiterServer(health_body=payload) as srv:
+            proc = _run_probe(srv.base_url)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        kv = _parse_kv_output(proc.stdout)
+        sanitized = kv["GPU_BUSY_REASON"]
+        self.assertLessEqual(len(sanitized), 80)
+        self.assertRegex(sanitized, r"^[A-Za-z0-9._:() -]+$")
+        self.assertNotIn("`", sanitized)
+        self.assertNotIn("[", sanitized)
+        self.assertNotIn("\n", sanitized)
+
+        only_bad = json.dumps({"gpu_busy": True, "gpu_busy_reason": "`$[]*#<>\n"})
+        with _MockArbiterServer(health_body=only_bad) as srv:
+            proc_fallback = _run_probe(srv.base_url)
+        self.assertEqual(proc_fallback.returncode, 0, proc_fallback.stderr)
+        self.assertEqual(_parse_kv_output(proc_fallback.stdout)["GPU_BUSY_REASON"], "gpu_busy")
+
 
 def _write_exe(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8", newline="\n")
@@ -208,7 +231,11 @@ class TestStagedCoderGpuOffloadFlow(unittest.TestCase):
         self.addCleanup(tmp_ctx.cleanup)
         root = Path(tmp_ctx.name)
 
-        git_env = os.environ.copy()
+        git_env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("ARBITER_", "STAGED_"))
+        }
         git_env.update(
             {
                 "GIT_CONFIG_GLOBAL": "/dev/null",

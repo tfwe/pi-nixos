@@ -128,7 +128,7 @@ ARBITER_HEALTH_URL=""
 parse_arbiter_health_json() {
   local raw_json="${1:-}"
   python3 - "$raw_json" << 'PYEOF'
-import json, sys
+import json, re, sys
 
 raw = sys.argv[1] if len(sys.argv) > 1 else ""
 busy = False
@@ -153,7 +153,13 @@ if raw.strip():
                     reason = f"game:{detected_game.strip()}"
                 else:
                     reason = "gpu_busy"
-reason = " ".join(reason.split())
+if busy:
+    reason = " ".join(reason.split())
+    reason = re.sub(r"[^A-Za-z0-9._:() -]", "", reason).strip()[:80].strip()
+    if not reason:
+        reason = "gpu_busy"
+else:
+    reason = ""
 print("1" if busy else "0")
 print(reason)
 PYEOF
