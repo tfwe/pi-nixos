@@ -191,6 +191,21 @@ class CrossFileContractEvals(unittest.TestCase):
         ):
             self.assertIn(required, soul)
 
+    def test_issue_triage_skill_preflight_hard_stop(self) -> None:
+        skill_path = REPO_ROOT / "skills-core" / "pi-nixos-issue-triage" / "SKILL.md"
+        self.assertTrue(skill_path.is_file(), f"Missing {skill_path}")
+        skill_text = skill_path.read_text(encoding="utf-8")
+        self.assertLessEqual(len(skill_text.splitlines()), 120)
+        for required in (
+            "Preflight Hard Stop",
+            'stage: "preflight"',
+            "wsl-run staged-logs <job_id> 50",
+            "Never fetch",
+            "scripts/wsl/staged-coder.sh",
+            "scripts/wsl/hermes-wsl-dispatch.py",
+        ):
+            self.assertIn(required, skill_text)
+
     def test_check_sh_step_banners_are_sequential_and_consistent(self) -> None:
         check_sh = (REPO_ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
         matches = re.findall(r'echo\s+"\[(\d+)/(\d+)\]', check_sh)
