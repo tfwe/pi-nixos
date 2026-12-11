@@ -1,10 +1,11 @@
-"""Watchdog coverage-gap assertions (ADR D-69).
+"""Watchdog coverage-gap and Supermemory hardening assertions (ADR D-69, D-70).
 
 Verifies that ``modules/watchdogs.nix`` closes the four ``hermes-watchdog``
 coverage gaps (recurring timer liveness, HTTP health probes, disk headroom,
-and a loud ``watchdog-alert`` credential fallback) and that
-``ARCHITECTURE.md`` records D-69. Runs cleanly under both ``pytest`` and
-``python3 -m unittest discover``.
+and a loud ``watchdog-alert`` credential fallback), enforces D-70 Supermemory
+HTTP liveness, ``systemd-oomd`` anti-thrash settings, and host-manifest
+accuracy, and verifies ``ARCHITECTURE.md`` records D-69 and D-70. Runs cleanly
+under both ``pytest`` and ``python3 -m unittest discover``.
 """
 
 from __future__ import annotations
@@ -16,6 +17,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 WATCHDOGS = (REPO_ROOT / "modules" / "watchdogs.nix").read_text(encoding="utf-8")
 ARCHITECTURE = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+MEMORY = (REPO_ROOT / "modules" / "memory.nix").read_text(encoding="utf-8")
+HOST_CONFIG = (REPO_ROOT / "hosts" / "pi" / "configuration.nix").read_text(encoding="utf-8")
+HERMES = (REPO_ROOT / "modules" / "hermes.nix").read_text(encoding="utf-8")
 
 # watchdog-alert script body: from the writeShellScriptBin opening to the
 # end of the surrounding let-block.
@@ -101,9 +105,44 @@ class WatchdogDiskHeadroomTests(unittest.TestCase):
         self.assertIn('[ "$pct" -gt 90 ]', WATCHDOGS)
 
 
+class SupermemoryHardeningD70Tests(unittest.TestCase):
+    def test_strict_supermemory_http_liveness_probe(self):
+        self.assertIn("curl -fsS -m 5 -o /dev/null http://127.0.0.1:6767/", WATCHDOGS)
+        self.assertIn(
+            "WATCHDOG FAIL: supermemory HTTP liveness check failed on 127.0.0.1:6767",
+            WATCHDOGS,
+        )
+        self.assertNotIn('check_http_health "supermemory"', WATCHDOGS)
+
+    def test_supermemory_oomd_anti_thrash_guard(self):
+        for expected in (
+            'ManagedOOMMemoryPressure = "kill";',
+            'ManagedOOMMemoryPressureLimit = "75%";',
+            'OOMPolicy = "stop";',
+            'MemoryHigh = "1200M";',
+            'MemoryMax = "1600M";',
+            'MemorySwapMax = "1G";',
+        ):
+            self.assertIn(expected, MEMORY)
+        for expected in (
+            "systemd.oomd = {",
+            "enable = true;",
+            "enableSystemSlice = true;",
+        ):
+            self.assertIn(expected, HOST_CONFIG)
+
+    def test_host_manifest_supermemory_wording(self):
+        self.assertIn("unit: `supermemory.service`", HERMES)
+        self.assertIn("container-tag: `drive-ai-memory`", HERMES)
+        self.assertNotIn("(container: `drive-ai-memory`)", HERMES)
+
+
 class ArchitectureAdrTests(unittest.TestCase):
     def test_d69_row_present(self):
         self.assertIn("| **D-69** |", ARCHITECTURE)
+
+    def test_d70_row_present(self):
+        self.assertIn("| **D-70** |", ARCHITECTURE)
 
 
 if __name__ == "__main__":

@@ -94,7 +94,7 @@ in
     - **Firewall:** Tailscale-only (`tailscale0` explicit TCP allowlist: 445, 2342, 8770, 9119, 9130 via `netfilter-mode=nodivert`; only TCP 22 + Tailscale UDP open on LAN)
     - **Services & Ports:**
       - `photoprism`: `tailscale0:${toString config.services.photoprism.port}` (originals: `${config.services.photoprism.originalsPath}`, storage: `${config.services.photoprism.storagePath}`, `0770 photoprism:photoprism`)
-      - `supermemory`: `127.0.0.1:6767` (container: `drive-ai-memory`)
+      - `supermemory`: `127.0.0.1:6767` (unit: `supermemory.service`, native arm64 on SSD, user `aimem`, container-tag: `drive-ai-memory`)
       - `hermes-dashboard`: `tailscale0:9119` (tailnet IP bind + basic auth)
       - `jobsearch-serve`: `tailscale0:8770` (tailnet IP bind)
       - `digest-board`: `tailscale0:9130` (tailnet IP bind)
