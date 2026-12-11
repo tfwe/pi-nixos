@@ -64,6 +64,7 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "scripts/check.sh",
             "scripts/nix-invariants.nix",
             "scripts/review-diff.sh",
+            "scripts/review_diff.py",
             "scripts/eval-hermes-traces.py",
             "scripts/bench-hermes-golden.py",
             "scripts/verify-pi-ui.py",
@@ -298,6 +299,7 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             ".github/",
             ".githooks/",
             "scripts/review-diff.sh",
+            "scripts/review_diff.py",
             "scripts/check.sh",
             "flake.nix",
         ):
@@ -342,6 +344,9 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "--semantic --allow-missing-credentials",
             "  semantic-review:",
             'git show "origin/${{ github.base_ref }}:scripts/review-diff.sh"',
+            'git cat-file -e "origin/${{ github.base_ref }}:scripts/review_diff.py"',
+            "^[A-Za-z0-9._-]+$",
+            "^[0-9a-f]{40}$",
             "ruff",
             "shellcheck",
             "statix",
@@ -354,7 +359,18 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
         ):
             assert required in ci_yml, f".github/workflows/ci.yml missing {required!r}"
 
+        assert ci_yml.index("magic-nix-cache-action") > ci_yml.index(
+            "Prefetch private tfwe/* flake inputs"
+        ), "magic-nix-cache-action must run after private flake prefetch"
+        assert ci_yml.index("Install Nix") > ci_yml.index(
+            "Gitleaks"
+        ), "non-Nix fast checks must run before Install Nix"
+
         review_sh = (REPO_ROOT / "scripts/review-diff.sh").read_text(encoding="utf-8")
+        assert "REVIEW_DIFF_SCRIPT_DIR" in review_sh
+        assert "review_diff.py" in review_sh
+
+        review_py = (REPO_ROOT / "scripts/review_diff.py").read_text(encoding="utf-8")
         for token in (
             "--semantic",
             "--allow-missing-credentials",
@@ -369,10 +385,9 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             '"deepseek/deepseek-v4.1-flash"',
             '"anthropic/claude-sonnet-5.5"',
         ):
-            assert token in review_sh
-        assert '"openrouter/free"' not in review_sh
-        assert "redactor-gate" in review_sh
-        assert "REVIEW_DIFF_SCRIPT_DIR" in review_sh
+            assert token in review_py
+        assert '"openrouter/free"' not in review_py
+        assert "redactor-gate" in review_py
 
         dispatch_py = (REPO_ROOT / "scripts/wsl/hermes-wsl-dispatch.py").read_text(encoding="utf-8")
         assert "scan_diff_for_redactor_corruption" in dispatch_py

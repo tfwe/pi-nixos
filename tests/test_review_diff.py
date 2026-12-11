@@ -706,7 +706,7 @@ class SemanticReviewConfigTests(unittest.TestCase):
     """Ensure review-diff semantic defaults stay off gpt-oss-20b and include diff polarity rules."""
 
     def test_default_model_and_diff_polarity_rules(self) -> None:
-        script = (REPO_ROOT / "scripts" / "review-diff.sh").read_text(encoding="utf-8")
+        script = (REPO_ROOT / "scripts" / "review_diff.py").read_text(encoding="utf-8")
         self.assertIn('DEFAULT_MODEL = "anthropic/claude-haiku-5.5"', script)
         self.assertIn('"deepseek/deepseek-v4.1-flash"', script)
         self.assertIn('DEFAULT_ESCALATION_MODEL = "anthropic/claude-sonnet-5.5"', script)
@@ -798,7 +798,7 @@ class SemanticReviewFallbackTests(_SequenceServerMixin, unittest.TestCase):
     """Verify transient 429/5xx model fallback and non-retryable 401 fail-fast."""
 
     def test_default_fallback_models_use_haiku_floor(self) -> None:
-        script = (REPO_ROOT / "scripts" / "review-diff.sh").read_text(encoding="utf-8")
+        script = (REPO_ROOT / "scripts" / "review_diff.py").read_text(encoding="utf-8")
         self.assertIn('"anthropic/claude-haiku-5.5"', script)
         self.assertNotIn('"openrouter/free"', script)
 
@@ -1509,10 +1509,10 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
                 hallucinated_only,
                 extra_args=("--format", "json", "--emit-remediation", str(rem_path)),
             )
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
             self.assertFalse(rem_path.exists())
             payload = json.loads(proc.stdout)
-            self.assertEqual(payload["verdict"], "PASS")
+            self.assertEqual(payload["verdict"], "NEEDS-HUMAN")
             self.assertNotIn("adr_id", payload["findings"][0])
             self.assertEqual(payload["findings"][0]["severity"], "warning")
             self.assertIn("(unverified ADR citation stripped)", payload["findings"][0]["message"])
@@ -1816,12 +1816,17 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
         self.assertNotIn("continue-on-error: true", ci_yml)
         self.assertIn('if [ "$rc" -eq 2 ]; then', ci_yml)
         self.assertNotIn("CHANGES_" + "REQUESTED", ci_yml)
+        self.assertIn('TRUSTED_DIR="$(mktemp -d)"', ci_yml)
         self.assertIn(
-            'git show "origin/${{ github.base_ref }}:scripts/review-diff.sh" > /tmp/trusted-ci-review-diff.sh',  # noqa: S108
+            'git show "origin/${{ github.base_ref }}:scripts/review-diff.sh" > "$TRUSTED_DIR/review-diff.sh"',
             ci_yml,
         )
         self.assertIn(
-            'git show "origin/${{ github.base_ref }}:scripts/review-diff.sh" > /tmp/trusted-review-diff.sh',  # noqa: S108
+            'if git cat-file -e "origin/${{ github.base_ref }}:scripts/review_diff.py" 2>/dev/null; then',
+            ci_yml,
+        )
+        self.assertIn(
+            'git show "origin/${{ github.base_ref }}:scripts/review_diff.py" > "$TRUSTED_DIR/review_diff.py"',
             ci_yml,
         )
         for required in (
@@ -1956,6 +1961,75 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
             self.assertNotIn("### flake.lock", prompt)
             self.assertNotIn("### docs/DECISIONS.md", prompt)
             self.assertLess(prompt.index("### tests/helpers.py"), prompt.index("### README.md"))
+
+    def test_review_diff_py_custody_and_extended_constitution_files(self) -> None:
+        pass_mock = json.dumps({"verdict": "PASS", "summary": "Looks clean.", "findings": []})
+
+        # Tier A custody-path: scripts/review_diff.py -> NEEDS-HUMAN (exit 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            (repo / "scripts" / "review_diff.py").write_text("# gatekeeper\n", encoding="utf-8")
+            _git(repo, "add", "scripts/review_diff.py")
+            _git(repo, "commit", "-m", "touch review_diff.py")
+
+            proc, _ = self._run_with_mock_server(repo, pass_mock, extra_args=("--format", "json"))
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "NEEDS-HUMAN")
+            self.assertEqual(
+                data["protected_paths"],
+                [{"path": "scripts/review_diff.py", "tier": "A", "classification": "custody-path"}],
+            )
+
+        # Extended CONSTITUTION_FILES: additive -> PASS (exit 0), removal -> NEEDS-HUMAN (exit 2)
+        cases = [
+            ("AGENTS.md", "constitution-amendment", "constitution-mutation"),
+            ("docs/app-flake-contract.md", "constitution-amendment", "constitution-mutation"),
+            ("tests/test_dr_and_build_verification.py", "invariant-addition", "invariant-weakening"),
+        ]
+        for rel, add_cls, del_cls in cases:
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                _init_temp_repo(repo)
+                _git(repo, "checkout", "main")
+                target = repo / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("line1\nline2\n", encoding="utf-8")
+                _git(repo, "add", rel)
+                _git(repo, "commit", "-m", f"seed {rel}")
+
+                _git(repo, "checkout", "-B", "feat/test")
+                with target.open("a", encoding="utf-8") as fh:
+                    fh.write("line3\n")
+                _git(repo, "add", rel)
+                _git(repo, "commit", "-m", f"append {rel}")
+
+                proc_add, _ = self._run_with_mock_server(
+                    repo, pass_mock, extra_args=("--format", "json")
+                )
+                self.assertEqual(proc_add.returncode, 0, proc_add.stdout + proc_add.stderr)
+                data_add = json.loads(proc_add.stdout)
+                self.assertEqual(data_add["verdict"], "PASS")
+                self.assertEqual(
+                    data_add["protected_paths"],
+                    [{"path": rel, "tier": "B", "classification": add_cls}],
+                )
+
+                target.write_text("line1\n", encoding="utf-8")
+                _git(repo, "add", rel)
+                _git(repo, "commit", "-m", f"remove from {rel}")
+
+                proc_del, _ = self._run_with_mock_server(
+                    repo, pass_mock, extra_args=("--format", "json")
+                )
+                self.assertEqual(proc_del.returncode, 2, proc_del.stdout + proc_del.stderr)
+                data_del = json.loads(proc_del.stdout)
+                self.assertEqual(data_del["verdict"], "NEEDS-HUMAN")
+                self.assertEqual(
+                    data_del["protected_paths"],
+                    [{"path": rel, "tier": "B", "classification": del_cls}],
+                )
 
 
 class SemanticReviewEscalationTests(_SequenceServerMixin, unittest.TestCase):

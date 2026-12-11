@@ -25,7 +25,7 @@ Use **only** these exact `wsl-run` verbs (anything else fails with `EXIT 126`):
 
 ## End-to-End Triage Workflow
 1. **Inspect issue & open PRs:** Run `wsl-run issue-view <N>` and `wsl-run pr-list` (reuse existing branch/PR if already open).
-2. **Custody pre-check (stop before coding):** If the issue requires editing Tier A custody paths (`secrets/`, `.sops.yaml`, `.github/`, `.githooks/`, `scripts/wsl/`, `scripts/check.sh`, `scripts/review-diff.sh`), **stop immediately** and inform the owner (`NEEDS-HUMAN`).
+2. **Custody pre-check (stop before coding):** If the issue requires editing Tier A custody paths (`secrets/`, `.sops.yaml`, `.github/`, `.githooks/`, `scripts/wsl/`, `scripts/check.sh`, `scripts/review-diff.sh`, `scripts/review_diff.py`), **stop immediately** and inform the owner (`NEEDS-HUMAN`).
 3. **Prepare task brief:** Write a concise task brief (issue summary, target paths, constraints) to `/var/lib/hermes/cache/scratch/<slug>.txt`.
 4. **Ensure clean WSL2 checkout:** Check `wsl-run status` and `wsl-run staged-status`. Ignore prior-session terminal (`failed`/`succeeded`) entries in `wsl-run staged-status` once `wsl-run status` confirms no job is currently running; if `wsl-run status` shows leftover dirty state while no job is running, run `wsl-run git-clean` first.
 5. **Dispatch staged coder:** Run `wsl-run staged-run --issue <N> <branch> "<title>" < /var/lib/hermes/cache/scratch/<slug>.txt`.

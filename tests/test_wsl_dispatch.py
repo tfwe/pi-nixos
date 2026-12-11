@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import fcntl
 import importlib.util
+import io
 import json
 import os
 import re
@@ -196,7 +198,7 @@ class TestWslDispatch(unittest.TestCase):
             cmd, needs_stdin = DISPATCH.build_command(
                 "pytest tests/test_sample.py", tmp_path, current_branch="fix/x"
             )
-            self.assertEqual(cmd, ["nix", "develop", "--command", "pytest", "-q", "tests/test_sample.py"])
+            self.assertEqual(cmd, ["nix", "develop", "--command", "pytest", "-q", "--", "tests/test_sample.py"])
             self.assertFalse(needs_stdin)
 
             cmd, needs_stdin = DISPATCH.build_command("apply-patch", tmp_path, current_branch="fix/x")
@@ -759,6 +761,112 @@ class TestWslDispatch(unittest.TestCase):
         self.assertNotIn("preserve_thinking: true", text)
         self.assertIn("max_tokens: 8192", text)
         self.assertIn('reasoning_effort: "low"', text)
+
+    def test_apply_patch_rejects_p1_tricks_cquoted_renames_symlinks_binary_and_review_diff_py(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            cmd, needs_stdin = DISPATCH.build_command("apply-patch", repo, current_branch="fix/x")
+            self.assertEqual(cmd, ["git", "apply", "-p1", "--index", "--whitespace=nowarn", "-"])
+            self.assertTrue(needs_stdin)
+
+            tricky_patches = [
+                "--- a/./scripts/check.sh\n+++ b/./scripts/check.sh\n@@ -1 +1 @@\n-a\n+b\n",
+                "--- a/scripts//check.sh\n+++ b/scripts//check.sh\n@@ -1 +1 @@\n-a\n+b\n",
+                "--- x/scripts/check.sh\n+++ y/scripts/check.sh\n@@ -1 +1 @@\n-a\n+b\n",
+                '--- "a/scripts/\\143heck.sh"\n+++ "b/scripts/\\143heck.sh"\n@@ -1 +1 @@\n-a\n+b\n',
+                "diff --git a/notes.txt b/scripts/check.sh\nrename from notes.txt\nrename to scripts/check.sh\n",
+                "diff --git a/notes.txt b/scripts/review_diff.py\ncopy from notes.txt\ncopy to scripts/review_diff.py\n",
+                "diff --git a/link b/link\nnew file mode 120000\nindex 0000000..1234567\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+secrets/pi.yaml\n",
+                "diff --git a/sub b/sub\nnew file mode 160000\nindex 0000000..1234567\n--- /dev/null\n+++ b/sub\n",
+                "diff --git a/bin.dat b/bin.dat\nGIT binary patch\nliteral 1\n",
+                "Binary files a/bin.dat and b/bin.dat differ\n",
+                "--- a/scripts/review_diff.py\n+++ b/scripts/review_diff.py\n@@ -1 +1 @@\n-a\n+b\n",
+            ]
+            for patch in tricky_patches:
+                with (
+                    self.subTest(patch=patch[:50]),
+                    self.assertRaises(DISPATCH.DispatchRejectedError),
+                ):
+                    DISPATCH.validate_patch_content(repo, patch)
+
+    def test_pytest_and_py_compile_reject_flag_injection_and_emit_double_dash(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "scripts").mkdir()
+            (repo / "scripts" / "sample.py").write_text("x = 1\n", encoding="utf-8")
+
+            for bad_cmd in (
+                "pytest -k foo",
+                "pytest --override-ini=x=1",
+                "py-compile -m",
+                "py-compile --bad.py",
+            ):
+                with (
+                    self.subTest(bad_cmd=bad_cmd),
+                    self.assertRaises(DISPATCH.DispatchRejectedError),
+                ):
+                    DISPATCH.build_command(bad_cmd, repo, current_branch="fix/x")
+
+            cmd, needs_stdin = DISPATCH.build_command(
+                "py-compile scripts/sample.py", repo, current_branch="fix/x"
+            )
+            self.assertEqual(cmd, ["python3", "-m", "py_compile", "--", "scripts/sample.py"])
+            self.assertFalse(needs_stdin)
+
+    def test_mutating_git_verbs_reject_when_staged_lock_held_or_pid_active(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "-C", str(repo), "init", "-b", "fix/lock"], check=True, capture_output=True)  # noqa: S603, S607
+            state_dir = root / "state"
+            jobs_dir = state_dir / "jobs"
+            job_id = "20261210T120000Z-abcdef02"
+            (jobs_dir / job_id).mkdir(parents=True)
+
+            valid_patch = "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-a\n+b\n"
+            verbs = [
+                ("git-branch fix/other", None),
+                ("apply-patch", valid_patch),
+                ("git-commit 'fix: msg'", None),
+                ("git-push", None),
+                ("git-sync", None),
+            ]
+
+            lock_path = state_dir / "active-pi-nixos.lock"
+            with lock_path.open("a+", encoding="utf-8") as lock_fh:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                for raw_cmd, stdin_text in verbs:
+                    env = {
+                        "SSH_ORIGINAL_COMMAND": raw_cmd,
+                        "HERMES_RUNNER_REPO": str(repo),
+                        "HERMES_STAGED_STATE_DIR": str(state_dir),
+                    }
+                    with (
+                        self.subTest(mode="flock", raw_cmd=raw_cmd),
+                        mock.patch.dict(os.environ, env),
+                        mock.patch("sys.stdin", io.StringIO(stdin_text or "")),
+                    ):
+                        self.assertEqual(DISPATCH.main(), DISPATCH.EXIT_REJECTED)
+
+            (state_dir / "active-pi-nixos.json").write_text(
+                json.dumps({"job_id": job_id, "pid": os.getpid()}),
+                encoding="utf-8",
+            )
+            for raw_cmd, stdin_text in verbs:
+                env = {
+                    "SSH_ORIGINAL_COMMAND": raw_cmd,
+                    "HERMES_RUNNER_REPO": str(repo),
+                    "HERMES_STAGED_STATE_DIR": str(state_dir),
+                }
+                with (
+                    self.subTest(mode="pid", raw_cmd=raw_cmd),
+                    mock.patch.dict(os.environ, env),
+                    mock.patch("sys.stdin", io.StringIO(stdin_text or "")),
+                ):
+                    self.assertEqual(DISPATCH.main(), DISPATCH.EXIT_REJECTED)
 
 
 def _extract_bash_function(script_text: str, func_name: str) -> str:

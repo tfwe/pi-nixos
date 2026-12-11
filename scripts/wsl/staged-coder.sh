@@ -46,6 +46,7 @@ AGY_RUN="${STAGED_CODER_AGY_RUN:-${AGY_RUN:-}}"
 AGY_PLAN_MODEL="${AGY_PLAN_MODEL:-gemini-4-neon-low}"
 AGY_RESCUE_MODEL="${AGY_RESCUE_MODEL:-gemini-4-neon-low}"
 MAX_LOCAL_RETRIES="${MAX_LOCAL_RETRIES:-2}"
+STAGE2_TIMEOUT_SECONDS="${STAGE2_TIMEOUT_SECONDS:-900}"
 DRY_RUN="${DRY_RUN:-0}"
 NO_PR="${NO_PR:-0}"
 CACHE_DIR="${CACHE_DIR:-$HOME/.cache/neon-qwen-orchestrator}"
@@ -82,6 +83,11 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if ! [[ "$STAGE2_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "ERROR: STAGE2_TIMEOUT_SECONDS must be a positive integer (got: $STAGE2_TIMEOUT_SECONDS)" >&2
+  exit 2
+fi
+
 write_state_file() {
   local name="$1"
   local value="$2"
@@ -93,8 +99,13 @@ write_state_file() {
 
 WORKDIR=""
 CHECKOUT_DONE=0
+CLEANUP_RAN=0
 cleanup() {
   local rc=$?
+  if [ "$CLEANUP_RAN" -eq 1 ]; then
+    return 0
+  fi
+  CLEANUP_RAN=1
   if [ "$rc" -ne 0 ] && [ "$CHECKOUT_DONE" -eq 1 ] && [ -d "$REPO_DIR/.git" ]; then
     if [ -n "$(git -C "$REPO_DIR" status --porcelain 2>/dev/null || true)" ]; then
       if [ -n "$STATE_DIR" ] && [ -d "$STATE_DIR" ]; then
@@ -119,6 +130,13 @@ cleanup() {
     rm -rf "$WORKDIR"
   fi
 }
+on_signal() {
+  local sig="$1"
+  trap - INT TERM
+  exit $((128 + sig))
+}
+trap 'on_signal 2' INT
+trap 'on_signal 15' TERM
 trap cleanup EXIT
 
 GPU_BUSY="0"
@@ -478,7 +496,7 @@ run_verify() {
 
 # Helper: fail-closed custody + ADR D-51 redactor corruption check
 assert_no_custody_touch() {
-  local touched diff_tmp hooks_path after_meta
+  local diff_tmp hooks_path after_meta
   hooks_path="$(git config --local --get core.hooksPath 2>/dev/null || true)"
   if [ -n "$hooks_path" ]; then
     echo "FAIL-CLOSED: core.hooksPath was set to $hooks_path" >&2
@@ -490,17 +508,65 @@ assert_no_custody_touch() {
     echo "FAIL-CLOSED: .git/config or .git/hooks modified during agent run" >&2
     exit 1
   fi
-  touched="$(
-    {
-      git status --porcelain | awk '{print $NF}'
-      if [ -n "${BASE_HEAD:-}" ]; then
-        git diff --name-only "${BASE_HEAD}..HEAD" 2>/dev/null || true
-      fi
-    } | sort -u | grep -E '^(secrets/|\.sops\.yaml$|\.git/|\.github/|\.githooks/|scripts/wsl/|scripts/review-diff\.sh$|scripts/check\.sh$)' || true
-  )"
-  if [ -n "$touched" ]; then
-    echo "FAIL-CLOSED: agent modified protected custody path(s):" >&2
-    echo "$touched" >&2
+  if ! python3 - "$REPO_DIR" "${BASE_HEAD:-}" << 'PYEOF'
+import posixpath
+import subprocess
+import sys
+
+repo_dir, base_head = sys.argv[1], sys.argv[2]
+custody_prefixes = ("secrets/", ".git/", ".github/", ".githooks/", "scripts/wsl/")
+custody_files = {".sops.yaml", "scripts/review-diff.sh", "scripts/review_diff.py", "scripts/check.sh"}
+
+candidates: list[str] = []
+st = subprocess.run(
+    ["git", "-C", repo_dir, "status", "--porcelain", "-z"],
+    capture_output=True,
+    check=True,
+).stdout
+items = st.split(b"\x00")
+i = 0
+while i < len(items):
+    rec = items[i]
+    i += 1
+    if not rec or len(rec) < 4:
+        continue
+    xy = rec[:2].decode("utf-8", errors="replace")
+    path_bytes = rec[3:]
+    candidates.append(path_bytes.decode("utf-8", errors="surrogateescape"))
+    if ("R" in xy or "C" in xy) and i < len(items):
+        orig_bytes = items[i]
+        i += 1
+        if orig_bytes:
+            candidates.append(orig_bytes.decode("utf-8", errors="surrogateescape"))
+
+if base_head:
+    df = subprocess.run(
+        ["git", "-C", repo_dir, "diff", "--name-only", "--no-renames", "-z", f"{base_head}..HEAD"],
+        capture_output=True,
+        check=False,
+    )
+    if df.returncode == 0:
+        for entry in df.stdout.split(b"\x00"):
+            if entry:
+                candidates.append(entry.decode("utf-8", errors="surrogateescape"))
+
+violations: list[str] = []
+for raw in candidates:
+    norm = raw.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = posixpath.normpath(norm)
+    custody_dirs = {p.rstrip("/") for p in custody_prefixes}
+    if norm in custody_files or norm in custody_dirs or any(norm.startswith(p) for p in custody_prefixes):
+        violations.append(norm)
+
+if violations:
+    print("FAIL-CLOSED: agent modified protected custody path(s):", file=sys.stderr)
+    for v in sorted(set(violations)):
+        print(v, file=sys.stderr)
+    sys.exit(1)
+PYEOF
+  then
     exit 1
   fi
   diff_tmp="$WORKDIR/staged.diff"
@@ -603,6 +669,7 @@ EOF
     HERMES_HOME="$eph_home" \
     OPENAI_API_KEY="$ARBITER_API_KEY" \
     OPENAI_BASE_URL="$ARBITER_BASE_URL" \
+    timeout --signal=TERM --kill-after=15 "$STAGE2_TIMEOUT_SECONDS" \
     "$HERMES_BIN" chat \
       --query-file "$prompt_file" \
       --oneshot \
@@ -640,7 +707,7 @@ You are the Staff Architect planning a single PR in ${REPO_SLUG} (working direct
 Read ONLY the relevant repository files and output a compact, self-contained Markdown implementation blueprint (<= 160 lines) for a local qwen4 35b coding agent with a 65k context window.
 
 Hard rules:
-- PR-only: zero live nixos-rebuild switch, zero edits to secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh.
+- PR-only: zero live nixos-rebuild switch, zero edits to secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, scripts/review_diff.py, or scripts/check.sh.
 - Keep scope strictly minimal and faithful to ARCHITECTURE.md and docs/app-flake-contract.md (if present); append durable architectural/security/custody ADRs to docs/DECISIONS.md (keep new ADR rows <= 900 chars).
 - Give exact file paths, exact symbols/blocks to add or replace, and exact snippets so the local worker does NOT need to explore unrelated files.
 - Do NOT edit any files yourself in this planning stage.
@@ -706,7 +773,7 @@ CRITICAL EFFICIENCY & SAFETY RULES:
 - Context window is strictly 65k tokens. Do NOT explore unrelated files, do NOT audit external repos, and do NOT run repo-wide searches.
 - Read ONLY the exact target files named in the plan (using targeted line ranges), apply all edits cleanly, and run \`git add -A\`, then STOP immediately (do NOT run \`nix flake lock\` yourself — the outer orchestrator locks \`flake.nix\` automatically with host Nix credentials right after you exit).
 - Do NOT run \`./scripts/check.sh\` yourself — the outer orchestrator runs it automatically right after you exit.
-- Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never run git commit, never push, never merge, never run nixos-rebuild.
+- Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, scripts/review_diff.py, or scripts/check.sh; never run git commit, never push, never merge, never run nixos-rebuild.
 
 === IMPLEMENTATION PLAN ===
 $(cat "$PLAN_MD")
@@ -716,7 +783,7 @@ EOF
       cat > "$EXEC_PROMPT" << EOF
 The previous Stage 2 execution attempt exited abnormally or hit a context/repetition ceiling in ${REPO_DIR} on branch ${BRANCH}.
 Inspect ONLY the remaining target files from the plan (using targeted line ranges), finish the remaining edits cleanly, run \`git add -A\`, and STOP immediately (the orchestrator runs verification after you exit).
-Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never run git commit, never push, never run nixos-rebuild.
+Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, scripts/review_diff.py, or scripts/check.sh; never run git commit, never push, never run nixos-rebuild.
 
 === IMPLEMENTATION PLAN ===
 $(cat "$PLAN_MD")
@@ -740,7 +807,7 @@ EOF
       cat > "$EXEC_PROMPT" << EOF
 The verification gate failed after your previous edits in ${REPO_DIR} on branch ${BRANCH}.
 Read ONLY the failing file(s) mentioned below, fix the exact failures without weakening any tests or invariants, run \`git add -A\`, and STOP immediately (the orchestrator re-runs verification).
-Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never run git commit, never push, never run nixos-rebuild.
+Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, scripts/review_diff.py, or scripts/check.sh; never run git commit, never push, never run nixos-rebuild.
 
 === LAST 100 LINES OF VERIFICATION FAILURE ===
 $(tail -n 100 "$CHECK_LOG")
@@ -755,7 +822,10 @@ EOF
     set -e
 
     STAGE2_BAD=0
-    if [ "$STAGE2_RC" -ne 0 ] || grep -qiE 'exceeds the context window|HTTP 400|repetition loop' "$STAGE2_LOG"; then
+    if [ "$STAGE2_RC" -eq 124 ]; then
+      STAGE2_BAD=1
+      echo "WARNING: Stage 2 timed out after ${STAGE2_TIMEOUT_SECONDS}s on attempt ${attempt}; forcing retry/escalation"
+    elif [ "$STAGE2_RC" -ne 0 ] || grep -qiE 'exceeds the context window|HTTP 400|repetition loop' "$STAGE2_LOG"; then
       STAGE2_BAD=1
     fi
 
@@ -811,7 +881,7 @@ if [ "$VERIFY_OK" -ne 1 ]; then
     cat > "$RESCUE_PROMPT" << EOF
 Execute the implementation plan below in ${REPO_DIR} on branch ${BRANCH} (local qwen4 Stage 2 was skipped because GPU is busy: ${GPU_BUSY_REASON}).
 Apply all edits cleanly without weakening any tests or invariants, run \`git add -A\`, and STOP immediately (do NOT run \`nix flake lock\` or \`./scripts/check.sh\` yourself — the outer orchestrator runs both automatically right after you exit).
-Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never run git commit, never push, never merge, never run nixos-rebuild.
+Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, scripts/review_diff.py, or scripts/check.sh; never run git commit, never push, never merge, never run nixos-rebuild.
 
 === PLAN ===
 $(cat "$PLAN_MD")
@@ -822,7 +892,7 @@ EOF
     echo "==> [Stage 3/4] Local retries exhausted; escalating to Neon (${AGY_RESCUE_MODEL}, --mode accept-edits)..."
     cat > "$RESCUE_PROMPT" << EOF
 Local qwen4 35b implemented the plan in ${REPO_DIR} on branch ${BRANCH}, but verification still fails.
-Make the minimal surgical fix so verification passes. Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never weaken invariants, never run git commit, never push, never run nixos-rebuild.
+Make the minimal surgical fix so verification passes. Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, scripts/review_diff.py, or scripts/check.sh; never weaken invariants, never run git commit, never push, never run nixos-rebuild.
 
 === PLAN ===
 $(cat "$PLAN_MD")
