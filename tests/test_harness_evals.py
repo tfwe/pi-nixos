@@ -203,6 +203,8 @@ class CrossFileContractEvals(unittest.TestCase):
             "Never fetch",
             "scripts/wsl/staged-coder.sh",
             "scripts/wsl/hermes-wsl-dispatch.py",
+            "scripts/review-diff.sh",
+            "scripts/review_diff.py",
             "VIOLATION",
             "current session",
             "prior-session",
