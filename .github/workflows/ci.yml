@@ -29,19 +29,22 @@ jobs:
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@v23
 
-      - name: Configure private flake access token
-        env:
-          JOBSEARCH_FLAKE_TOKEN: ${{ secrets.JOBSEARCH_FLAKE_TOKEN }}
-        run: |
-          if [ -n "${JOBSEARCH_FLAKE_TOKEN:-}" ]; then
-            mkdir -p "$HOME/.config/nix"
-            chmod 700 "$HOME/.config/nix"
-            printf 'access-tokens = github.com=%s\n' "$JOBSEARCH_FLAKE_TOKEN" >> "$HOME/.config/nix/nix.conf"
-            chmod 600 "$HOME/.config/nix/nix.conf"
-          fi
-
       - name: Enable magic Nix cache
         uses: DeterminateSystems/magic-nix-cache-action@v15
+
+      - name: Prefetch private tfwe/* flake inputs into Nix store
+        env:
+          PRIVATE_FLAKES_TOKEN: ${{ secrets.PRIVATE_FLAKES_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PRIVATE_FLAKES_TOKEN:-}" ]; then
+            echo "PRIVATE_FLAKES_TOKEN unset; skipping private flake prefetch"
+            exit 0
+          fi
+          refs="$(python3 -c 'import json; d = json.load(open("flake.lock", encoding="utf-8")); print(chr(10).join("github:tfwe/" + l["repo"] + "/" + l["rev"] for n in d.get("nodes", {}).values() for l in [n.get("locked") or {}] if l.get("type") == "github" and l.get("owner") == "tfwe" and l.get("repo") and l.get("rev")))')"
+          for ref in $refs; do
+            NIX_CONFIG="access-tokens = github.com=${PRIVATE_FLAKES_TOKEN}" \n              nix flake prefetch "$ref"
+          done
 
       - name: Fast repo checks (static greps, no nix eval)
         run: SKIP_NIX_EVAL=1 ./scripts/check.sh

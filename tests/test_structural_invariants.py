@@ -477,5 +477,49 @@ class JobsearchServeSpecStructuralTest(unittest.TestCase):
             assert clause in text, f"docs/jobsearch-serve-flake-spec.md missing clause {clause!r}"
 
 
+
+class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
+    """ADR D-61 (extending D-44): PRIVATE_FLAKES_TOKEN must only be bound to the
+    dedicated prefetch step in .github/workflows/ci.yml and never persisted to nix.conf."""
+
+    STEP_NAME = "Prefetch private tfwe/* flake inputs into Nix store"
+
+    def test_private_flakes_token_isolated_and_never_persisted(self) -> None:
+        import yaml
+
+        ci_text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        assert "nix.conf" not in ci_text, (
+            "ci.yml must never write private flake tokens to nix.conf (ADR D-44/D-61)"
+        )
+        assert "JOBSEARCH_FLAKE_TOKEN" not in ci_text, (
+            "Use the generic PRIVATE_FLAKES_TOKEN secret instead of repo-specific tokens (ADR D-61)"
+        )
+
+        wf = yaml.safe_load(ci_text)
+        ci_job = wf["jobs"]["ci"]
+        job_env = ci_job.get("env") or {}
+        assert "PRIVATE_FLAKES_TOKEN" not in job_env, (
+            "PRIVATE_FLAKES_TOKEN must not be bound at job scope in ci (ADR D-44/D-61)"
+        )
+
+        steps = ci_job["steps"]
+        token_steps = [
+            s for s in steps if "PRIVATE_FLAKES_TOKEN" in yaml.safe_dump(s)
+        ]
+        assert len(token_steps) == 1, (
+            f"Expected PRIVATE_FLAKES_TOKEN in exactly 1 step, found {len(token_steps)}"
+        )
+        step = token_steps[0]
+        assert step.get("name") == self.STEP_NAME, (
+            f"Unexpected step referencing PRIVATE_FLAKES_TOKEN: {step.get('name')!r}"
+        )
+        run_cmd = step.get("run", "")
+        assert "nix flake prefetch" in run_cmd, "Prefetch step must invoke nix flake prefetch"
+        assert "NIX_CONFIG=" in run_cmd, "Prefetch step must pass token in-memory via NIX_CONFIG"
+
+    def test_adr_d61_recorded_in_architecture(self) -> None:
+        arch_text = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+        assert "**D-61**" in arch_text, "ARCHITECTURE.md must record ADR D-61"
+
 if __name__ == "__main__":
     unittest.main()
