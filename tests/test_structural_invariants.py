@@ -344,6 +344,7 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "chmod -R u+w",
             "enable_thinking: false",
             "scan_diff_for_redactor_corruption",
+            "WSL_INTEROP",
         ):
             assert token in staged_sh, f"staged-coder.sh missing {token}"
         hermes_nix = (REPO_ROOT / "modules/hermes.nix").read_text(encoding="utf-8")

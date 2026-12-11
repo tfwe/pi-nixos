@@ -171,6 +171,21 @@ if [ -z "$AGY_BIN" ] || [ ! -x "$AGY_BIN" ]; then
   exit 1
 fi
 
+# Ensure WSL2 Windows interop works when launched from sshd (which omits WSL_INTEROP).
+# Stage 2 still runs under `env -i` without WSL_INTEROP so local qwen4 cannot invoke .exe binaries.
+if [ -d /run/WSL ] && { [ -z "${WSL_INTEROP:-}" ] || [ ! -S "${WSL_INTEROP:-}" ]; }; then
+  WSL_INTEROP_CANDIDATE=""
+  while IFS= read -r sock; do
+    if [ -S "$sock" ]; then
+      WSL_INTEROP_CANDIDATE="$sock"
+      break
+    fi
+  done < <(find /run/WSL -maxdepth 1 -type s -name '*_interop' -printf '%T@ %p\n' 2>/dev/null | sort -rn | awk '{print $2}')
+  if [ -n "$WSL_INTEROP_CANDIDATE" ]; then
+    export WSL_INTEROP="$WSL_INTEROP_CANDIDATE"
+  fi
+fi
+
 # Auto-detect llm-arbiter (:8081) live bind address without hardcoding Tier 1 IPs.
 if [ -z "$ARBITER_BASE_URL" ]; then
   ARBITER_ADDR="$(ss -tlnH 'sport = :8081' | awk '{print $4}' | head -n 1 || true)"
