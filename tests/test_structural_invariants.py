@@ -446,5 +446,30 @@ class DigestBoardSpecStructuralTest(unittest.TestCase):
             assert clause in text, f"docs/digest-board-flake-spec.md missing clause {clause!r}"
 
 
+class JobsearchServeSpecStructuralTest(unittest.TestCase):
+    """ADR D-54: docs/jobsearch-serve-flake-spec.md must exist and carry required clauses."""
+
+    REQUIRED_CLAUSES = (
+        'inputs.jobsearch-serve.inputs.nixpkgs.follows = "nixpkgs"',
+        "PrivateDevices = true",
+        "watchdog-alert@%n.service",
+        "/var/lib/jobsearch/jobsearch",
+        "/var/lib/jobsearch/.cache/Tectonic",
+        "RESUME_FACTS_PATH=/var/lib/hermes-shared/resume/facts.yaml",
+        "RestartPreventExitStatus = 78",
+        "8770",
+        "jobsearch-serve.env",
+    )
+
+    def test_spec_doc_exists_with_required_clauses(self) -> None:
+        spec = REPO_ROOT / "docs" / "jobsearch-serve-flake-spec.md"
+        assert spec.is_file(), (
+            "docs/jobsearch-serve-flake-spec.md must exist (ADR D-54, Issue #35)"
+        )
+        text = spec.read_text(encoding="utf-8")
+        for clause in self.REQUIRED_CLAUSES:
+            assert clause in text, f"docs/jobsearch-serve-flake-spec.md missing clause {clause!r}"
+
+
 if __name__ == "__main__":
     unittest.main()
