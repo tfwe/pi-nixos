@@ -126,8 +126,17 @@ PYEOF
     ProtectKernelTunables = true;
     ProtectKernelModules = true;
     ProtectControlGroups = true;
+    ProtectKernelLogs = true;
+    ProtectClock = true;
+    ProtectHostname = true;
     LockPersonality = true;
     RestrictSUIDSGID = true;
+    RestrictNamespaces = true;
+    RestrictRealtime = true;
+    CapabilityBoundingSet = "";
+    AmbientCapabilities = "";
+    SystemCallArchitectures = "native";
+    UMask = "0027";
   };
 in
 {
@@ -241,6 +250,7 @@ in
     unitConfig = {
       StartLimitIntervalSec = 300;
       StartLimitBurst = 5;
+      OnFailure = [ "watchdog-alert@%n.service" ];
     };
     serviceConfig = aimemSandboxBase // {
       Type = "exec";
@@ -278,6 +288,7 @@ in
     description = "AI-Memory ingest: Drive inbox -> Supermemory";
     after = [ "network-online.target" "supermemory.service" ];
     wants = [ "network-online.target" ];
+    unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
     serviceConfig = aimemSandboxBase // {
       Type = "oneshot";
       User = "aimem";
@@ -303,6 +314,7 @@ in
     description = "AI-Memory publish: Supermemory -> Drive published/ (<=8 md)";
     after = [ "network-online.target" "supermemory.service" ];
     wants = [ "network-online.target" ];
+    unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
     serviceConfig = aimemSandboxBase // {
       Type = "oneshot";
       User = "aimem";
@@ -328,6 +340,7 @@ in
     description = "Supermemory PGlite age-encrypted memory backup to Google Drive";
     after = [ "network-online.target" "mnt-ssd.mount" ];
     wants = [ "network-online.target" ];
+    unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
     serviceConfig = aimemSandboxBase // {
       Type = "oneshot";
       User = "aimem";
@@ -361,6 +374,7 @@ in
     description = "Mirror /var/lib/hermes/skills-mutable Markdown snapshot to Google Drive";
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
+    unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
     path = [ pkgs.git pkgs.coreutils pkgs.python3 ];
     serviceConfig = aimemSandboxBase // {
       Type = "oneshot";
@@ -412,6 +426,7 @@ in
     description = "Mirror tfwe/pi-nixos Markdown snapshot and GITHUB_STATE.md to Google Drive";
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
+    unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
     path = [ pkgs.git pkgs.coreutils pkgs.python3 ];
     serviceConfig = aimemSandboxBase // {
       Type = "oneshot";

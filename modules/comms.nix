@@ -231,6 +231,7 @@ in
     systemd.services.photoprism = {
       after = [ "mnt-ssd.mount" "network-online.target" "tailscaled.service" ];
       wants = [ "network-online.target" "tailscaled.service" ];
+      unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
       # ADR D-45 (Issue #17): clear static PHOTOPRISM_HTTP_HOST so sops-rendered
       # photoprism.env binds PhotoPrism exclusively to pi_tailscale_ip.
       environment.PHOTOPRISM_HTTP_HOST = lib.mkForce null;
@@ -241,6 +242,25 @@ in
         User = lib.mkForce "photoprism";
         Group = lib.mkForce "photoprism";
         UMask = lib.mkForce "0027";
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        ProtectKernelLogs = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        LockPersonality = true;
+        RestrictSUIDSGID = true;
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        CapabilityBoundingSet = "";
+        AmbientCapabilities = "";
+        SystemCallArchitectures = "native";
+        ReadWritePaths = [ "/mnt/ssd/photos" "/mnt/ssd/photoprism-storage" ];
         EnvironmentFile = [
           config.sops.templates."photoprism.env".path
         ];

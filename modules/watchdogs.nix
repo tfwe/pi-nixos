@@ -19,7 +19,9 @@ let
 
     FAILED_UNIT="''${1:-unknown.service}"
     CHAT_ID=""
-    if [ -r "${config.sops.secrets.telegram_chat_id.path}" ]; then
+    if [ -n "''${CREDENTIALS_DIRECTORY:-}" ] && [ -r "''${CREDENTIALS_DIRECTORY:-}/telegram_chat_id" ]; then
+      CHAT_ID="$(${pkgs.coreutils}/bin/tr -d '[:space:]' < "''${CREDENTIALS_DIRECTORY:-}/telegram_chat_id")"
+    elif [ -r "${config.sops.secrets.telegram_chat_id.path}" ]; then
       CHAT_ID="$(${pkgs.coreutils}/bin/tr -d '[:space:]' < "${config.sops.secrets.telegram_chat_id.path}")"
     fi
 
@@ -35,7 +37,7 @@ let
 
 $LOGS"
 
-    ${pkgs.curl}/bin/curl -fsS --max-time 15       -X POST "https://api.telegram.org/bot''${TELEGRAM_BOT_TOKEN}/sendMessage"       --data-urlencode "chat_id=''${CHAT_ID}"       --data-urlencode "text=''${MSG}" >/dev/null
+    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TELEGRAM_BOT_TOKEN" | ${pkgs.curl}/bin/curl -fsS --max-time 15 --config - -X POST --data-urlencode "chat_id=''${CHAT_ID}" --data-urlencode "text=''${MSG}" >/dev/null
   '';
 in
 {
@@ -105,6 +107,10 @@ in
     unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
     serviceConfig = {
       Type = "oneshot";
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
     };
     script = ''
       set -euo pipefail
@@ -115,7 +121,7 @@ in
         FAILED=1
       fi
 
-      for unit in supermemory samba-smbd hermes-gateway hermes-dashboard photoprism digest-board jobsearch-serve; do
+      for unit in supermemory samba-smbd hermes-gateway hermes-dashboard photoprism digest-board jobsearch-serve govee-lights; do
         if ! ${pkgs.systemd}/bin/systemctl is-active --quiet "$unit"; then
           echo "WATCHDOG FAIL: $unit is not active" >&2
           FAILED=1
@@ -186,6 +192,7 @@ in
         check_http_health "photoprism" "http://''${PI_TAILSCALE_IP}:2342/"
         check_http_health "digest-board" "http://''${PI_TAILSCALE_IP}:9130/"
         check_http_health "jobsearch-serve" "http://''${PI_TAILSCALE_IP}:8770/"
+        check_http_health "govee-lights" "http://''${PI_TAILSCALE_IP}:8900/"
       else
         echo "WATCHDOG FAIL: pi_tailscale_ip secret unreadable; cannot probe tailnet HTTP services" >&2
         FAILED=1
@@ -193,7 +200,7 @@ in
 
       # Recurring timer liveness (2x interval + margin; skip missing units)
       check_timer_liveness() {
-        local timer="$1.timer" max_age_sec="$2" load_state last_trig active_enter ref_ts ref_epoch now_epoch age_sec
+        local timer="$1.timer" svc="$1.service" max_age_sec="$2" load_state last_trig active_enter ref_ts ref_epoch now_epoch age_sec svc_result svc_active svc_start
         load_state=$(${pkgs.systemd}/bin/systemctl show "$timer" -p LoadState --value 2>/dev/null || true)
         if [ "$load_state" != "loaded" ]; then
           return 0
@@ -216,6 +223,15 @@ in
         age_sec=$(( now_epoch - ref_epoch ))
         if [ "$age_sec" -gt "$max_age_sec" ]; then
           echo "WATCHDOG FAIL: $timer last triggered ''${age_sec}s ago (max ''${max_age_sec}s)" >&2
+          FAILED=1
+        fi
+        {
+          IFS= read -r svc_result || true
+          IFS= read -r svc_active || true
+          IFS= read -r svc_start || true
+        } < <(${pkgs.systemd}/bin/systemctl show "$svc" -p Result -p ActiveState -p ExecMainStartTimestamp --value 2>/dev/null)
+        if [ -n "$svc_start" ] && [ "$svc_start" != "n/a" ] && [ "$svc_active" != "active" ] && [ "$svc_active" != "activating" ] && [ -n "$svc_result" ] && [ "$svc_result" != "success" ]; then
+          echo "WATCHDOG FAIL: $svc last Result=$svc_result" >&2
           FAILED=1
         fi
       }
@@ -258,7 +274,31 @@ in
     wants = [ "network-online.target" ];
     serviceConfig = {
       Type = "oneshot";
+      User = "hermes";
+      Group = "hermes";
+      UMask = "0027";
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateDevices = true;
+      ProtectKernelTunables = true;
+      ProtectKernelModules = true;
+      ProtectControlGroups = true;
+      ProtectKernelLogs = true;
+      ProtectClock = true;
+      ProtectHostname = true;
+      LockPersonality = true;
+      RestrictSUIDSGID = true;
+      RestrictNamespaces = true;
+      RestrictRealtime = true;
+      CapabilityBoundingSet = "";
+      AmbientCapabilities = "";
+      SystemCallArchitectures = "native";
       EnvironmentFile = [ config.sops.secrets.hermes_env.path ];
+      LoadCredential = [
+        "telegram_chat_id:${config.sops.secrets.telegram_chat_id.path}"
+      ];
       ExecStart = "${watchdogAlert}/bin/watchdog-alert %i";
     };
   };

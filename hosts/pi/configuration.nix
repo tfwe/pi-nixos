@@ -29,12 +29,20 @@
     description = "Reset RTL9210 USB-NVMe bridge if present before mounting /mnt/ssd";
     wantedBy = [ "local-fs-pre.target" ];
     before = [ "local-fs-pre.target" "mnt-ssd.mount" ];
-    unitConfig.DefaultDependencies = false;
+    restartIfChanged = false;
+    unitConfig = {
+      DefaultDependencies = false;
+      ConditionPathIsMountPoint = "!/mnt/ssd";
+    };
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
     };
     script = ''
+      if ${pkgs.util-linux}/bin/mountpoint -q /mnt/ssd; then
+        echo "Skipping RTL9210 USB reset: /mnt/ssd is already mounted"
+        exit 0
+      fi
       for dev in /sys/bus/usb/devices/*; do
         if [ -f "$dev/idVendor" ] && [ -f "$dev/idProduct" ]; then
           if [ "$(cat "$dev/idVendor")" = "0bda" ] && [ "$(cat "$dev/idProduct")" = "9210" ]; then
@@ -140,7 +148,7 @@
         "netbios name" = "pi";
         "security" = "user";
         "hosts allow" = "100.64.0.0/10 127.0.0.1";
-        "hosts deny" = "0.0.0.0/0";
+        "hosts deny" = "ALL";
         "guest account" = "nobody";
         "map to guest" = "never";
         "server min protocol" = "SMB3";
@@ -179,6 +187,7 @@
     after = [ "tailscaled.service" "network-online.target" "mnt-ssd.mount" ];
     wants = [ "tailscaled.service" "network-online.target" ];
     serviceConfig = {
+      ExecStartPre = [ "${pkgs.util-linux}/bin/mountpoint -q /mnt/ssd" ];
       Restart = "on-failure";
       RestartSec = "5s";
     };

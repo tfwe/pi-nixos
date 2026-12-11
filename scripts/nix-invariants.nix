@@ -36,6 +36,14 @@ let
     "photoprism"
     "govee"
   ];
+  aimemUnits = [
+    "supermemory"
+    "ai-mem-ingest"
+    "ai-mem-publish"
+    "supermemory-backup"
+    "skills-mutable-drive-sync"
+    "pi-nixos-drive-sync"
+  ];
 in
 {
   toplevel = cfg.system.build.toplevel.drvPath;
@@ -47,13 +55,22 @@ in
   ssdAutoFormat = cfg.fileSystems."/mnt/ssd".autoFormat;
   ssdOptions = cfg.fileSystems."/mnt/ssd".options;
   rtlDefaultDeps = cfg.systemd.services.rtl9210-usb-reset.unitConfig.DefaultDependencies;
+  rtlRestartIfChanged = cfg.systemd.services.rtl9210-usb-reset.restartIfChanged;
+  rtlConditionPathIsMountPoint = cfg.systemd.services.rtl9210-usb-reset.unitConfig.ConditionPathIsMountPoint or null;
+  rtlScript = cfg.systemd.services.rtl9210-usb-reset.script;
 
   sambaOpenFirewall = cfg.services.samba.openFirewall;
   sambaGlobal = cfg.services.samba.settings.global;
+  sambaSmbdExecStartPre = cfg.systemd.services.samba-smbd.serviceConfig.ExecStartPre or [ ];
 
   firewallTrusted = cfg.networking.firewall.trustedInterfaces;
+  lanTCPPorts = cfg.networking.firewall.allowedTCPPorts;
   tailscalePorts = cfg.networking.firewall.interfaces.tailscale0.allowedTCPPorts;
   tailscaleFlags = cfg.services.tailscale.extraSetFlags;
+  oomd = {
+    inherit (cfg.systemd.oomd) enable enableSystemSlice;
+  };
+  hostManifestText = cfg.environment.etc."host-manifest.md".text;
 
   systemPackageNames = map (p: p.pname or p.name or "") cfg.environment.systemPackages;
 
@@ -82,6 +99,7 @@ in
     wakePcEnv = {
       inherit (cfg.sops.templates."wake-pc.env") group mode;
     };
+    hermesSshKnownHostsMode = cfg.sops.templates."hermes-ssh-known-hosts".mode;
   };
 
   serviceUsers = builtins.listToAttrs (
@@ -94,7 +112,33 @@ in
   supermemory = {
     timeoutStop = cfg.systemd.services.supermemory.serviceConfig.TimeoutStopSec;
     bindReadOnlyPaths = cfg.systemd.services.supermemory.serviceConfig.BindReadOnlyPaths or [ ];
+    memoryHigh = cfg.systemd.services.supermemory.serviceConfig.MemoryHigh or null;
+    memoryMax = cfg.systemd.services.supermemory.serviceConfig.MemoryMax or null;
+    memorySwapMax = cfg.systemd.services.supermemory.serviceConfig.MemorySwapMax or null;
+    oomPolicy = cfg.systemd.services.supermemory.serviceConfig.OOMPolicy or null;
+    managedOOMMemoryPressure = cfg.systemd.services.supermemory.serviceConfig.ManagedOOMMemoryPressure or null;
+    managedOOMMemoryPressureLimit = cfg.systemd.services.supermemory.serviceConfig.ManagedOOMMemoryPressureLimit or null;
+    execStartPre = cfg.systemd.services.supermemory.serviceConfig.ExecStartPre or [ ];
+    onFailure = cfg.systemd.services.supermemory.unitConfig.OnFailure or [ ];
   };
+
+  aimemServices = builtins.listToAttrs (
+    map (name: {
+      inherit name;
+      value = {
+        onFailure = cfg.systemd.services.${name}.unitConfig.OnFailure or [ ];
+        umask = cfg.systemd.services.${name}.serviceConfig.UMask or null;
+        protectKernelLogs = cfg.systemd.services.${name}.serviceConfig.ProtectKernelLogs or false;
+        protectClock = cfg.systemd.services.${name}.serviceConfig.ProtectClock or false;
+        protectHostname = cfg.systemd.services.${name}.serviceConfig.ProtectHostname or false;
+        restrictNamespaces = cfg.systemd.services.${name}.serviceConfig.RestrictNamespaces or false;
+        restrictRealtime = cfg.systemd.services.${name}.serviceConfig.RestrictRealtime or false;
+        capabilityBoundingSet = cfg.systemd.services.${name}.serviceConfig.CapabilityBoundingSet or null;
+        ambientCapabilities = cfg.systemd.services.${name}.serviceConfig.AmbientCapabilities or null;
+        systemCallArchitectures = cfg.systemd.services.${name}.serviceConfig.SystemCallArchitectures or null;
+      };
+    }) aimemUnits
+  );
 
   supermemoryBackupEnv = cfg.systemd.services.supermemory-backup.serviceConfig.Environment or [ ];
 
@@ -169,6 +213,38 @@ in
       timerWantedBy = cfg.systemd.timers.hermes-trace-eval.wantedBy;
       timerUnit = cfg.systemd.timers.hermes-trace-eval.timerConfig.Unit;
     };
+    watchdogAlert = {
+      user = cfg.systemd.services."watchdog-alert@".serviceConfig.User or null;
+      group = cfg.systemd.services."watchdog-alert@".serviceConfig.Group or null;
+      creds = cfg.systemd.services."watchdog-alert@".serviceConfig.LoadCredential or [ ];
+      umask = cfg.systemd.services."watchdog-alert@".serviceConfig.UMask or null;
+      noNewPrivileges = cfg.systemd.services."watchdog-alert@".serviceConfig.NoNewPrivileges or false;
+      protectSystem = cfg.systemd.services."watchdog-alert@".serviceConfig.ProtectSystem or null;
+      protectHome = cfg.systemd.services."watchdog-alert@".serviceConfig.ProtectHome or false;
+      privateTmp = cfg.systemd.services."watchdog-alert@".serviceConfig.PrivateTmp or false;
+      privateDevices = cfg.systemd.services."watchdog-alert@".serviceConfig.PrivateDevices or false;
+      protectKernelTunables = cfg.systemd.services."watchdog-alert@".serviceConfig.ProtectKernelTunables or false;
+      protectKernelModules = cfg.systemd.services."watchdog-alert@".serviceConfig.ProtectKernelModules or false;
+      protectControlGroups = cfg.systemd.services."watchdog-alert@".serviceConfig.ProtectControlGroups or false;
+      protectKernelLogs = cfg.systemd.services."watchdog-alert@".serviceConfig.ProtectKernelLogs or false;
+      protectClock = cfg.systemd.services."watchdog-alert@".serviceConfig.ProtectClock or false;
+      protectHostname = cfg.systemd.services."watchdog-alert@".serviceConfig.ProtectHostname or false;
+      lockPersonality = cfg.systemd.services."watchdog-alert@".serviceConfig.LockPersonality or false;
+      restrictSUIDSGID = cfg.systemd.services."watchdog-alert@".serviceConfig.RestrictSUIDSGID or false;
+      restrictNamespaces = cfg.systemd.services."watchdog-alert@".serviceConfig.RestrictNamespaces or false;
+      restrictRealtime = cfg.systemd.services."watchdog-alert@".serviceConfig.RestrictRealtime or false;
+      capabilityBoundingSet = cfg.systemd.services."watchdog-alert@".serviceConfig.CapabilityBoundingSet or null;
+      ambientCapabilities = cfg.systemd.services."watchdog-alert@".serviceConfig.AmbientCapabilities or null;
+      systemCallArchitectures = cfg.systemd.services."watchdog-alert@".serviceConfig.SystemCallArchitectures or null;
+      execStart = cfg.systemd.services."watchdog-alert@".serviceConfig.ExecStart or "";
+    };
+    hermesWatchdog = {
+      inherit (cfg.systemd.services.hermes-watchdog) script;
+      noNewPrivileges = cfg.systemd.services.hermes-watchdog.serviceConfig.NoNewPrivileges or false;
+      protectSystem = cfg.systemd.services.hermes-watchdog.serviceConfig.ProtectSystem or null;
+      protectHome = cfg.systemd.services.hermes-watchdog.serviceConfig.ProtectHome or false;
+      privateTmp = cfg.systemd.services.hermes-watchdog.serviceConfig.PrivateTmp or false;
+    };
   };
 
   commsSandbox = builtins.listToAttrs (
@@ -212,6 +288,26 @@ in
     dynamicUser = cfg.systemd.services.photoprism.serviceConfig.DynamicUser;
     hostEnv = cfg.systemd.services.photoprism.environment.PHOTOPRISM_HTTP_HOST or null;
     envFiles = cfg.systemd.services.photoprism.serviceConfig.EnvironmentFile or [ ];
+    onFailure = cfg.systemd.services.photoprism.unitConfig.OnFailure or [ ];
+    noNewPrivileges = cfg.systemd.services.photoprism.serviceConfig.NoNewPrivileges or false;
+    protectSystem = cfg.systemd.services.photoprism.serviceConfig.ProtectSystem or null;
+    protectHome = cfg.systemd.services.photoprism.serviceConfig.ProtectHome or false;
+    privateTmp = cfg.systemd.services.photoprism.serviceConfig.PrivateTmp or false;
+    privateDevices = cfg.systemd.services.photoprism.serviceConfig.PrivateDevices or false;
+    protectKernelTunables = cfg.systemd.services.photoprism.serviceConfig.ProtectKernelTunables or false;
+    protectKernelModules = cfg.systemd.services.photoprism.serviceConfig.ProtectKernelModules or false;
+    protectControlGroups = cfg.systemd.services.photoprism.serviceConfig.ProtectControlGroups or false;
+    protectKernelLogs = cfg.systemd.services.photoprism.serviceConfig.ProtectKernelLogs or false;
+    protectClock = cfg.systemd.services.photoprism.serviceConfig.ProtectClock or false;
+    protectHostname = cfg.systemd.services.photoprism.serviceConfig.ProtectHostname or false;
+    lockPersonality = cfg.systemd.services.photoprism.serviceConfig.LockPersonality or false;
+    restrictSUIDSGID = cfg.systemd.services.photoprism.serviceConfig.RestrictSUIDSGID or false;
+    restrictNamespaces = cfg.systemd.services.photoprism.serviceConfig.RestrictNamespaces or false;
+    restrictRealtime = cfg.systemd.services.photoprism.serviceConfig.RestrictRealtime or false;
+    capabilityBoundingSet = cfg.systemd.services.photoprism.serviceConfig.CapabilityBoundingSet or null;
+    ambientCapabilities = cfg.systemd.services.photoprism.serviceConfig.AmbientCapabilities or null;
+    systemCallArchitectures = cfg.systemd.services.photoprism.serviceConfig.SystemCallArchitectures or null;
+    readWritePaths = cfg.systemd.services.photoprism.serviceConfig.ReadWritePaths or [ ];
   };
 
   bluetoothEnable = cfg.hardware.bluetooth.enable;
