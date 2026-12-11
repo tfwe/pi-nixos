@@ -88,8 +88,21 @@ write_state_file() {
 }
 
 WORKDIR=""
+CHECKOUT_DONE=0
 cleanup() {
   local rc=$?
+  if [ "$rc" -ne 0 ] && [ "$CHECKOUT_DONE" -eq 1 ] && [ -d "$REPO_DIR/.git" ]; then
+    if [ -n "$(git -C "$REPO_DIR" status --porcelain 2>/dev/null || true)" ]; then
+      if [ -n "$STATE_DIR" ] && [ -d "$STATE_DIR" ]; then
+        git -C "$REPO_DIR" diff HEAD > "$STATE_DIR/failed.patch" 2>/dev/null || true
+        git -C "$REPO_DIR" ls-files --others --exclude-standard > "$STATE_DIR/failed-untracked.txt" 2>/dev/null || true
+      fi
+      (
+        cd "$REPO_DIR" || exit 0
+        git reset --hard HEAD && git clean -fd
+      ) >/dev/null 2>&1 || true
+    fi
+  fi
   if [ -n "$STATE_DIR" ] && [ -d "$STATE_DIR" ]; then
     write_state_file "exit_code.txt" "$rc"
     write_state_file "finished_at.txt" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -270,6 +283,7 @@ if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
 else
   git checkout -B "$BRANCH" origin/main
 fi
+CHECKOUT_DONE=1
 BASE_HEAD="$(git rev-parse HEAD)"
 
 mkdir -p "$CACHE_DIR"
@@ -410,10 +424,15 @@ providers:
         preserve_thinking: true
         reasoning_effort: "low"
 
+file_read_max_chars: 16000
+
+tool_output:
+  max_bytes: 10000
+
 compression:
   enabled: true
-  threshold: 0.45
-  threshold_tokens: 28000
+  threshold: 0.35
+  threshold_tokens: 22000
 
 auxiliary:
   compression:
@@ -459,6 +478,15 @@ if [ -n "$PLAN_FILE" ] && [ -f "$PLAN_FILE" ]; then
   cp "$PLAN_FILE" "$PLAN_MD"
 else
   echo "==> [Stage 1/4] Planning with Neon (${AGY_PLAN_MODEL}, read-only --mode plan --yes)..."
+  LATEST_ADR_LINE=""
+  ADR_SOURCE="$(git show origin/main:ARCHITECTURE.md 2>/dev/null || { [ -r "$REPO_DIR/ARCHITECTURE.md" ] && cat "$REPO_DIR/ARCHITECTURE.md"; } || true)"
+  if [ -n "$ADR_SOURCE" ]; then
+    LATEST_ADR_NUM="$(printf '%s\n' "$ADR_SOURCE" | grep -E '^\| \*\*D-[0-9]+\*\*' | sed -E 's/^\| \*\*D-([0-9]+)\*\*.*/\1/' | sort -n | tail -n 1 || true)"
+    if [ -n "$LATEST_ADR_NUM" ]; then
+      NEXT_ADR_NUM="$((10#$LATEST_ADR_NUM + 1))"
+      LATEST_ADR_LINE="Latest ADR on origin/main: D-${LATEST_ADR_NUM}; if this PR adds a new ADR, use D-${NEXT_ADR_NUM}."
+    fi
+  fi
   PLAN_PROMPT="$WORKDIR/plan_prompt.txt"
   cat > "$PLAN_PROMPT" << EOF
 You are the Staff Architect planning a single PR in ${REPO_SLUG} (working directory: ${REPO_DIR}).
@@ -476,6 +504,9 @@ ${TASK_EXTRA}
 Issue / Task context:
 $(cat "$ISSUE_MD")
 EOF
+  if [ -n "$LATEST_ADR_LINE" ]; then
+    printf '\n%s\n' "$LATEST_ADR_LINE" >> "$PLAN_PROMPT"
+  fi
 
   AGY_RUN_AGY="$AGY_BIN" AGY_RUN_JOURNAL="$AGY_JOURNAL" \
     "$AGY_RUN" --mode plan --model "$AGY_PLAN_MODEL" --no-remote-control --yes --timeout 300 \
@@ -503,7 +534,10 @@ fi
 # STAGE 2: EXECUTE WITH EPHEMERAL HEADLESS HERMES (llm-arbiter qwen4 35b, $0)
 # ==============================================================================
 write_state_file "stage.txt" "stage2-execute"
+: > "$CHECK_LOG"
 VERIFY_OK=0
+PREV_STAGE2_BAD=0
+PREV_STAGE2_LOG=""
 for attempt in $(seq 1 "$((MAX_LOCAL_RETRIES + 1))"); do
   EXEC_PROMPT="$WORKDIR/exec_prompt_${attempt}.txt"
   if [ "$attempt" -eq 1 ]; then
@@ -520,6 +554,30 @@ CRITICAL EFFICIENCY & SAFETY RULES:
 === IMPLEMENTATION PLAN ===
 $(cat "$PLAN_MD")
 EOF
+  elif [ "$PREV_STAGE2_BAD" -eq 1 ]; then
+    echo "==> [Stage 2/4] Prior local attempt exited abnormally or hit context/loop ceiling; retrying (${ARBITER_MODEL}, attempt ${attempt})..."
+    cat > "$EXEC_PROMPT" << EOF
+The previous Stage 2 execution attempt exited abnormally or hit a context/repetition ceiling in ${REPO_DIR} on branch ${BRANCH}.
+Inspect ONLY the remaining target files from the plan (using targeted line ranges), finish the remaining edits cleanly, run \`git add -A\`, and STOP immediately (the orchestrator runs verification after you exit).
+Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never run git commit, never push, never run nixos-rebuild.
+
+=== IMPLEMENTATION PLAN ===
+$(cat "$PLAN_MD")
+
+=== CURRENT GIT DIFF (STAT) ===
+$(git diff HEAD --stat)
+
+=== LAST 40 LINES OF PRIOR STAGE 2 LOG ===
+$(tail -n 40 "$PREV_STAGE2_LOG" 2>/dev/null || true)
+EOF
+    if [ -s "$CHECK_LOG" ]; then
+      {
+        printf '
+=== LAST 100 LINES OF VERIFICATION FAILURE ===
+'
+        tail -n 100 "$CHECK_LOG"
+      } >> "$EXEC_PROMPT"
+    fi
   else
     echo "==> [Stage 2/4] Local verification failed; retrying with ephemeral hermes (${ARBITER_MODEL}, attempt ${attempt})..."
     cat > "$EXEC_PROMPT" << EOF
@@ -532,9 +590,29 @@ $(tail -n 100 "$CHECK_LOG")
 EOF
   fi
 
-  run_local_hermes "$EXEC_PROMPT" || true
+  STAGE2_LOG="$WORKDIR/stage2_attempt_${attempt}.log"
+  STAGE2_RC=0
+  set +e
+  run_local_hermes "$EXEC_PROMPT" 2>&1 | tee "$STAGE2_LOG"
+  STAGE2_RC="${PIPESTATUS[0]}"
+  set -e
+
+  STAGE2_BAD=0
+  if [ "$STAGE2_RC" -ne 0 ] || grep -qiE 'exceeds the context window|HTTP 400|repetition loop' "$STAGE2_LOG"; then
+    STAGE2_BAD=1
+  fi
+
   git add -A
   assert_no_custody_touch
+
+  if [ "$STAGE2_BAD" -eq 1 ]; then
+    echo "WARNING: Stage 2 exited abnormally or hit context/loop ceiling on attempt ${attempt}; forcing retry/escalation"
+    PREV_STAGE2_BAD=1
+    PREV_STAGE2_LOG="$STAGE2_LOG"
+    continue
+  fi
+  PREV_STAGE2_BAD=0
+  PREV_STAGE2_LOG=""
 
   echo "==> Running verification gate (attempt ${attempt})..."
   if run_verify; then
@@ -567,6 +645,12 @@ $(git diff --cached --stat)
 === LAST 120 LINES OF VERIFICATION FAILURE ===
 $(tail -n 120 "$CHECK_LOG")
 EOF
+  if [ "$PREV_STAGE2_BAD" -eq 1 ] && [ -f "$PREV_STAGE2_LOG" ]; then
+    {
+      printf '\n=== LAST 40 LINES OF PRIOR STAGE 2 LOG ===\n'
+      tail -n 40 "$PREV_STAGE2_LOG" 2>/dev/null || true
+    } >> "$RESCUE_PROMPT"
+  fi
 
   AGY_RUN_AGY="$AGY_BIN" AGY_RUN_JOURNAL="$AGY_JOURNAL" \
     "$AGY_RUN" --mode accept-edits --model "$AGY_RESCUE_MODEL" --no-remote-control --yes --timeout 300 \
@@ -590,6 +674,7 @@ fi
 # STAGE 4: COMMIT, PUSH & DRAFT PR
 # ==============================================================================
 write_state_file "stage.txt" "stage4-pr"
+git add -A
 assert_no_custody_touch
 
 if [ -z "$PR_TITLE" ]; then
@@ -611,6 +696,12 @@ else
   exit 1
 fi
 
+if [ -n "$(git status --porcelain)" ]; then
+  echo "FAIL-CLOSED: working tree still dirty after Stage 4 commit:" >&2
+  git status --short >&2
+  exit 1
+fi
+
 if [ "$NO_PR" = "1" ]; then
   echo "NO_PR=1: Committed locally on $BRANCH. Skipping push and PR creation."
   exit 0
@@ -620,6 +711,13 @@ git -c core.hooksPath=/dev/null push -u origin "$BRANCH"
 
 EXISTING_PR_URL="$(gh pr list --head "$BRANCH" --state open --json url --jq '.[0].url // empty' 2>/dev/null || true)"
 if [ -n "$EXISTING_PR_URL" ]; then
+  if [ -n "$PR_TITLE" ]; then
+    CURRENT_PR_TITLE="$(gh pr view "$EXISTING_PR_URL" --json title --jq '.title // empty' 2>/dev/null || true)"
+    if [ -n "$CURRENT_PR_TITLE" ] && [ "$CURRENT_PR_TITLE" != "$PR_TITLE" ]; then
+      echo "==> Syncing existing PR title to: $PR_TITLE"
+      gh pr edit "$EXISTING_PR_URL" --title "$PR_TITLE"
+    fi
+  fi
   PR_URL="$EXISTING_PR_URL"
   write_state_file "pr_url.txt" "$PR_URL"
   echo ""

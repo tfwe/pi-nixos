@@ -60,6 +60,8 @@ READ_DENIED_PREFIXES = ("secrets/", ".git/")
 READ_DENIED_SUFFIXES = (".age", ".key", ".pem")
 MAX_READ_LINES = 2000
 MAX_PR_NUMBER = 999_999
+MAX_RUN_ID = 99_999_999_999_999
+MAX_RUN_LOG_LINES = 120
 MAX_PROMPT_BYTES = 32_768
 MAX_LOG_LINES = 200
 DEFAULT_LOG_LINES = 50
@@ -394,6 +396,67 @@ def build_command(
             return (["gh", "pr", "checks", *pr_args], False)
         return (["gh", "pr", "view", *pr_args, "--json", "title,state,url,comments,reviews"], False)
 
+    if verb == "issue-list":
+        if args:
+            raise DispatchRejectedError("issue-list takes no arguments")
+        return (
+            [
+                "gh",
+                "issue",
+                "list",
+                "--state",
+                "open",
+                "--limit",
+                "30",
+                "--json",
+                "number,title,labels,milestone",
+            ],
+            False,
+        )
+
+    if verb == "issue-view":
+        if len(args) != 1 or not args[0].isdigit() or not (1 <= int(args[0]) <= MAX_PR_NUMBER):
+            raise DispatchRejectedError(f"issue-view requires one numeric issue id (1..{MAX_PR_NUMBER})")
+        return (
+            [
+                "gh",
+                "issue",
+                "view",
+                args[0],
+                "--json",
+                "number,title,state,body,labels,milestone,comments",
+            ],
+            False,
+        )
+
+    if verb == "pr-list":
+        if args:
+            raise DispatchRejectedError("pr-list takes no arguments")
+        return (
+            [
+                "gh",
+                "pr",
+                "list",
+                "--state",
+                "open",
+                "--limit",
+                "20",
+                "--json",
+                "number,title,headRefName,isDraft,url",
+            ],
+            False,
+        )
+
+    if verb == "pr-run-log":
+        if len(args) != 1 or not args[0].isdigit() or not (1 <= int(args[0]) <= MAX_RUN_ID):
+            raise DispatchRejectedError(f"pr-run-log requires one numeric run id (1..{MAX_RUN_ID})")
+        return (["__pr_run_log__", args[0]], False)
+
+    if verb == "git-clean":
+        if args:
+            raise DispatchRejectedError("git-clean takes no arguments")
+        return (["__git_clean__"], False)
+
     if verb == "staged-run":
         return (_parse_staged_run_args(args, repo_root), True)
 
@@ -658,6 +721,85 @@ def cancel_staged_job(job_id: str, *, state_root: Path | None = None) -> dict[st
     return {"job_id": resolved_id, "state": "cancelled", "signaled": signaled}
 
 
+def get_pr_run_log(
+    repo_root: Path, run_id: str, *, max_lines: int = MAX_RUN_LOG_LINES
+) -> tuple[int, str, str]:
+    if not run_id.isdigit() or not (1 <= int(run_id) <= MAX_RUN_ID):
+        raise DispatchRejectedError(f"pr-run-log requires one numeric run id (1..{MAX_RUN_ID})")
+    try:
+        proc = subprocess.run(  # noqa: S603
+            ["gh", "run", "view", run_id, "--log-failed"],  # noqa: S607
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return (124, "", "gh run view timed out after 30s\n")
+    lines = proc.stdout.splitlines()
+    tail = "\n".join(lines[-max_lines:]) + ("\n" if lines else "")
+    err_lines = proc.stderr.splitlines()
+    err_tail = "\n".join(err_lines[-max_lines:]) + ("\n" if err_lines else "")
+    return (proc.returncode, tail, err_tail)
+
+
+def clean_repo_worktree(
+    repo_root: Path, *, state_root: Path | None = None
+) -> dict[str, Any]:
+    root = (state_root if state_root is not None else _staged_state_root()).resolve()
+    jobs_dir = root / "jobs"
+    root.mkdir(parents=True, exist_ok=True)
+    lock_path = root / "active-pi-nixos.lock"
+    active_meta_path = root / "active-pi-nixos.json"
+
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        try:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise DispatchRejectedError(
+                "cannot git-clean while staged-run lock is held"
+            ) from exc
+
+        if active_meta_path.is_file():
+            try:
+                active = json.loads(active_meta_path.read_text(encoding="utf-8"))
+            except ValueError:
+                active = {}
+            active_pid = int(active.get("pid", 0) or 0)
+            active_id = str(active.get("job_id", ""))
+            if active_id and _pid_alive(active_pid):
+                active_exit = _read_optional_text(jobs_dir / active_id / "exit_code.txt")
+                if not active_exit:
+                    raise DispatchRejectedError(
+                        f"cannot git-clean while staged-run is active: job_id={active_id} (pid={active_pid})"
+                    )
+
+        reset_proc = subprocess.run(  # noqa: S603
+            ["git", "reset", "--hard", "HEAD"],  # noqa: S607
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if reset_proc.returncode != 0:
+            raise DispatchRejectedError(
+                f"git reset --hard HEAD failed: {reset_proc.stderr.strip() or reset_proc.stdout.strip()}"
+            )
+        clean_proc = subprocess.run(  # noqa: S603
+            ["git", "clean", "-fd"],  # noqa: S607
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if clean_proc.returncode != 0:
+            raise DispatchRejectedError(
+                f"git clean -fd failed: {clean_proc.stderr.strip() or clean_proc.stdout.strip()}"
+            )
+    return {"cleaned": True, "branch": _get_current_branch(repo_root)}
+
+
 def _get_current_branch(repo_root: Path) -> str | None:
     proc = subprocess.run(  # noqa: S603
         ["git", "symbolic-ref", "--short", "HEAD"],  # noqa: S607
@@ -735,6 +877,27 @@ def main(argv: list[str] | None = None) -> int:
     if cmd[0] == "__staged_cancel__":
         try:
             res = cancel_staged_job(cmd[1])
+        except DispatchRejectedError as exc:
+            print(f"hermes-wsl-dispatch: REJECTED: {exc}", file=sys.stderr)
+            return EXIT_REJECTED
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if cmd[0] == "__pr_run_log__":
+        try:
+            rc, out, err = get_pr_run_log(repo_root, cmd[1])
+        except DispatchRejectedError as exc:
+            print(f"hermes-wsl-dispatch: REJECTED: {exc}", file=sys.stderr)
+            return EXIT_REJECTED
+        if out:
+            sys.stdout.write(out)
+        if err:
+            sys.stderr.write(err)
+        return rc
+
+    if cmd[0] == "__git_clean__":
+        try:
+            res = clean_repo_worktree(repo_root)
         except DispatchRejectedError as exc:
             print(f"hermes-wsl-dispatch: REJECTED: {exc}", file=sys.stderr)
             return EXIT_REJECTED

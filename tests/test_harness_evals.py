@@ -185,6 +185,9 @@ class CrossFileContractEvals(unittest.TestCase):
             "wsl-run pr-checks",
             "wsl-run pr-comments",
             "VIOLATION",
+            "pi-nixos-issue-triage",
+            "wsl-run issue-view",
+            "pr-run-log",
         ):
             self.assertIn(required, soul)
 
