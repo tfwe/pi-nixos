@@ -550,6 +550,36 @@ class JobsearchServeSpecStructuralTest(unittest.TestCase):
         for clause in self.REQUIRED_CLAUSES:
             assert clause in text, f"docs/jobsearch-serve-flake-spec.md missing clause {clause!r}"
 
+
+class WhatsappSpikeListenerSpecStructuralTest(unittest.TestCase):
+    """ADR D-54: docs/whatsapp-spike-listener-flake-spec.md must exist and carry required clauses."""
+
+    REQUIRED_CLAUSES = (
+        'inputs.whatsapp-spike-listener.inputs.nixpkgs.follows = "nixpkgs"',
+        "buildNpmPackage",
+        "npmDepsHash",
+        "WHATSAPP_READ_ONLY=1",
+        "ARM_READ_ONLY_GUARD=1",
+        "armReadOnlyGuard",
+        "PrivateDevices = true",
+        "watchdog-alert@%n.service",
+        "/var/lib/comms/whatsapp-spike",
+        "state/whatsapp_chats.json",
+        "gitleaks",
+    )
+
+    def test_spec_doc_exists_with_required_clauses(self) -> None:
+        spec = REPO_ROOT / "docs" / "whatsapp-spike-listener-flake-spec.md"
+        assert spec.is_file(), (
+            "docs/whatsapp-spike-listener-flake-spec.md must exist (ADR D-54, Issue #36)"
+        )
+        text = spec.read_text(encoding="utf-8")
+        for clause in self.REQUIRED_CLAUSES:
+            assert clause in text, (
+                f"docs/whatsapp-spike-listener-flake-spec.md missing clause {clause!r}"
+            )
+
+
 class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
     """ADR D-61 (extending D-44): PRIVATE_FLAKES_TOKEN must only be bound to the
     dedicated prefetch step in .github/workflows/ci.yml and never persisted to nix.conf."""
