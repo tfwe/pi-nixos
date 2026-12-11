@@ -3,9 +3,10 @@
 Spec-only draft for Issue #35 (Milestone #2, Phase 3). This PR adds the spec
 document and parity fixtures only. The external repo `tfwe/jobsearch-serve`,
 the `flake.nix` input wiring, the `modules/comms.nix` cutover, the
-`modules/watchdogs.nix` update, and ADR D-61 are human WSL2 steps in the
-follow-up wiring PR. Aligned 1:1 with `docs/app-flake-contract.md` (ADR D-54);
-mirrors the Phase 2 `docs/digest-board-flake-spec.md` pattern.
+`modules/watchdogs.nix` update, and ADR D-61 (ADR D-61 is not yet recorded; it
+lands in the wiring PR) are human WSL2 steps in the follow-up wiring PR.
+Aligned 1:1 with `docs/app-flake-contract.md` (ADR D-54); mirrors the Phase 2
+`docs/digest-board-flake-spec.md` pattern.
 
 ## 1. Required flake outputs
 
@@ -47,8 +48,8 @@ No independent jobsearch-serve nixpkgs pin.
   `carlo`, never supplementary group `hermes`). `extraGroups = [
   "hermes-shared" ]` so it can read `/var/lib/hermes-shared/resume/facts.yaml`
   (mode `0440`) without broad access.
-- Port `8770` on `tailscale0` (`scripts/verify-pi-ui.py` `default_port = 8770`,
-  `hosts/pi/configuration.nix` `tailscale0` TCP port `8770`).
+- Port `8770` on `tailscale0` (`hosts/pi/configuration.nix` `tailscale0`
+  firewall TCP port `8770`, `scripts/nix-invariants.nix`).
 - Bind host rendered via `sops-nix` `EnvironmentFile`
   (`sops.templates."jobsearch-serve.env"` setting
   `JOBSEARCH_HOST=${config.sops.placeholder.pi_tailscale_ip}`, owner/group
