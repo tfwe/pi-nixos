@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
+import shlex
 import subprocess  # noqa: S404
 import sys
 import tempfile
@@ -666,16 +668,50 @@ class TestWslDispatch(unittest.TestCase):
             "failed.patch",
             "failed-untracked.txt",
             "CHECKOUT_DONE",
-            "gh pr edit",
+            "gh api -X PATCH",
+            "sync_branch_with_origin_main() {",
+            "merge-base --is-ancestor origin/main HEAD",
+            'git -C "$REPO_DIR" -c core.hooksPath=/dev/null merge --no-edit origin/main',
+            "diff --name-only --diff-filter=U",
+            'git -C "$REPO_DIR" -c core.hooksPath=/dev/null merge --abort',
+            'write_state_file "stage.txt" "merge-conflict"',
         ):
             self.assertIn(required, text)
+
+        active_lines = [
+            line
+            for line in text.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        self.assertNotIn("gh pr edit", "\n".join(active_lines))
+        for line in active_lines:
+            if "merge --no-edit origin/main" in line or "merge --abort" in line:
+                self.assertIn("-c core.hooksPath=/dev/null", line)
+
+        self.assertLess(
+            text.index("merge --no-edit origin/main"),
+            text.index('BASE_HEAD="$(git rev-parse HEAD)"'),
+        )
+        self.assertLess(
+            text.index("sync_branch_with_origin_main || exit 1"),
+            text.index('BASE_HEAD="$(git rev-parse HEAD)"'),
+        )
+        self.assertLess(
+            text.index('BASE_HEAD="$(git rev-parse HEAD)"'),
+            text.index("# STAGE 2:"),
+        )
 
         stage4_section = text.split("# STAGE 4: COMMIT, PUSH & DRAFT PR", 1)[1]
         self.assertLess(
             stage4_section.index("git add -A"),
             stage4_section.index("assert_no_custody_touch"),
         )
-        self.assertIn('git status --porcelain', stage4_section)
+        self.assertIn("git status --porcelain", stage4_section)
+        self.assertIn(
+            'gh api -X PATCH --silent "repos/${REPO_SLUG}/pulls/${EXISTING_PR_NUM}" -f title="$PR_TITLE"',
+            stage4_section,
+        )
+        self.assertNotIn("gh pr edit", stage4_section)
 
         preflight_before_dirty = text.split("git status --porcelain", 1)[0]
         preflight_code_lines = [
@@ -703,6 +739,182 @@ class TestWslDispatch(unittest.TestCase):
         self.assertNotIn("preserve_thinking: true", text)
         self.assertIn("max_tokens: 8192", text)
         self.assertIn('reasoning_effort: "low"', text)
+
+
+def _extract_bash_function(script_text: str, func_name: str) -> str:
+    pattern = re.compile(
+        rf"^{re.escape(func_name)}\(\) \{{.*?^\}}",
+        re.MULTILINE | re.DOTALL,
+    )
+    match = pattern.search(script_text)
+    assert match is not None, f"Function {func_name!r} not found in {STAGED_CODER_PATH}"
+    return match.group(0)
+
+
+def _run_git(
+    cwd: Path, *args: str, env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        ["git", "-C", str(cwd), *args],  # noqa: S607
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+
+def _init_behind_main_repo(
+    tmp_path: Path, *, conflicting: bool
+) -> tuple[Path, Path, str, dict[str, str]]:
+    git_env = os.environ.copy()
+    git_env.update(
+        {
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "Test User",
+            "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "Test User",
+            "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        }
+    )
+
+    origin_bare = tmp_path / "origin.git"
+    init_proc = subprocess.run(  # noqa: S603
+        ["git", "init", "--bare", "-b", "main", str(origin_bare)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        env=git_env,
+        check=False,
+    )
+    assert init_proc.returncode == 0, init_proc.stderr
+
+    repo = tmp_path / "repo"
+    clone_proc = subprocess.run(  # noqa: S603
+        ["git", "clone", str(origin_bare), str(repo)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        env=git_env,
+        check=False,
+    )
+    assert clone_proc.returncode == 0, clone_proc.stderr
+
+    for key, val in (
+        ("user.name", "Test User"),
+        ("user.email", "test@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ):
+        cfg = _run_git(repo, "config", key, val, env=git_env)
+        assert cfg.returncode == 0, cfg.stderr
+
+    assert _run_git(repo, "checkout", "-B", "main", env=git_env).returncode == 0
+    (repo / "shared.txt").write_text("base\n", encoding="utf-8")
+    assert _run_git(repo, "add", "shared.txt", env=git_env).returncode == 0
+    assert _run_git(repo, "commit", "-m", "base", env=git_env).returncode == 0
+    assert _run_git(repo, "push", "-u", "origin", "main", env=git_env).returncode == 0
+
+    branch = "feat/test-sync"
+    assert _run_git(repo, "checkout", "-b", branch, env=git_env).returncode == 0
+    if conflicting:
+        (repo / "shared.txt").write_text("branch-change\n", encoding="utf-8")
+        assert _run_git(repo, "add", "shared.txt", env=git_env).returncode == 0
+    else:
+        (repo / "feature.txt").write_text("feature-change\n", encoding="utf-8")
+        assert _run_git(repo, "add", "feature.txt", env=git_env).returncode == 0
+    assert _run_git(repo, "commit", "-m", "branch work", env=git_env).returncode == 0
+    assert _run_git(repo, "push", "-u", "origin", branch, env=git_env).returncode == 0
+
+    assert _run_git(repo, "checkout", "main", env=git_env).returncode == 0
+    if conflicting:
+        (repo / "shared.txt").write_text("main-change\n", encoding="utf-8")
+        assert _run_git(repo, "add", "shared.txt", env=git_env).returncode == 0
+    else:
+        (repo / "upstream.txt").write_text("main-change\n", encoding="utf-8")
+        assert _run_git(repo, "add", "upstream.txt", env=git_env).returncode == 0
+    assert _run_git(repo, "commit", "-m", "advance main", env=git_env).returncode == 0
+    assert _run_git(repo, "push", "origin", "main", env=git_env).returncode == 0
+
+    assert _run_git(repo, "checkout", branch, env=git_env).returncode == 0
+    assert _run_git(repo, "fetch", "origin", "main", env=git_env).returncode == 0
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    return repo, state_dir, branch, git_env
+
+
+def _run_staged_coder_sync_helper(
+    repo: Path, branch: str, state_dir: Path, env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    script_text = STAGED_CODER_PATH.read_text(encoding="utf-8")
+    write_state_fn = _extract_bash_function(script_text, "write_state_file")
+    sync_fn = _extract_bash_function(script_text, "sync_branch_with_origin_main")
+    bash_driver = "\n\n".join(
+        [
+            write_state_fn,
+            sync_fn,
+            'REPO_DIR="$1"',
+            'BRANCH="$2"',
+            'STATE_DIR="$3"',
+            'BASE_HEAD=""',
+            "sync_branch_with_origin_main",
+            'printf "BASE_HEAD=%s\\n" "$BASE_HEAD"',
+        ]
+    )
+    return subprocess.run(  # noqa: S603
+        ["bash", "-euo", "pipefail", "-c", bash_driver, "--", str(repo), branch, str(state_dir)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+
+def test_sync_branch_with_origin_main_conflict_path(tmp_path: Path) -> None:
+    repo, state_dir, branch, git_env = _init_behind_main_repo(
+        tmp_path, conflicting=True
+    )
+    proc = _run_staged_coder_sync_helper(repo, branch, state_dir, git_env)
+
+    assert proc.returncode == 1
+    assert (state_dir / "stage.txt").read_text(encoding="utf-8").strip() == "merge-conflict"
+    assert (state_dir / "merge_conflicts.txt").read_text(encoding="utf-8").strip() == "shared.txt"
+    assert "shared.txt" in proc.stderr
+    assert _run_git(repo, "status", "--porcelain", env=git_env).stdout == ""
+    assert not (repo / ".git" / "MERGE_HEAD").exists()
+
+
+def test_sync_branch_with_origin_main_clean_merge_blocks_hooks(tmp_path: Path) -> None:
+    repo, state_dir, branch, git_env = _init_behind_main_repo(
+        tmp_path, conflicting=False
+    )
+    sentinel = tmp_path / "post_merge_hook_ran.sentinel"
+    post_merge_hook = repo / ".git" / "hooks" / "post-merge"
+    post_merge_hook.parent.mkdir(parents=True, exist_ok=True)
+    post_merge_hook.write_text(
+        f"#!/usr/bin/env bash\ntouch {shlex.quote(str(sentinel))}\n",
+        encoding="utf-8",
+    )
+    post_merge_hook.chmod(0o700)
+
+    pre_merge_head = _run_git(repo, "rev-parse", "HEAD", env=git_env).stdout.strip()
+    proc = _run_staged_coder_sync_helper(repo, branch, state_dir, git_env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert not sentinel.exists()
+    assert (
+        _run_git(repo, "merge-base", "--is-ancestor", "origin/main", "HEAD", env=git_env)
+        .returncode
+        == 0
+    )
+    post_merge_head = _run_git(repo, "rev-parse", "HEAD", env=git_env).stdout.strip()
+    assert post_merge_head != pre_merge_head
+
+    base_head_lines = [
+        line.split("=", 1)[1]
+        for line in proc.stdout.splitlines()
+        if line.startswith("BASE_HEAD=")
+    ]
+    assert base_head_lines == [post_merge_head]
+    assert not (state_dir / "stage.txt").exists()
 
 
 if __name__ == "__main__":
