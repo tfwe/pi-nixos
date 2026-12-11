@@ -548,20 +548,24 @@ class TestWslDispatch(unittest.TestCase):
                     DISPATCH.get_pr_run_log(repo, bad_id)
 
             long_output = "\n".join(f"line-{i}" for i in range(1, 201)) + "\n"
+            long_err = "\n".join(f"err-{i}" for i in range(1, 201)) + "\n"
             fake_proc = subprocess.CompletedProcess(
                 args=["gh", "run", "view", "987654", "--log-failed"],
                 returncode=0,
                 stdout=long_output,
-                stderr="",
+                stderr=long_err,
             )
             with mock.patch.object(DISPATCH.subprocess, "run", return_value=fake_proc) as run_mock:
                 rc, out, err = DISPATCH.get_pr_run_log(repo, "987654")
             self.assertEqual(rc, 0)
-            self.assertEqual(err, "")
             out_lines = out.splitlines()
             self.assertEqual(len(out_lines), DISPATCH.MAX_RUN_LOG_LINES)
             self.assertEqual(out_lines[0], "line-81")
             self.assertEqual(out_lines[-1], "line-200")
+            err_lines = err.splitlines()
+            self.assertEqual(len(err_lines), DISPATCH.MAX_RUN_LOG_LINES)
+            self.assertEqual(err_lines[0], "err-81")
+            self.assertEqual(err_lines[-1], "err-200")
             run_mock.assert_called_once_with(
                 ["gh", "run", "view", "987654", "--log-failed"],
                 cwd=repo,
@@ -660,6 +664,7 @@ class TestWslDispatch(unittest.TestCase):
             "exceeds the context window|HTTP 400|repetition loop",
             "STAGE2_BAD",
             "failed.patch",
+            "failed-untracked.txt",
             "CHECKOUT_DONE",
             "gh pr edit",
         ):

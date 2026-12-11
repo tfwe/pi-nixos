@@ -739,7 +739,9 @@ def get_pr_run_log(
         return (124, "", "gh run view timed out after 30s\n")
     lines = proc.stdout.splitlines()
     tail = "\n".join(lines[-max_lines:]) + ("\n" if lines else "")
-    return (proc.returncode, tail, proc.stderr)
+    err_lines = proc.stderr.splitlines()
+    err_tail = "\n".join(err_lines[-max_lines:]) + ("\n" if err_lines else "")
+    return (proc.returncode, tail, err_tail)
 
 
 def clean_repo_worktree(

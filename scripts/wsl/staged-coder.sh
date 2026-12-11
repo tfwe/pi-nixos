@@ -95,6 +95,7 @@ cleanup() {
     if [ -n "$(git -C "$REPO_DIR" status --porcelain 2>/dev/null || true)" ]; then
       if [ -n "$STATE_DIR" ] && [ -d "$STATE_DIR" ]; then
         git -C "$REPO_DIR" diff HEAD > "$STATE_DIR/failed.patch" 2>/dev/null || true
+        git -C "$REPO_DIR" ls-files --others --exclude-standard > "$STATE_DIR/failed-untracked.txt" 2>/dev/null || true
       fi
       (
         cd "$REPO_DIR" || exit 0
