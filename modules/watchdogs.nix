@@ -18,11 +18,15 @@ let
     set -euo pipefail
 
     FAILED_UNIT="''${1:-unknown.service}"
-    CHAT_ID="$(${pkgs.coreutils}/bin/tr -d '[:space:]' < ${config.sops.secrets.telegram_chat_id.path})"
+    CHAT_ID=""
+    if [ -r "${config.sops.secrets.telegram_chat_id.path}" ]; then
+      CHAT_ID="$(${pkgs.coreutils}/bin/tr -d '[:space:]' < "${config.sops.secrets.telegram_chat_id.path}")"
+    fi
 
     if [ -z "''${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "$CHAT_ID" ]; then
-      echo "watchdog-alert: missing TELEGRAM_BOT_TOKEN or telegram_chat_id; skipping Telegram notify for $FAILED_UNIT" >&2
-      exit 0
+      echo "watchdog-alert: missing TELEGRAM_BOT_TOKEN or telegram_chat_id; cannot notify Telegram for $FAILED_UNIT" >&2
+      ${pkgs.util-linux}/bin/wall "watchdog-alert: $FAILED_UNIT failed (Telegram credentials missing)" 2>/dev/null || true
+      exit 1
     fi
 
     HOST="$(${pkgs.coreutils}/bin/uname -n 2>/dev/null || echo pi)"
@@ -155,6 +159,89 @@ in
 
       check_drive_sync_freshness "/var/lib/ai-memory/.local/ai-memory/.state/skills-mutable-manifest.json" "skills-mutable-drive-sync" 8
       check_drive_sync_freshness "/var/lib/ai-memory/.local/ai-memory/.state/pi-nixos-mirror-manifest.json" "pi-nixos-drive-sync" 2
+
+      # HTTP health probes (4xx = healthy/auth-gated; 000 or >=500 = fail)
+      check_http_health() {
+        local name="$1" url="$2" code
+        code=$(${pkgs.curl}/bin/curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "$url" 2>/dev/null) || code="000"
+        if [ "$code" = "000" ] || [ "$code" -ge 500 ]; then
+          echo "WATCHDOG FAIL: $name HTTP probe $url returned $code" >&2
+          FAILED=1
+        fi
+      }
+
+      check_http_health "supermemory" "http://127.0.0.1:6767/"
+
+      PI_TAILSCALE_IP=""
+      if [ -r "${config.sops.secrets.pi_tailscale_ip.path}" ]; then
+        PI_TAILSCALE_IP="$(${pkgs.coreutils}/bin/tr -d '[:space:]' < "${config.sops.secrets.pi_tailscale_ip.path}")"
+      fi
+      if [ -n "$PI_TAILSCALE_IP" ]; then
+        check_http_health "hermes-dashboard" "http://''${PI_TAILSCALE_IP}:9119/"
+        check_http_health "photoprism" "http://''${PI_TAILSCALE_IP}:2342/"
+        check_http_health "digest-board" "http://''${PI_TAILSCALE_IP}:9130/"
+        check_http_health "jobsearch-serve" "http://''${PI_TAILSCALE_IP}:8770/"
+      else
+        echo "WATCHDOG FAIL: pi_tailscale_ip secret unreadable; cannot probe tailnet HTTP services" >&2
+        FAILED=1
+      fi
+
+      # Recurring timer liveness (2x interval + margin; skip missing units)
+      check_timer_liveness() {
+        local timer="$1.timer" max_age_sec="$2" load_state last_trig active_enter ref_ts ref_epoch now_epoch age_sec
+        load_state=$(${pkgs.systemd}/bin/systemctl show "$timer" -p LoadState --value 2>/dev/null || true)
+        if [ "$load_state" != "loaded" ]; then
+          return 0
+        fi
+        {
+          IFS= read -r last_trig || true
+          IFS= read -r active_enter || true
+        } < <(${pkgs.systemd}/bin/systemctl show "$timer" -p LastTriggerUSec -p ActiveEnterTimestamp --value 2>/dev/null)
+        ref_ts="$last_trig"
+        if [ -z "$ref_ts" ] || [ "$ref_ts" = "n/a" ]; then
+          ref_ts="$active_enter"
+        fi
+        if [ -z "$ref_ts" ] || [ "$ref_ts" = "n/a" ]; then
+          echo "WATCHDOG FAIL: $timer has no LastTriggerUSec or ActiveEnterTimestamp" >&2
+          FAILED=1
+          return
+        fi
+        ref_epoch=$(${pkgs.coreutils}/bin/date -d "$ref_ts" +%s 2>/dev/null) || ref_epoch=0
+        now_epoch=$(${pkgs.coreutils}/bin/date +%s)
+        age_sec=$(( now_epoch - ref_epoch ))
+        if [ "$age_sec" -gt "$max_age_sec" ]; then
+          echo "WATCHDOG FAIL: $timer last triggered ''${age_sec}s ago (max ''${max_age_sec}s)" >&2
+          FAILED=1
+        fi
+      }
+
+      check_timer_liveness "ai-mem-ingest" 900
+      check_timer_liveness "pi-nixos-drive-sync" 4200
+      check_timer_liveness "ai-mem-publish" 7800
+      check_timer_liveness "api-spend-breaker" 7800
+      check_timer_liveness "resume-drive-sync" 45000
+      check_timer_liveness "supermemory-backup" 45000
+      check_timer_liveness "hermes-state-snapshot" 45000
+      check_timer_liveness "skills-mutable-drive-sync" 45000
+      check_timer_liveness "hermes-trace-eval" 176400
+
+      # Disk headroom (fail if >90% used)
+      check_disk_headroom() {
+        local mp="$1" pct
+        pct=$(${pkgs.coreutils}/bin/df -P "$mp" 2>/dev/null | { IFS= read -r _; IFS= read -r _ _ _ _ p _; echo "''${p%\%}"; })
+        if [ -z "$pct" ] || ! [[ "$pct" =~ ^[0-9]+$ ]]; then
+          echo "WATCHDOG FAIL: unable to read disk usage for $mp" >&2
+          FAILED=1
+          return
+        fi
+        if [ "$pct" -gt 90 ]; then
+          echo "WATCHDOG FAIL: $mp disk usage at ''${pct}% (max 90%)" >&2
+          FAILED=1
+        fi
+      }
+
+      check_disk_headroom "/"
+      check_disk_headroom "/mnt/ssd"
 
       exit "$FAILED"
     '';
