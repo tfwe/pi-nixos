@@ -261,9 +261,16 @@ if [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 
-echo "==> Syncing origin/main and cutting feature branch $BRANCH in $REPO_DIR..."
+echo "==> Syncing origin/main and preparing feature branch $BRANCH in $REPO_DIR..."
 git fetch origin main
-git checkout -B "$BRANCH" origin/main
+if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+  echo "    Remote branch origin/$BRANCH exists; checking out for remediation/continuation..."
+  git fetch origin "$BRANCH"
+  git checkout -B "$BRANCH" "origin/$BRANCH"
+else
+  git checkout -B "$BRANCH" origin/main
+fi
+BASE_HEAD="$(git rev-parse HEAD)"
 
 mkdir -p "$CACHE_DIR"
 WORKDIR="$(mktemp -d -t neon_qwen_orch_XXXXXX)"
@@ -328,14 +335,25 @@ assert_no_custody_touch() {
     echo "FAIL-CLOSED: .git/config or .git/hooks modified during agent run" >&2
     exit 1
   fi
-  touched="$(git status --porcelain | awk '{print $NF}' | grep -E '^(secrets/|\.sops\.yaml$|\.git/|\.github/|\.githooks/|scripts/wsl/|scripts/review-diff\.sh$|scripts/check\.sh$)' || true)"
+  touched="$(
+    {
+      git status --porcelain | awk '{print $NF}'
+      if [ -n "${BASE_HEAD:-}" ]; then
+        git diff --name-only "${BASE_HEAD}..HEAD" 2>/dev/null || true
+      fi
+    } | sort -u | grep -E '^(secrets/|\.sops\.yaml$|\.git/|\.github/|\.githooks/|scripts/wsl/|scripts/review-diff\.sh$|scripts/check\.sh$)' || true
+  )"
   if [ -n "$touched" ]; then
     echo "FAIL-CLOSED: agent modified protected custody path(s):" >&2
     echo "$touched" >&2
     exit 1
   fi
   diff_tmp="$WORKDIR/staged.diff"
-  git diff --cached > "$diff_tmp"
+  if [ -n "${BASE_HEAD:-}" ]; then
+    git diff --cached "$BASE_HEAD" > "$diff_tmp"
+  else
+    git diff --cached > "$diff_tmp"
+  fi
   if [ -s "$diff_tmp" ]; then
     python3 - "$REDACTOR_GATE" "$diff_tmp" << 'PYEOF'
 import importlib.util
@@ -497,7 +515,7 @@ CRITICAL EFFICIENCY & SAFETY RULES:
 - Context window is strictly 65k tokens. Do NOT explore unrelated files, do NOT audit external repos, and do NOT run repo-wide searches.
 - Read ONLY the exact target files named in the plan (using targeted line ranges), apply all edits cleanly, run any required \`nix flake lock\` update named in the plan and \`git add -A\`, then STOP immediately.
 - Do NOT run \`./scripts/check.sh\` yourself — the outer orchestrator runs it automatically right after you exit.
-- Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never push, never merge, never run nixos-rebuild.
+- Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never run git commit, never push, never merge, never run nixos-rebuild.
 
 === IMPLEMENTATION PLAN ===
 $(cat "$PLAN_MD")
@@ -507,7 +525,7 @@ EOF
     cat > "$EXEC_PROMPT" << EOF
 The verification gate failed after your previous edits in ${REPO_DIR} on branch ${BRANCH}.
 Read ONLY the failing file(s) mentioned below, fix the exact failures without weakening any tests or invariants, run \`git add -A\`, and STOP immediately (the orchestrator re-runs verification).
-Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never push, never run nixos-rebuild.
+Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never run git commit, never push, never run nixos-rebuild.
 
 === LAST 100 LINES OF VERIFICATION FAILURE ===
 $(tail -n 100 "$CHECK_LOG")
@@ -538,7 +556,7 @@ if [ "$VERIFY_OK" -ne 1 ]; then
   RESCUE_PROMPT="$WORKDIR/rescue_prompt.txt"
   cat > "$RESCUE_PROMPT" << EOF
 Local qwen4 35b implemented the plan in ${REPO_DIR} on branch ${BRANCH}, but verification still fails.
-Make the minimal surgical fix so verification passes. Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never weaken invariants, never push, never run nixos-rebuild.
+Make the minimal surgical fix so verification passes. Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, or scripts/check.sh; never weaken invariants, never run git commit, never push, never run nixos-rebuild.
 
 === PLAN ===
 $(cat "$PLAN_MD")
@@ -573,10 +591,6 @@ fi
 # ==============================================================================
 write_state_file "stage.txt" "stage4-pr"
 assert_no_custody_touch
-if [ -z "$(git diff --cached --name-only)" ]; then
-  echo "ERROR: No staged changes to commit on $BRANCH." >&2
-  exit 1
-fi
 
 if [ -z "$PR_TITLE" ]; then
   if [ -n "$ISSUE_NUM" ]; then
@@ -586,8 +600,16 @@ if [ -z "$PR_TITLE" ]; then
   fi
 fi
 COMMIT_MSG="$PR_TITLE"
-echo "==> [Stage 4/4] Committing on $BRANCH..."
-git -c core.hooksPath=/dev/null commit --no-verify -m "$COMMIT_MSG"
+
+if [ -n "$(git diff --cached --name-only)" ]; then
+  echo "==> [Stage 4/4] Committing on $BRANCH..."
+  git -c core.hooksPath=/dev/null commit --no-verify -m "$COMMIT_MSG"
+elif [ -n "${BASE_HEAD:-}" ] && [ "$(git rev-parse HEAD)" != "$BASE_HEAD" ]; then
+  echo "==> [Stage 4/4] Agent already committed on $BRANCH ($(git rev-parse --short HEAD)); skipping duplicate commit..."
+else
+  echo "ERROR: No staged or committed changes on $BRANCH." >&2
+  exit 1
+fi
 
 if [ "$NO_PR" = "1" ]; then
   echo "NO_PR=1: Committed locally on $BRANCH. Skipping push and PR creation."
@@ -595,6 +617,17 @@ if [ "$NO_PR" = "1" ]; then
 fi
 
 git -c core.hooksPath=/dev/null push -u origin "$BRANCH"
+
+EXISTING_PR_URL="$(gh pr list --head "$BRANCH" --state open --json url --jq '.[0].url // empty' 2>/dev/null || true)"
+if [ -n "$EXISTING_PR_URL" ]; then
+  PR_URL="$EXISTING_PR_URL"
+  write_state_file "pr_url.txt" "$PR_URL"
+  echo ""
+  echo "Existing PR updated: $PR_URL"
+  echo "Watch required CI checks:"
+  echo "  gh pr checks --watch --required"
+  exit 0
+fi
 PR_BODY_FILE="$WORKDIR/pr_body.md"
 {
   if [ -n "$ISSUE_NUM" ]; then
