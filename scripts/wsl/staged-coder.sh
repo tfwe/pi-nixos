@@ -286,6 +286,29 @@ if [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 
+sync_branch_with_origin_main() {
+  if ! git -C "$REPO_DIR" merge-base --is-ancestor origin/main HEAD; then
+    echo "    Branch $BRANCH is behind origin/main; merging origin/main..."
+    if ! git -C "$REPO_DIR" -c core.hooksPath=/dev/null merge --no-edit origin/main; then
+      local conflict_files
+      conflict_files="$(git -C "$REPO_DIR" diff --name-only --diff-filter=U || true)"
+      git -C "$REPO_DIR" -c core.hooksPath=/dev/null merge --abort >/dev/null 2>&1 || true
+      write_state_file "stage.txt" "merge-conflict"
+      if [ -n "$conflict_files" ]; then
+        write_state_file "merge_conflicts.txt" "$conflict_files"
+      fi
+      echo "ERROR: merge conflict merging origin/main into $BRANCH (merge aborted; worktree clean)." >&2
+      if [ -n "$conflict_files" ]; then
+        echo "Conflicting files:" >&2
+        printf '%s\n' "$conflict_files" | sed 's/^/  - /' >&2
+      fi
+      return 1
+    fi
+    echo "    Cleanly merged origin/main into $BRANCH."
+  fi
+  BASE_HEAD="$(git -C "$REPO_DIR" rev-parse HEAD)"
+}
+
 echo "==> Syncing origin/main and preparing feature branch $BRANCH in $REPO_DIR..."
 git fetch origin main
 if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
@@ -293,24 +316,7 @@ if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
   git fetch origin "$BRANCH"
   git checkout -B "$BRANCH" "origin/$BRANCH"
   CHECKOUT_DONE=1
-  if ! git -C "$REPO_DIR" merge-base --is-ancestor origin/main HEAD; then
-    echo "    Branch $BRANCH is behind origin/main; merging origin/main..."
-    if ! git -C "$REPO_DIR" merge --no-edit origin/main; then
-      CONFLICT_FILES="$(git -C "$REPO_DIR" diff --name-only --diff-filter=U || true)"
-      git -C "$REPO_DIR" merge --abort >/dev/null 2>&1 || true
-      write_state_file "stage.txt" "merge-conflict"
-      if [ -n "$CONFLICT_FILES" ]; then
-        write_state_file "merge_conflicts.txt" "$CONFLICT_FILES"
-      fi
-      echo "ERROR: merge conflict merging origin/main into $BRANCH (merge aborted; worktree clean)." >&2
-      if [ -n "$CONFLICT_FILES" ]; then
-        echo "Conflicting files:" >&2
-        printf '%s\n' "$CONFLICT_FILES" | sed 's/^/  - /' >&2
-      fi
-      exit 1
-    fi
-    echo "    Cleanly merged origin/main into $BRANCH."
-  fi
+  sync_branch_with_origin_main || exit 1
 else
   git checkout -B "$BRANCH" origin/main
   CHECKOUT_DONE=1
