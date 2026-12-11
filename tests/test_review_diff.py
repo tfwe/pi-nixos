@@ -599,9 +599,12 @@ class SemanticReviewConfigTests(unittest.TestCase):
         self.assertIn("REMOVED by this PR", script)
         self.assertIn("Deterministic CI boundary:", script)
 
-    def test_ci_semantic_review_is_advisory(self) -> None:
+    def test_ci_semantic_review_blocks_violation_only(self) -> None:
         ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        self.assertIn("continue-on-error: true", ci_yml)
+        self.assertNotIn("continue-on-error: true", ci_yml)
+        self.assertIn('if [ "$rc" -eq 2 ]; then', ci_yml)
+        self.assertIn("Semantic review: NEEDS-HUMAN", ci_yml)
+        self.assertIn('exit "$rc"', ci_yml)
 
 
 
@@ -1352,9 +1355,10 @@ class ConstitutionGatekeeperTests(unittest.TestCase):
                 [{"path": ".sops.yaml", "tier": "A", "classification": "custody-path"}],
             )
 
-    def test_ci_semantic_review_handles_three_verdicts_and_advisory(self) -> None:
+    def test_ci_semantic_review_handles_three_verdicts_and_blocking_violation(self) -> None:
         ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        self.assertIn("continue-on-error: true", ci_yml)
+        self.assertNotIn("continue-on-error: true", ci_yml)
+        self.assertIn('if [ "$rc" -eq 2 ]; then', ci_yml)
         self.assertNotIn("CHANGES_" + "REQUESTED", ci_yml)
         self.assertIn(
             'git show "origin/${{ github.base_ref }}:scripts/review-diff.sh" > /tmp/trusted-ci-review-diff.sh',  # noqa: S108

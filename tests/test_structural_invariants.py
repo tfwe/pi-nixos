@@ -352,6 +352,9 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
         setup_sh = (REPO_ROOT / "scripts/wsl/setup-hermes-runner.sh").read_text(encoding="utf-8")
         assert "redactor_gate.py" in setup_sh
         assert "staged-coder.sh" in setup_sh
+        soul_md = (REPO_ROOT / "modules/hermes/SOUL.md").read_text(encoding="utf-8")
+        for token in ("wsl-run staged-run", "wsl-run pr-checks", "wsl-run pr-comments", "VIOLATION"):
+            assert token in soul_md, f"SOUL.md missing {token}"
 
         post_commit = (REPO_ROOT / ".githooks/post-commit").read_text(encoding="utf-8")
         assert "hooks.autoPush" in post_commit
