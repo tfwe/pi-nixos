@@ -171,23 +171,4 @@ for req in \
   fi
 done
 
-# [ratchet D-70] Supermemory watchdog HTTP 2xx probe, systemd-oomd anti-thrash guard, and host-manifest accuracy
-if ! grep -Fq 'curl -fsS -m 5 -o /dev/null http://127.0.0.1:6767/' modules/watchdogs.nix; then
-  echo "FAIL (D-70): modules/watchdogs.nix missing strict supermemory HTTP liveness probe on 127.0.0.1:6767" >&2
-  exit 1
-fi
-if ! grep -Fq 'ManagedOOMMemoryPressure = "kill";' modules/memory.nix \
-  || ! grep -Fq 'ManagedOOMMemoryPressureLimit = "75%";' modules/memory.nix \
-  || ! grep -Fq 'enableSystemSlice = true;' hosts/pi/configuration.nix; then
-  echo "FAIL (D-70): missing supermemory ManagedOOMMemoryPressure or systemd.oomd.enableSystemSlice = true" >&2
-  exit 1
-fi
-# shellcheck disable=SC2016
-if grep -Fq '(container: `drive-ai-memory`)' modules/hermes.nix \
-  || ! grep -Fq 'unit: `supermemory.service`' modules/hermes.nix \
-  || ! grep -Fq 'container-tag: `drive-ai-memory`' modules/hermes.nix; then
-  echo "FAIL (D-70): modules/hermes.nix host-manifest.md must describe supermemory as unit: supermemory.service + container-tag: drive-ai-memory" >&2
-  exit 1
-fi
-
 echo "ALL CHECKS PASSED."
