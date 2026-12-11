@@ -181,6 +181,10 @@ class CrossFileContractEvals(unittest.TestCase):
             "draft-only",
             "/var/lib/hermes/state/tasks/",
             "verifier",
+            "wsl-run staged-run",
+            "wsl-run pr-checks",
+            "wsl-run pr-comments",
+            "VIOLATION",
         ):
             self.assertIn(required, soul)
 

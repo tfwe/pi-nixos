@@ -116,7 +116,6 @@ jobs:
   semantic-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    continue-on-error: true # advisory sticky PR comment; deterministic `ci` job is the merge gate
     permissions:
       contents: read
       pull-requests: write # sticky semantic-review PR comment (ADR D-44)
@@ -203,4 +202,8 @@ jobs:
               fi
             fi
           fi
-          exit $rc
+          if [ "$rc" -eq 2 ]; then
+            echo "::notice title=Semantic review: NEEDS-HUMAN::Protected custody or constitution paths touched; manual review required before merge."
+            exit 0
+          fi
+          exit "$rc"
