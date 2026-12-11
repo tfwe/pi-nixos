@@ -279,6 +279,12 @@ class TestStagedCoderGpuOffloadFlow(unittest.TestCase):
         shutil.copy2(REDACTOR_GATE_PATH, repo / "scripts" / "wsl" / "redactor_gate.py")
         _write_exe(repo / "scripts" / "check.sh", "#!/usr/bin/env bash\nexit 0\n")
         (repo / "ARCHITECTURE.md").write_text(
+            "# ARCHITECTURE.md\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        (repo / "docs").mkdir(parents=True, exist_ok=True)
+        (repo / "docs" / "DECISIONS.md").write_text(
             "| **D-66** | baseline | why | alt | enf |\n",
             encoding="utf-8",
             newline="\n",

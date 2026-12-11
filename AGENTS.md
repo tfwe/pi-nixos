@@ -6,7 +6,8 @@
 
 | If you need to... | Read / Run |
 | :--- | :--- |
-| Understand *why* a choice was made or what was rejected | `ARCHITECTURE.md` |
+| Understand system topology, design philosophy, and active constitutional invariants | `ARCHITECTURE.md` |
+| Understand *why* a choice was made, rejected alternatives, or append a new ADR | `docs/DECISIONS.md` |
 | Deploy, rollback, or edit encrypted secrets | `OPERATIONS.md` |
 | Verify any change before commit or deploy | `./scripts/check.sh` |
 | Run automated PR diff review, prompt generator, or semantic reviewer | `./scripts/review-diff.sh` (`--print-review-prompt` / `--semantic` / `--format json` / `--emit-remediation`) |
@@ -69,7 +70,7 @@ nix develop --command nixos-rebuild switch \
 
 - **1 issue = 1 change:** Scope each edit/deploy to a single GitHub issue (`Fixes #N`). Never bundle unrelated services.
 - **Test risky changes first:** Use `nixos-rebuild test` before `switch` for anything touching mounts, firewall, Tailscale, or SSH.
-- **Ratchet every gotcha:** When you hit a real failure mode, add 1 row to `ARCHITECTURE.md` (ADRs) and 1 assertion to `scripts/check.sh` in the same commit.
+- **Ratchet every gotcha:** When you hit a real failure mode, add a mechanical test/assertion ratchet (`tests/` / `scripts/check.sh`) in the same commit, and append 1 concise ADR row (`<= 900` chars) to `docs/DECISIONS.md` whenever changing an architectural, security, custody, or cross-module contract.
 - **PR verification task lists:** Include a GitHub Markdown task list (`- [x]` / `- [ ]`) under `## Verification` in every PR body (and under `## Acceptance Criteria` in tracking issues) so GitHub tracks task completion natively.
 - **Fresh-context semantic review:** Before opening or merging a PR, run an independent fresh-context review of `git diff main` (cross-file consistency, systemd ordering/tmpfiles, SOPS Tier 1 hygiene, ADR parity, and test coverage) rather than relying solely on the author turn.
 
@@ -92,7 +93,7 @@ Issue #100 closes the Layer 3 loop: `scripts/review-diff.sh --semantic` emits ma
 
 ## Remote File Writes & Repo Facts
 - **No hand-typed base64 or local `execute_code` bash for WSL edits:** Use the `terminal` tool with `ssh -o BatchMode=yes -o ConnectTimeout=10 wsl 'bash -lc "..."'` (WSL login shell is `fish`). Write remote files via single-quoted heredocs (`ssh wsl 'cat > ~/pi-nixos/<path>' << 'EOF' ... EOF`) and verify every edited Python file with `python3 -m py_compile <file>` on `wsl`.
-- **Repository visibility:** `tfwe/pi-nixos` is private until Issue `#20`. Any Pi-side GitHub fetch/clone must use a `sops-nix` token or deploy key—never assume an unauthenticated HTTPS clone will succeed.
+- **Repository visibility:** `tfwe/pi-nixos` is public; private extracted `tfwe/*` app flakes (e.g., `tfwe/jobsearch-serve`, D-61) require fine-grained read-only PATs / `sops-nix` credentials—never assume an unauthenticated clone will succeed for private app flakes.
 - **Bare/mirror git repos:** Never run `git ls-files` on a `--bare` or `--mirror` repository (use `git ls-tree -r --name-only HEAD` on bare repos, or use a non-bare `--depth 1` checkout).
 
 ## SOPS Data Classification Policy
@@ -112,4 +113,4 @@ Because `pi-nixos` is prepared for public release, never hardcode Tier 1 data in
 
 ### Mechanical Enforcement
 - `scripts/check.sh` enforces credential hygiene (D-03) and network identifier hygiene (`net-id-guard` for MACs and private/Tailscale IPs).
-- Any new leak class discovered in review or CI must be ratcheted with a matching assertion in `scripts/check.sh`.
+- Any new leak class discovered in review or CI must be ratcheted with a matching fast-path `net-id-guard` assertion in `scripts/check.sh` (for Tier 1 leak patterns) or a structural/eval test in `tests/test_structural_invariants.py` / `tests/test_nix_eval_invariants.py` (per D-48).

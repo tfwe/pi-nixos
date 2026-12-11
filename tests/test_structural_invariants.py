@@ -84,6 +84,8 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "tests/test_dr_and_build_verification.py",
             "tests/test_nix_eval_invariants.py",
             "tests/test_structural_invariants.py",
+            "ARCHITECTURE.md",
+            "docs/DECISIONS.md",
         ]
         for rel in required_files:
             assert (REPO_ROOT / rel).is_file(), f"Missing required artifact: {rel}"
@@ -407,6 +409,7 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             "exceeds the context window",
             "failed.patch",
             "CHECKOUT_DONE",
+            "git show origin/main:docs/DECISIONS.md",
             "git show origin/main:ARCHITECTURE.md",
             "gh api -X PATCH",
             "merge-base --is-ancestor origin/main HEAD",
@@ -458,12 +461,32 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
         security = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
         assert "security.sudo.wheelNeedsPassword = false" in security
 
-    def test_architecture_adrs_monotonic_and_complete(self) -> None:
-        arch = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
-        ids = [int(m) for m in re.findall(r"^\|\s*\*\*D-(\d+)\*\*\s*\|", arch, flags=re.M)]
-        assert ids, "No ADR rows found in ARCHITECTURE.md"
+    def test_decisions_adrs_monotonic_and_complete(self) -> None:
+        decisions = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
+        ids = [int(m) for m in re.findall(r"^\|\s*\*\*D-(\d+)\*\*\s*\|", decisions, flags=re.M)]
+        assert ids, "No ADR rows found in docs/DECISIONS.md"
         assert ids == list(range(1, ids[-1] + 1)), f"Non-monotonic ADR sequence: {ids}"
-        assert ids[-1] >= 48, f"Expected ADR D-48+ in ARCHITECTURE.md, got D-{ids[-1]}"
+
+        arch = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+        arch_ledger_ids = re.findall(r"^\|\s*\*\*D-(\d+)\*\*\s*\|", arch, flags=re.M)
+        assert not arch_ledger_ids, (
+            f"ARCHITECTURE.md must not duplicate '**D-NN**' ledger rows: {arch_ledger_ids}"
+        )
+        cited_arch_ids = {int(m) for m in re.findall(r"\bD-(\d+)\b", arch)}
+        missing_in_ledger = sorted(cited_arch_ids - set(ids))
+        assert not missing_in_ledger, (
+            f"ARCHITECTURE.md cites ADR(s) missing from docs/DECISIONS.md: "
+            f"{[f'D-{n:02d}' for n in missing_in_ledger]}"
+        )
+
+    def test_architecture_md_size_ceiling_and_d71(self) -> None:
+        arch_size = (REPO_ROOT / "ARCHITECTURE.md").stat().st_size
+        assert arch_size <= 15_000, (
+            f"ARCHITECTURE.md is {arch_size} bytes (> 15,000 byte Living Constitution ceiling)"
+        )
+        decisions = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
+        assert "| **D-70** |" in decisions, "docs/DECISIONS.md must record ADR D-70"
+        assert "| **D-71** |" in decisions, "docs/DECISIONS.md must record ADR D-71"
 
     def test_check_sh_grep_ratchet_budget(self) -> None:
         """ADR D-48 meta-ratchet: keep scripts/check.sh free of brittle grep sprawl."""
@@ -482,7 +505,8 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
 
 class AppFlakeContractDocsTest(unittest.TestCase):
     """ADR D-54: the standalone app-flake contract doc must exist, carry the
-    required clauses, and be referenced from AGENTS.md and ARCHITECTURE.md."""
+    required clauses, be referenced from AGENTS.md and ARCHITECTURE.md,
+    and be recorded as D-54 in docs/DECISIONS.md."""
 
     REQUIRED_CLAUSES = (
         "nixosModules.default",
@@ -512,7 +536,8 @@ class AppFlakeContractDocsTest(unittest.TestCase):
         assert "docs/app-flake-contract.md" in arch_text, (
             "ARCHITECTURE.md must reference docs/app-flake-contract.md"
         )
-        assert re.search(r"\*\*D-54\*\*", arch_text), "ARCHITECTURE.md must record ADR D-54"
+        decisions_text = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
+        assert re.search(r"\*\*D-54\*\*", decisions_text), "docs/DECISIONS.md must record ADR D-54"
 
 
 class DigestBoardSpecStructuralTest(unittest.TestCase):
@@ -620,14 +645,14 @@ class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
         assert "nix flake prefetch" in step
         assert "NIX_CONFIG=" in step
 
-    def test_adr_d61_recorded_in_architecture(self) -> None:
-        arch_text = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
-        assert "**D-61**" in arch_text, "ARCHITECTURE.md must record ADR D-61"
-        assert "**D-62**" in arch_text, "ARCHITECTURE.md must record ADR D-62"
-        assert "**D-63**" in arch_text, "ARCHITECTURE.md must record ADR D-63"
-        assert "**D-64**" in arch_text, "ARCHITECTURE.md must record ADR D-64"
-        assert "**D-65**" in arch_text, "ARCHITECTURE.md must record ADR D-65"
-        assert "**D-66**" in arch_text, "ARCHITECTURE.md must record ADR D-66"
+    def test_adrs_d61_to_d66_recorded_in_decisions(self) -> None:
+        dec_text = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
+        assert "**D-61**" in dec_text, "docs/DECISIONS.md must record ADR D-61"
+        assert "**D-62**" in dec_text, "docs/DECISIONS.md must record ADR D-62"
+        assert "**D-63**" in dec_text, "docs/DECISIONS.md must record ADR D-63"
+        assert "**D-64**" in dec_text, "docs/DECISIONS.md must record ADR D-64"
+        assert "**D-65**" in dec_text, "docs/DECISIONS.md must record ADR D-65"
+        assert "**D-66**" in dec_text, "docs/DECISIONS.md must record ADR D-66"
 
     def test_hermes_llm_arbiter_loop_guards(self) -> None:
         hermes_nix = (REPO_ROOT / "modules/hermes.nix").read_text(encoding="utf-8")

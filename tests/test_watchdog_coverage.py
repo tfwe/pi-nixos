@@ -4,7 +4,7 @@ Verifies that ``modules/watchdogs.nix`` closes the four ``hermes-watchdog``
 coverage gaps (recurring timer liveness, HTTP health probes, disk headroom,
 and a loud ``watchdog-alert`` credential fallback), enforces D-70 Supermemory
 HTTP liveness, ``systemd-oomd`` anti-thrash settings, and host-manifest
-accuracy, and verifies ``ARCHITECTURE.md`` records D-69 and D-70. Runs cleanly
+accuracy, and verifies ``docs/DECISIONS.md`` records D-69 and D-70. Runs cleanly
 under both ``pytest`` and ``python3 -m unittest discover``.
 """
 
@@ -16,7 +16,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 WATCHDOGS = (REPO_ROOT / "modules" / "watchdogs.nix").read_text(encoding="utf-8")
-ARCHITECTURE = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+DECISIONS = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
 MEMORY = (REPO_ROOT / "modules" / "memory.nix").read_text(encoding="utf-8")
 HOST_CONFIG = (REPO_ROOT / "hosts" / "pi" / "configuration.nix").read_text(encoding="utf-8")
 HERMES = (REPO_ROOT / "modules" / "hermes.nix").read_text(encoding="utf-8")
@@ -137,12 +137,12 @@ class SupermemoryHardeningD70Tests(unittest.TestCase):
         self.assertNotIn("(container: `drive-ai-memory`)", HERMES)
 
 
-class ArchitectureAdrTests(unittest.TestCase):
+class DecisionsAdrTests(unittest.TestCase):
     def test_d69_row_present(self):
-        self.assertIn("| **D-69** |", ARCHITECTURE)
+        self.assertIn("| **D-69** |", DECISIONS)
 
     def test_d70_row_present(self):
-        self.assertIn("| **D-70** |", ARCHITECTURE)
+        self.assertIn("| **D-70** |", DECISIONS)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,12 @@
 # jobsearch-serve App-Flake Spec (Phase 3, ADR D-54)
 
+> **Status:** Implemented and wired live in ADR D-66 (CI private-flake prefetch in ADR D-61; see `docs/DECISIONS.md`). Retained as the Phase 3 spec reference.
+
 Spec-only draft for Issue #35 (Milestone #2, Phase 3). This PR adds the spec
 document and parity fixtures only. The external repo `tfwe/jobsearch-serve`,
 the `flake.nix` input wiring, the `modules/comms.nix` cutover, the
-`modules/watchdogs.nix` update, and ADR D-61 (ADR D-61 is not yet recorded; it
-lands in the wiring PR) are human WSL2 steps in the follow-up wiring PR.
+`modules/watchdogs.nix` update, and ADR D-66 (now recorded in `docs/DECISIONS.md`, with CI private-flake
+prefetch in ADR D-61) are completed in the wiring PR.
 Aligned 1:1 with `docs/app-flake-contract.md` (ADR D-54); mirrors the Phase 2
 `docs/digest-board-flake-spec.md` pattern.
 
@@ -91,11 +93,11 @@ with ZERO hardware exemptions. `PrivateDevices = true` is strictly required
 
 - The legacy imperative `modules/comms.nix` unit does not yet set `OnFailure`;
   the extracted `nixosModules.default` closes this gap.
-- Parity is asserted by `assert_jobsearch_serve_service_parity` and
-  `JobsearchServeFixtureParityTest` in `tests/test_nix_eval_invariants.py`
-  (fixture mode here; live composed-config assertion in the wiring PR).
+- Parity is asserted by `assert_jobsearch_serve_service_parity`,
+  `JobsearchServeFixtureParityTest`, and `test_jobsearch_serve_live_module_parity`
+  in `tests/test_nix_eval_invariants.py`.
 
-## 6. Human handoff checklist (follow-up wiring PR, ADR D-61)
+## 6. Human handoff checklist (completed in ADR D-66)
 
 1. Read-only inspect and extract `/var/lib/jobsearch/jobsearch/` from the Pi,
    scrub Tier 1 data, and create `tfwe/jobsearch-serve`.
@@ -104,7 +106,7 @@ with ZERO hardware exemptions. `PrivateDevices = true` is strictly required
    `modules/comms.nix`, and move `jobsearch-serve` out of `check_if_staged`
    into the active unit loop in `modules/watchdogs.nix`.
 3. Add the live parity test in `tests/test_nix_eval_invariants.py`, record
-   ADR D-61 in `ARCHITECTURE.md`, and deploy via `nixos-rebuild test` then
+   ADR D-66 in `docs/DECISIONS.md`, and deploy via `nixos-rebuild test` then
    `nixos-rebuild switch`.
 
 ## 7. Rejected alternatives

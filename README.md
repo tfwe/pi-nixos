@@ -6,17 +6,17 @@
 
 `pi-nixos` runs an always-on personal AI assistant ([NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)), a local long-term memory hub (self-hosted Supermemory synced with Google Drive), and a handful of sandboxed personal services (PhotoPrism, Samba, read-only WhatsApp summaries, draft-only Gmail digests) on a 3.7 GiB RAM Raspberry Pi 4B.
 
-Rather than maintaining a fragile pet server by hand, the entire OS, every service unit, and the agent's core prompt and skills are declared in NixOS, built remotely on an `x86_64` WSL2 workstation, and deployed atomically over Tailscale. Agent self-improvement is confined to a single Git-backed folder so any bad edit rolls back with `git revert`, and every production failure mode encountered during bring-up is permanently locked out by an Architecture Decision Record (`D-01..D-46`) paired with an automated check in `scripts/check.sh`.
+Rather than maintaining a fragile pet server by hand, the entire OS, every service unit, and the agent's core prompt and skills are declared in NixOS, built remotely on an `x86_64` WSL2 workstation, and deployed atomically over Tailscale. Agent self-improvement is confined to a single Git-backed folder so any bad edit rolls back with `git revert`, and every production failure mode encountered during bring-up is permanently locked out by an Architecture Decision Record (`D-01`+ in [docs/DECISIONS.md](docs/DECISIONS.md)) paired with automated checks in `tests/` and `scripts/check.sh`.
 
 > **Scope & Non-Goals:** `tfwe/pi-nixos` is a **single-node personal production homelab and AI-harness reference architecture**, intentionally pinned to specific hardware (Raspberry Pi 4B Rev 1.5, a 256 GB NVMe SSD in a Sabrent RTL9210 USB enclosure, and an `x86_64` WSL2 build host). It is **not** a turnkey, multi-user, or multi-hardware NixOS template—publish it to study the hardening patterns, ADRs, and verification ratchets, not as a drop-in starter kit.
 
 ### Top 5 ADRs to Read First
 
-1. **[D-02](ARCHITECTURE.md) — Cached mainline kernel & remote WSL2 builds:** Why `nixos-hardware` is intentionally omitted so the Pi boots headless from 100% `cache.nixos.org` binaries without multi-hour QEMU compiles.
-2. **[D-04](ARCHITECTURE.md) — Immutable OS core vs. Git-backed mutable skills:** How NixOS locks down `config.yaml`, `SOUL.md` (`<= 100` lines), and `skills-core/` while isolating agent-authored skills in a revertible Git repo.
-3. **[D-41](ARCHITECTURE.md) — Unprivileged WSL2 `hermes-runner` ForceCommand boundary:** How `wsl-run` replaces interactive SSH as `carlo` with a root-owned Python allowlist (`shell=False`) and zero access to SOPS keys, `gh` auth, or `sudo`.
-4. **[D-42](ARCHITECTURE.md) — Dedicated service-user isolation off `carlo`:** How background daemons and timers are split onto `aimem`, `comms`, and `jobsearch` with `ProtectHome=true` so no daemon shares the admin UID.
-5. **[D-43](ARCHITECTURE.md) — Explicit `tailscale0` TCP allowlist & `--netfilter-mode=nodivert`:** How per-port tailnet firewalling, tailnet-IP SOPS binds, and static `photoprism` `0770` storage replace blanket `trustedInterfaces` and `0.0.0.0` binds.
+1. **[D-02](docs/DECISIONS.md) — Cached mainline kernel & remote WSL2 builds:** Why `nixos-hardware` is intentionally omitted so the Pi boots headless from 100% `cache.nixos.org` binaries without multi-hour QEMU compiles.
+2. **[D-04](docs/DECISIONS.md) — Immutable OS core vs. Git-backed mutable skills:** How NixOS locks down `config.yaml`, `SOUL.md` (`<= 100` lines), and `skills-core/` while isolating agent-authored skills in a revertible Git repo.
+3. **[D-41](docs/DECISIONS.md) — Unprivileged WSL2 `hermes-runner` ForceCommand boundary:** How `wsl-run` replaces interactive SSH as `carlo` with a root-owned Python allowlist (`shell=False`) and zero access to SOPS keys, `gh` auth, or `sudo`.
+4. **[D-42](docs/DECISIONS.md) — Dedicated service-user isolation off `carlo`:** How background daemons and timers are split onto `aimem`, `comms`, and `jobsearch` with `ProtectHome=true` so no daemon shares the admin UID.
+5. **[D-43](docs/DECISIONS.md) — Explicit `tailscale0` TCP allowlist & `--netfilter-mode=nodivert`:** How per-port tailnet firewalling, tailnet-IP SOPS binds, and static `photoprism` `0770` storage replace blanket `trustedInterfaces` and `0.0.0.0` binds.
 
 ## 1. The Engineering Problem
 
@@ -29,8 +29,8 @@ Running a persistent AI agent on edge hardware exposes failure modes that rarely
 
 ### Core Architectural Thesis
 
-1. **Immutable OS core vs. reversible self-improvement:** NixOS owns the kernel, packages, systemd units, `config.yaml`, lean `SOUL.md` (`<= 100` lines; currently 41 lines), and read-only `skills-core/`. Agent-authored domain skills live exclusively in a Git-backed `/var/lib/hermes/skills-mutable/` repository with mechanical linting, auto-commits, and a 30-day `.archive/` retention cap so any regression rolls back via `git revert` (`D-04`, `D-22`, `D-31`).
-2. **Ratchet-driven reliability:** Every production failure mode discovered during bring-up and burn-in is closed with two artifacts in the same commit: one binding ADR row in `ARCHITECTURE.md` (`D-01..D-43`) and one mechanical assertion in `scripts/check.sh` (evaluated via `nix eval --json --apply` and static/unit checks).
+1. **Immutable OS core vs. reversible self-improvement:** NixOS owns the kernel, packages, systemd units, `config.yaml`, lean `SOUL.md` (`<= 100` lines; currently 42 lines), and read-only `skills-core/`. Agent-authored domain skills live exclusively in a Git-backed `/var/lib/hermes/skills-mutable/` repository with mechanical linting, auto-commits, and a 30-day `.archive/` retention cap so any regression rolls back via `git revert` (`D-04`, `D-22`, `D-31`).
+2. **Ratchet-driven reliability:** Every production failure mode discovered during bring-up and burn-in is closed with two artifacts in the same commit: a mechanical test/assertion ratchet (`tests/` / `scripts/check.sh`) and, for architectural/security/custody changes, one concise binding ADR row in `docs/DECISIONS.md` (`D-01`+) (evaluated via `nix eval --json --apply` and static/unit checks).
 3. **Zero-secret public-by-default hygiene:** All credentials, network identifiers, and personal metadata live exclusively in `sops-nix` + `age` (`secrets/pi.yaml`) and are rendered at runtime via `sops.templates` or systemd `LoadCredential`, enforced mechanically by `net-id-guard` and full-history `gitleaks` in CI (`D-03`).
 
 ## 2. System Topology & Custody Boundaries
@@ -105,7 +105,7 @@ flowchart TB
 - **Cached mainline kernel over `nixos-hardware`:** Importing `nixos-hardware.nixosModules.raspberry-pi-4` pins a downstream `linux-rpi` kernel that misses `cache.nixos.org` and triggers multi-hour QEMU builds. Using the mainline `nixpkgs` kernel with `boot.loader.generic-extlinux-compatible` boots headless cleanly from 100% prebuilt binary cache (`D-02`).
 - **Non-destructive SSD adoption:** The 256 GB NVMe SSD carries 166 GB of live PhotoPrism and Supermemory data. It mounts with `nofail` (never `autoFormat`), disables USB autosuspend on both the VIA VL805 controller and RTL9210 bridge via udev rules, and applies `usb-storage.quirks=0bda:9210:u` (`D-09`, `D-16`).
 - **Zero-migration binary compatibility:** Self-hosted `supermemory-server` runs unmodified off `/mnt/ssd` via `programs.nix-ld.enable = true` (`D-11`), while a per-service `BindReadOnlyPaths` mount supplies the legacy `/etc/machine-id` required to unlock its encrypted local store without altering the NixOS host identity (`D-12`).
-- **Tailnet-only ingress with explicit port allowlist:** Blanket `trustedInterfaces = [ "tailscale0" ]` is removed in favor of `networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 445 2342 8770 9119 9130 ]` paired with `services.tailscale.extraSetFlags = [ "--netfilter-mode=nodivert" ]`. Samba keeps `openFirewall = false` and `hosts allow = 100.64.0.0/10` (`D-10`), while `hermes-dashboard` (`:9119`, basic auth) and `jobsearch-serve` (`:8770`) bind directly to `sops.placeholder.pi_tailscale_ip` (`D-43`).
+- **Tailnet-only ingress with explicit port allowlist:** Blanket `trustedInterfaces = [ "tailscale0" ]` is removed in favor of `networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 445 2342 8770 8900 9119 9130 ]` paired with `services.tailscale.extraSetFlags = [ "--netfilter-mode=nodivert" ]`. Samba keeps `openFirewall = false` and `hosts allow = 100.64.0.0/10` (`D-10`), while `hermes-dashboard` (`:9119`, basic auth) and `jobsearch-serve` (`:8770`) bind directly to `sops.placeholder.pi_tailscale_ip` (`D-43`).
 
 ## 3. The 4-Layer Agent Harness
 
@@ -127,16 +127,16 @@ Autonomous self-improvement is bounded by a closed four-layer loop-engineering h
 ### Layer 2 — Guard (Hard Boundaries vs. Soft Operational Guardrails)
 - **Hard security boundaries (OS, kernel, network, and SSH enforced):**
   - **Kernel filesystem & UID isolation:** `hermes-gateway` and `hermes-dashboard` run as `hermes` under `ProtectSystem = "strict"`, `ProtectHome = true`, and `PrivateTmp = true` (`D-24`). All non-admin background services in `modules/memory.nix` and `modules/comms.nix` run under dedicated unprivileged accounts (`aimem`, `comms`, `jobsearch`) with `ProtectHome = true` and `commsSandboxBase`, leaving `hermes-shared-sync` as the sole documented `carlo` read-only bridge (`D-34`, `D-42`). PhotoPrism runs as a static `photoprism` user with `0770` storage (`D-43`).
-  - **Cross-host & network containment:** Remote WSL2 actions from Hermes go through `wsl-run` targeting an unprivileged `hermes-runner` account restricted by SSH `ForceCommand` (`scripts/wsl/hermes-wsl-dispatch.py`, `shell=False`) with zero access to `carlo`'s SOPS keys, `gh` auth, or `sudo` (`D-41`). Tailscale ingress is restricted to explicit TCP ports `[445, 2342, 8770, 9119, 9130]` via `--netfilter-mode=nodivert` (`D-43`).
+  - **Cross-host & network containment:** Remote WSL2 actions from Hermes go through `wsl-run` targeting an unprivileged `hermes-runner` account restricted by SSH `ForceCommand` (`scripts/wsl/hermes-wsl-dispatch.py`, `shell=False`) with zero access to `carlo`'s SOPS keys, `gh` auth, or `sudo` (`D-41`). Tailscale ingress is restricted to explicit TCP ports `[445, 2342, 8770, 8900, 9119, 9130]` via `--netfilter-mode=nodivert` (`D-43`, `D-56`).
   - **Structural human-in-the-loop comms:** WhatsApp ingestion is locked to `WHATSAPP_READ_ONLY=1` / `ARM_READ_ONLY_GUARD=1` and Gmail correspondence runs strictly in `GMAIL_MODE=draft-only` (`D-06`).
 - **Soft, availability-biased operational guardrails (not hard security boundaries):**
-  - **Fail-open spend, dispatch, and truncation hooks:** `api-spend-breaker.service` queries OpenRouter's `/api/v1/key` monthly spend via `LoadCredential`, sends rate-limited zero-token Telegram warnings at `$7/mo`, and toggles `free-only-openrouter` mode at `$10/mo` for `context-breaker` (`pre_llm_call`) and `dispatch-envelope-gate` (`pre_tool_call`) (`D-23`). Similarly, `context-breaker` adds `max_tokens: 16384` headroom and bounces single-shot writes exceeding 150 lines or 6 KiB (`D-39`). Because these hooks are intentionally **fail-open** (so a broken hook or dry-run marker never wedges an active session), they are **soft operational guardrails**—**provider-side billing caps** (OpenRouter key/account credit limits) are the true hard spending limit.
+  - **Fail-open spend, dispatch, and truncation hooks:** `api-spend-breaker.service` queries OpenRouter's `/api/v1/key` monthly spend via `LoadCredential`, sends rate-limited zero-token Telegram warnings at `$7/mo`, and toggles `free-only-openrouter` mode at `$10/mo` for `context-breaker` (`pre_llm_call`) and `dispatch-envelope-gate` (`pre_tool_call`) (`D-23`). Similarly, `modules/hermes.nix` enforces `max_tokens: 6144` (`D-63`) while `context-breaker` enforces the `48K` local / `200K` cloud prompt cap (`D-68`) and bounces single-shot writes exceeding 150 lines or 6 KiB (`D-39`). Because these hooks are intentionally **fail-open** (so a broken hook or dry-run marker never wedges an active session), they are **soft operational guardrails**—**provider-side billing caps** (OpenRouter key/account credit limits) are the true hard spending limit.
   - **Command `approvals.deny` globs & prompt rules:** Pattern denylists and `SOUL.md` rules reduce accidental mistakes and token waste, but are never treated as a security boundary against prompt injection; containment relies on the hard kernel/UID/SSH/firewall boundaries above.
 - **Static analysis & SAST:** Every PR runs `ruff` (including `flake8-bandit` `S` security rules), `mypy`, `shellcheck`, `statix`, `py_compile`, and single-call `nix eval --json --apply` NixOS invariant assertions (`D-21`, `D-29`, `D-33`, `D-36`).
 
 ### Layer 3 — Review (Author-Independent Verification)
-- `scripts/review-diff.sh` validates cross-file invariants on every pull request: monotonic `ARCHITECTURE.md` ADR numbering, `modules/*.nix` systemd unit coverage in `scripts/check.sh`, `SOUL.md`/`skills-core/` test parity, 4-plugin parity, test coverage for new Python scripts, and Tier-1 diff leak scanning (`D-26`).
-- With `OPENROUTER_API_KEY` configured in CI, `--semantic` runs a decoupled, zero-tool read-only Constitution Gatekeeper against the base-branch `ARCHITECTURE.md` ADRs, 5-point checklist, and diff, returning `PASS` (exit `0`), `VIOLATION [D-XX]` (exit `1`, emitting `--emit-remediation` JSON with a hard 1-retry cap), or `NEEDS-HUMAN` (exit `2`, protected-path escalation with no auto-retry) and updating or clearing a single sticky PR comment across verdicts (`D-30`, `D-55`).
+- `scripts/review-diff.sh` validates cross-file invariants on every pull request: monotonic `docs/DECISIONS.md` ADR numbering, `modules/*.nix` systemd unit coverage across `scripts/nix-invariants.nix`, `tests/test_nix_eval_invariants.py`, and `scripts/check.sh`, `SOUL.md`/`skills-core/` test parity, 4-plugin parity, test coverage for new Python scripts, and Tier-1 diff leak scanning (`D-26`, `D-48`).
+- With `OPENROUTER_API_KEY` configured in CI, `--semantic` runs a decoupled, zero-tool read-only Constitution Gatekeeper against the base-branch `ARCHITECTURE.md` Living Constitution and `docs/DECISIONS.md` ADRs, 5-point checklist, and diff, returning `PASS` (exit `0`), `VIOLATION [D-XX]` (exit `1`, emitting `--emit-remediation` JSON with a hard 1-retry cap), or `NEEDS-HUMAN` (exit `2`, protected-path escalation with no auto-retry) and updating or clearing a single sticky PR comment across verdicts (`D-30`, `D-55`).
 - `scripts/verify-pi-ui.py` provides WSL2/PC Playwright smoke tests for Pi web UIs, with an opt-in `--vision` flag for strict-JSON multimodal screenshot grading of blank renders, clipped text, and error banners (`D-38`).
 
 ### Layer 4 — Score (Quantitative Regression Detection)
@@ -154,30 +154,33 @@ Three independent gates enforce this boundary: `net-id-guard` and `D-03` plainte
 
 ## 5. Top 3 Hardware & Linux War Stories (Ratcheted ADRs)
 
-The real value of a declarative infrastructure repo is the scar tissue encoded in its invariants. Three concrete Pi 4B / NixOS failure modes permanently ratcheted in `ARCHITECTURE.md` and `scripts/check.sh`:
+The real value of a declarative infrastructure repo is the scar tissue encoded in its invariants. Three concrete Pi 4B / NixOS failure modes permanently ratcheted in `docs/DECISIONS.md` and `scripts/check.sh` / `tests/`:
 
 | ADR | Failure Mode | Root Cause | Permanent Fix & Mechanical Ratchet |
 | :--- | :--- | :--- | :--- |
-| **D-13** | **SSH PAM broke after reboot** (`unix_chkpwd` `execve` failed) | Early-boot `rtl9210-usb-reset.service` (`Before=local-fs-pre.target`) lacked `DefaultDependencies=false`, causing systemd to break a `sysinit.target` ordering cycle by deleting `suid-sgid-wrappers.service` | Set `unitConfig.DefaultDependencies = false;` on `rtl9210-usb-reset.service` and ratcheted it via `nix eval` in `scripts/check.sh` |
+| **D-13** | **SSH PAM broke after reboot** (`unix_chkpwd` `execve` failed) | Early-boot `rtl9210-usb-reset.service` (`Before=local-fs-pre.target`) lacked `DefaultDependencies=false`, causing systemd to break a `sysinit.target` ordering cycle by deleting `suid-sgid-wrappers.service` | Set `unitConfig.DefaultDependencies = false;` on `rtl9210-usb-reset.service` and ratcheted it via `scripts/nix-invariants.nix` + `tests/test_nix_eval_invariants.py` (run by `scripts/check.sh`) |
 | **D-10** | **Samba panicked on startup** (`Could not bind to any sockets`) | Samba 4.25 skips `POINTOPOINT` non-broadcast TUN interfaces (`tailscale0`) during interface enumeration when `bind interfaces only = yes` is set | Dropped `bind interfaces only = yes`; enforced tailnet-only access via `openFirewall = false`, `hosts allow = 100.64.0.0/10`, and explicit `tailscale0` TCP allowlist + `--netfilter-mode=nodivert` (`D-43`) |
 | **D-12** | **Supermemory refused to unlock on NixOS** (`Could not unlock local storage`) | `supermemory-server` derives its local store encryption key from `/etc/machine-id`, so NixOS's fresh host ID locked out the existing 13.1 MB SSD store | Mounted the SOPS-managed legacy Debian `machine-id` read-only into `supermemory.service` via `BindReadOnlyPaths`, unlocking the store non-destructively without altering host `/etc/machine-id` |
 
-Additional burn-in incidents (USB-NVMe autosuspend wedges in `D-16`, PGlite retry-storm bloat in `D-17`/`D-18`, and upstream `0700` permission resets in `D-20`) are documented in the complete `D-01..D-43` ledger in [ARCHITECTURE.md](ARCHITECTURE.md).
+Additional burn-in incidents (USB-NVMe autosuspend wedges in `D-16`, PGlite retry-storm bloat in `D-17`/`D-18`, and upstream `0700` permission resets in `D-20`) are documented in the complete `D-01`+ ledger in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## 6. Repository Map & Documentation
 
 ```text
 pi-nixos/
-├── flake.nix                  # Pins nixpkgs (nixos-26.11), sops-nix, hermes-agent + WSL2 devShell
+├── flake.nix                  # Pins nixpkgs (nixos-26.11), sops-nix, hermes-agent, app flakes + WSL2 devShell
 ├── .sops.yaml                 # age public keys (WSL2 operator + Pi ed25519 host key)
 ├── secrets/pi.yaml            # SOPS-encrypted Tier-1 secrets
-├── docs/assets/               # Conceptual architecture diagrams referenced by README.md
+├── docs/
+│   ├── DECISIONS.md           # Append-only monotonic ADR ledger (D-01+)
+│   └── assets/                # Conceptual architecture diagrams referenced by README.md
 ├── hosts/pi/configuration.nix # Pi 4B base OS, extlinux, /mnt/ssd, zramSwap, Samba, Tailscale, sops-nix
 ├── modules/
 │   ├── memory.nix             # Supermemory (:6767, nix-ld, user: aimem) + ai-mem/ ingest, publish & backup
-│   ├── hermes.nix             # Hermes Managed Mode, SOUL.md (41 lines), 4 active plugins, skills-core/mutable
+│   ├── hermes.nix             # Hermes Managed Mode, SOUL.md (42 lines), 4 active plugins, skills-core/mutable
 │   ├── watchdogs.nix          # api-spend-breaker ($7/$10 soft breaker), hermes-watchdog, snapshot, trace-eval
 │   ├── comms.nix              # Isolated WhatsApp (read-only), digest-board (draft-only), jobsearch, PhotoPrism
+│   ├── govee-lights.nix       # Govee H6008 app-flake wiring (:8900, Bluetooth, user: govee, D-56)
 │   └── wol.nix                # Read-only wake-pc --status & SOPS-managed WoL helper
 ├── skills-core/               # Immutable NixOS-managed core skills
 ├── scripts/
@@ -189,7 +192,7 @@ pi-nixos/
 │   └── wsl/                   # Root-owned hermes-runner ForceCommand dispatcher & setup script (D-41)
 ├── tests/                     # Unit/eval/hardening suites, 20 golden cases & Tier-2-safe baselines
 ├── OPERATIONS.md              # WSL2 deploy, rollback, SOPS, benchmark & live inspection runbook
-├── ARCHITECTURE.md            # Full topology & binding ADRs (D-01..D-43)
+├── ARCHITECTURE.md            # Living Constitution: topology, custody boundaries & keep/cut scope
 ├── AGENTS.md                  # Machine-facing rules & blast-radius guardrails for coding agents
 ├── SECURITY.md                # Tier-1/Tier-2 classification, hard vs. soft boundaries & reporting
 ├── CONTRIBUTING.md            # Solo & AI-agent PR-gated workflow
@@ -198,7 +201,8 @@ pi-nixos/
 
 ### Where to Go Next
 - **Deploy, rollback, edit SOPS secrets, or run benchmarks:** [OPERATIONS.md](OPERATIONS.md)
-- **Full ADR ledger (`D-01..D-43`) & keep/cut scope:** [ARCHITECTURE.md](ARCHITECTURE.md)
+- **Living Constitution, topology & keep/cut scope:** [ARCHITECTURE.md](ARCHITECTURE.md)
+- **Full append-only ADR ledger (`D-01`+):** [docs/DECISIONS.md](docs/DECISIONS.md)
 - **Strict coding-agent rules & bounce-back protocol:** [AGENTS.md](AGENTS.md)
 - **Security policy & reporting:** [SECURITY.md](SECURITY.md) | **Workflow:** [CONTRIBUTING.md](CONTRIBUTING.md) | **License:** [LICENSE](LICENSE) (MIT)
 

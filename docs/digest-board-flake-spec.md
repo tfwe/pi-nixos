@@ -1,5 +1,7 @@
 # digest-board App-Flake Spec (Phase 2, ADR D-54)
 
+> **Status:** Implemented and wired live in ADR D-58 (`docs/DECISIONS.md`, `flake.nix`, `modules/comms.nix`). Retained as the Phase 2 spec reference.
+
 Spec-only draft for Issue #34 (Milestone #2, Phase 2). This PR adds the spec
 document and parity fixtures only. The external repo `tfwe/digest-board`, the
 `flake.nix` input wiring, the `modules/comms.nix` cutover, and the
@@ -81,11 +83,11 @@ with ZERO hardware exemptions. `PrivateDevices = true` is strictly required
 
 - The legacy imperative `modules/comms.nix` unit does not yet set `OnFailure`;
   the extracted `nixosModules.default` closes this gap.
-- Parity is asserted by `assert_digest_board_service_parity` and
-  `DigestBoardFixtureParityTest` in `tests/test_nix_eval_invariants.py`
-  (fixture mode here; live composed-config assertion in the wiring PR).
+- Parity is asserted by `assert_digest_board_service_parity`,
+  `DigestBoardFixtureParityTest`, and `test_digest_board_live_module_parity`
+  in `tests/test_nix_eval_invariants.py`.
 
-## 6. Human handoff checklist (follow-up wiring PR)
+## 6. Human handoff checklist (completed in ADR D-58)
 
 1. Extract `/var/lib/comms/digest-board/` read-only from the Pi (as `carlo` /
    `comms` on WSL2) into `tfwe/digest-board` and prune unused `commsPython` deps.
@@ -99,7 +101,7 @@ with ZERO hardware exemptions. `PrivateDevices = true` is strictly required
    `tests/test_service_user_isolation.py` / `tests/test_nix_eval_invariants.py`
    to assert live `assert_digest_board_service_parity` against composed
    `nixosConfigurations.pi.config`.
-5. Record the new ADR in `ARCHITECTURE.md` and deploy from the WSL2 PC via
+5. Record the new ADR in `docs/DECISIONS.md` and deploy from the WSL2 PC via
    `nixos-rebuild test` then `nixos-rebuild switch`.
 
 ## 7. Rejected alternatives

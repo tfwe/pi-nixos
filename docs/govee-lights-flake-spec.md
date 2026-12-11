@@ -1,5 +1,7 @@
 # govee-lights App-Flake Spec (Phase 1, ADR D-54)
 
+> **Status:** Implemented and wired live in ADR D-56 (`docs/DECISIONS.md`, `flake.nix`, `modules/govee-lights.nix`). Retained as the Phase 1 spec reference.
+
 Standalone flake contract for extracting the Govee lights service into
 `tfwe/govee-lights`, aligned 1:1 with `docs/app-flake-contract.md` (ADR D-54).
 Phase 1 is spec-only: this PR adds the contract and parity fixtures; the
@@ -96,13 +98,14 @@ with these documented Bluetooth/D-Bus exceptions:
 | `RestrictAddressFamilies` | baseline | must allow `AF_BLUETOOTH`, `AF_UNIX`, `AF_INET` |
 | `PrivateNetwork` | baseline | `false` (LAN UDP 4001-4003 and system D-Bus need host network) |
 
-The fixture test `GoveeLightsFixtureParityTest` in
-`tests/test_nix_eval_invariants.py` validates this baseline: it passes with a
+The fixture test `GoveeLightsFixtureParityTest` and live eval test
+`test_govee_lights_live_module_parity` in `tests/test_nix_eval_invariants.py`
+validate this baseline: it passes with a
 dedicated user, `SupplementaryGroups` including `bluetooth`, and the sandbox
 settings above; it fails on `User=carlo`, a missing `bluetooth` group, or
 weakened `ProtectHome`, `ProtectSystem`, `NoNewPrivileges`, or `PrivateTmp`.
 
-## 8. Human handoff checklist (follow-up wiring PR)
+## 8. Human handoff checklist (completed in ADR D-56)
 
 1. Create the external `tfwe/govee-lights` repository (visibility TBD by owner).
 2. Add the flake input in `tfwe/pi-nixos` `flake.nix` with

@@ -3,8 +3,8 @@
 Spec-only draft for Issue #36 (Milestone #2, Phase 3). This PR adds the spec
 document and parity fixtures only. The external repo `tfwe/whatsapp-spike-listener`,
 the `flake.nix` input wiring, the `modules/comms.nix` cutover, the
-`modules/watchdogs.nix` update, and ADR D-66 (not yet recorded; it lands in the
-wiring PR) are human WSL2 steps in the follow-up wiring PR.
+`modules/watchdogs.nix` update, and the next sequential ADR in `docs/DECISIONS.md`
+(not yet recorded; it lands in the wiring PR) are human WSL2 steps in the follow-up wiring PR.
 Aligned 1:1 with `docs/app-flake-contract.md` (ADR D-54); mirrors the Phase 2
 `docs/digest-board-flake-spec.md` and `docs/jobsearch-serve-flake-spec.md`
 pattern.
@@ -120,7 +120,7 @@ PR B handoff (human WSL2 steps):
    `modules/comms.nix`, and move `whatsapp-spike-listener` out of
    `check_if_staged` into the active unit loop in `modules/watchdogs.nix`.
 3. Add the live parity test in `tests/test_nix_eval_invariants.py`, record
-   ADR D-66 in `ARCHITECTURE.md`, and deploy via `nixos-rebuild test` then
+   the next sequential ADR in `docs/DECISIONS.md`, and deploy via `nixos-rebuild test` then
    `nixos-rebuild switch`.
 
 ## 7. Rejected alternatives

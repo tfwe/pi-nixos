@@ -39,9 +39,9 @@ class TestDrAndBuildVerificationD47(unittest.TestCase):
 
     def test_triage_doc_and_adr_d47_present(self) -> None:
         triage = (REPO_ROOT / "tests" / "baselines" / "TRIAGE.md").read_text(encoding="utf-8")
-        arch = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+        decisions = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
         self.assertIn("qwen4-35b-a3b-gsq-rco-iq3_xxs.json", triage)
-        self.assertIn("| **D-47** |", arch)
+        self.assertIn("| **D-47** |", decisions)
 
     def test_review_diff_smoke_skips_cleanly_outside_git_repo(self) -> None:
         rd_mod = _load_module("test_review_diff_nongit_check", REPO_ROOT / "tests" / "test_review_diff.py")

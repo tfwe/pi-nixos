@@ -66,9 +66,10 @@ Every extracted service module must set, at minimum:
 | `OnFailure` | `[ "watchdog-alert@%n.service" ]` |
 
 The helper `assert_app_flake_service_sandbox_parity` in
-`tests/test_nix_eval_invariants.py` currently validates this baseline against
-fixtures only; it is wired to composed `nixosConfigurations.pi.config` evals
-when each app flake is imported (see section 6).
+`tests/test_nix_eval_invariants.py` validates this baseline against composed
+`nixosConfigurations.pi.config` evals for imported app flakes (`govee-lights`,
+`digest-board`, `jobsearch-serve`) and fixture baselines for unextracted apps
+(`whatsapp-spike-listener`; see section 6).
 
 ## 6. Invariant parity enforcement
 

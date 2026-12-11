@@ -10,7 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_NIX = REPO_ROOT / "hosts" / "pi" / "configuration.nix"
 COMMS_NIX = REPO_ROOT / "modules" / "comms.nix"
 HERMES_NIX = REPO_ROOT / "modules" / "hermes.nix"
-ARCHITECTURE_MD = REPO_ROOT / "ARCHITECTURE.md"
+DECISIONS_MD = REPO_ROOT / "docs" / "DECISIONS.md"
 
 
 def _strip_nix_comments(text: str) -> str:
@@ -64,8 +64,8 @@ class NetworkAndStorageHardeningTests(unittest.TestCase):
             )
 
     def test_adr_d43_recorded(self) -> None:
-        arch = ARCHITECTURE_MD.read_text(encoding="utf-8")
-        self.assertIn("| **D-43** |", arch)
+        decisions = DECISIONS_MD.read_text(encoding="utf-8")
+        self.assertIn("| **D-43** |", decisions)
 
 
 if __name__ == "__main__":
