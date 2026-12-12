@@ -325,6 +325,13 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
             assert required in wd_nix, f"modules/watchdogs.nix missing {required!r}"
         for retired in ("claude-opus-5-5-medium", "openai-main/gpt-6-luna"):
             assert retired not in wd_nix
+        alert_block = wd_nix.split('watchdogAlert = pkgs.writeShellScriptBin "watchdog-alert"', 1)[1].split(
+            "\nin\n", 1
+        )[0]
+        assert "--config -" in alert_block
+        assert "https://api.telegram.org/bot''${TELEGRAM_BOT_TOKEN}/sendMessage" not in wd_nix
+        assert not re.search(r"systemctl show[^\n]*-p [^\n]*-p [^\n]*--value", wd_nix)
+        assert "IFS= read -r _ _ _ _ p _" not in wd_nix
 
         comms_nix = (REPO_ROOT / "modules/comms.nix").read_text(encoding="utf-8")
         assert "commsSandboxBase" in comms_nix

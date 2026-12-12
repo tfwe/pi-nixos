@@ -327,6 +327,11 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert cfg["ssdAutoFormat"] is False
         assert "nofail" in cfg["ssdOptions"]
         assert cfg["rtlDefaultDeps"] is False
+        assert cfg["rtlRestartIfChanged"] is False
+        assert cfg["rtlConditionPathIsMountPoint"] == "!/mnt/ssd"
+        assert "mountpoint -q /mnt/ssd" in cfg["rtlScript"]
+        assert cfg["oomd"]["enable"] is True
+        assert cfg["oomd"]["enableSystemSlice"] is True
         assert "usb-storage.quirks=0bda:9210:u" in cfg["kernelParams"]
 
         udev = cfg["udevExtraRules"]
@@ -339,10 +344,12 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert cfg["sambaOpenFirewall"] is False
         assert cfg["sambaGlobal"].get("bind interfaces only") != "yes"
         assert "100.64.0.0/10" in str(cfg["sambaGlobal"].get("hosts allow", ""))
+        assert cfg["sambaGlobal"].get("hosts deny") == "ALL"
+        assert any("mountpoint -q /mnt/ssd" in str(cmd) for cmd in cfg["sambaSmbdExecStartPre"])
 
         assert "tailscale0" not in cfg["firewallTrusted"]
-        for port in (445, 2342, 8770, 8900, 9119, 9130):
-            assert port in cfg["tailscalePorts"], f"port {port} missing from tailscale0"
+        assert cfg["lanTCPPorts"] == [22]
+        assert sorted(cfg["tailscalePorts"]) == [445, 2342, 8770, 8900, 9119, 9130]
         assert "--netfilter-mode=nodivert" in cfg["tailscaleFlags"]
 
     def test_system_packages_cli_and_no_browsers(self) -> None:
@@ -387,6 +394,9 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert sops["localLlmStatusEnv"]["mode"] == "0440"
         assert sops["wakePcEnv"]["group"] == "hermes"
         assert sops["wakePcEnv"]["mode"] == "0440"
+        assert sops["hermesSshKnownHostsMode"] == "0400"
+        assert "8900" in self.cfg["hostManifestText"]
+        assert "govee-lights" in self.cfg["hostManifestText"]
 
         hc = sops["hermesConfigYaml"]
         for required in (
@@ -421,6 +431,38 @@ class NixEvalInvariantsTest(unittest.TestCase):
         sm = self.cfg["supermemory"]
         assert sm["timeoutStop"] == 60
         assert any(":/etc/machine-id" in p for p in sm["bindReadOnlyPaths"])
+        assert sm["memoryHigh"] == "1200M"
+        assert sm["memoryMax"] == "1600M"
+        assert sm["memorySwapMax"] == "1G"
+        assert sm["oomPolicy"] == "stop"
+        assert sm["managedOOMMemoryPressure"] == "kill"
+        assert sm["managedOOMMemoryPressureLimit"] == "75%"
+        assert any("mountpoint -q /mnt/ssd" in str(cmd) for cmd in sm["execStartPre"])
+        assert "watchdog-alert@%n.service" in sm["onFailure"]
+
+        aimem = self.cfg["aimemServices"]
+        assert set(aimem.keys()) == {
+            "supermemory",
+            "ai-mem-ingest",
+            "ai-mem-publish",
+            "supermemory-backup",
+            "skills-mutable-drive-sync",
+            "pi-nixos-drive-sync",
+        }
+        for unit, svc in aimem.items():
+            assert "watchdog-alert@%n.service" in svc["onFailure"], f"{unit} missing OnFailure"
+            assert svc["umask"] == "0027", f"{unit} UMask={svc['umask']!r}"
+            for flag in (
+                "protectKernelLogs",
+                "protectClock",
+                "protectHostname",
+                "restrictNamespaces",
+                "restrictRealtime",
+            ):
+                assert svc[flag] is True, f"{unit} {flag} must be true"
+            assert svc["capabilityBoundingSet"] == "", f"{unit} CapabilityBoundingSet must be empty"
+            assert svc["ambientCapabilities"] == "", f"{unit} AmbientCapabilities must be empty"
+            assert svc["systemCallArchitectures"] == "native", f"{unit} SystemCallArchitectures"
 
         bk_env = self.cfg["supermemoryBackupEnv"]
         assert any("SUPERMEMORY_BACKUP_SOPS_YAML=" in str(e) for e in bk_env)
@@ -503,6 +545,41 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert "timers.target" in te["timerWantedBy"]
         assert te["timerUnit"] == "hermes-trace-eval.service"
 
+        wa = wd["watchdogAlert"]
+        assert (wa["user"], wa["group"], wa["umask"]) == ("hermes", "hermes", "0027")
+        assert any(c.startswith("telegram_chat_id:") for c in wa["creds"])
+        assert wa["protectSystem"] == "strict"
+        for flag in (
+            "noNewPrivileges",
+            "protectHome",
+            "privateTmp",
+            "privateDevices",
+            "protectKernelTunables",
+            "protectKernelModules",
+            "protectControlGroups",
+            "protectKernelLogs",
+            "protectClock",
+            "protectHostname",
+            "lockPersonality",
+            "restrictSUIDSGID",
+            "restrictNamespaces",
+            "restrictRealtime",
+        ):
+            assert wa[flag] is True, f"watchdog-alert@ {flag} must be true"
+        assert wa["capabilityBoundingSet"] == ""
+        assert wa["ambientCapabilities"] == ""
+        assert wa["systemCallArchitectures"] == "native"
+        assert "watchdog-alert" in wa["execStart"]
+
+        hw = wd["hermesWatchdog"]
+        assert hw["noNewPrivileges"] is True
+        assert hw["protectSystem"] == "strict"
+        assert hw["protectHome"] is True
+        assert hw["privateTmp"] is True
+        assert "govee-lights" in hw["script"]
+        assert ":8900/" in hw["script"]
+        assert "Result" in hw["script"]
+
     def test_comms_sandboxing_read_only_locks_and_photoprism(self) -> None:
         comms = self.cfg["commsSandbox"]
         for unit, rw in COMMS_SANDBOX_RW_PATHS.items():
@@ -571,7 +648,32 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert pp["dynamicUser"] is False
         assert pp["hostEnv"] is None
         assert any("photoprism.env" in str(p) for p in pp["envFiles"])
+        assert "mnt-ssd.mount" in pp["after"]
         assert "tailscaled.service" in pp["after"]
+        assert "watchdog-alert@%n.service" in pp["onFailure"]
+        assert pp["protectSystem"] == "strict"
+        for flag in (
+            "noNewPrivileges",
+            "protectHome",
+            "privateTmp",
+            "privateDevices",
+            "protectKernelTunables",
+            "protectKernelModules",
+            "protectControlGroups",
+            "protectKernelLogs",
+            "protectClock",
+            "protectHostname",
+            "lockPersonality",
+            "restrictSUIDSGID",
+            "restrictNamespaces",
+            "restrictRealtime",
+        ):
+            assert pp[flag] is True, f"photoprism {flag} must be true"
+        assert pp["capabilityBoundingSet"] == ""
+        assert pp["ambientCapabilities"] == ""
+        assert pp["systemCallArchitectures"] == "native"
+        for rw in ("/mnt/ssd/photos", "/mnt/ssd/photoprism-storage"):
+            assert rw in pp["readWritePaths"]
 
     def test_govee_lights_live_module_parity(self) -> None:
         cfg = self.cfg
