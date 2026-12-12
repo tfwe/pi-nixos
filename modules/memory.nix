@@ -246,7 +246,7 @@ in
     documentation = [ "https://supermemory.ai/docs/self-hosting/configuration" ];
     after = [ "network-online.target" "mnt-ssd.mount" ];
     wants = [ "network-online.target" ];
-    wantedBy = [ "multi-user.target" ];
+    wantedBy = [ "multi-user.target" "mnt-ssd.mount" ];
     unitConfig = {
       StartLimitIntervalSec = 300;
       StartLimitBurst = 5;

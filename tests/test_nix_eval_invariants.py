@@ -346,6 +346,8 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert "100.64.0.0/10" in str(cfg["sambaGlobal"].get("hosts allow", ""))
         assert cfg["sambaGlobal"].get("hosts deny") == "ALL"
         assert any("mountpoint -q /mnt/ssd" in str(cmd) for cmd in cfg["sambaSmbdExecStartPre"])
+        assert "mnt-ssd.mount" in cfg["sambaSmbdWantedBy"]
+        assert "mnt-ssd.mount" in cfg["sambaSmbdPartOf"]
 
         assert "tailscale0" not in cfg["firewallTrusted"]
         assert cfg["lanTCPPorts"] == [22]
@@ -439,6 +441,8 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert sm["managedOOMMemoryPressureLimit"] == "75%"
         assert any("mountpoint -q /mnt/ssd" in str(cmd) for cmd in sm["execStartPre"])
         assert "watchdog-alert@%n.service" in sm["onFailure"]
+        assert "mnt-ssd.mount" in sm["wantedBy"]
+        assert "multi-user.target" in sm["wantedBy"]
 
         aimem = self.cfg["aimemServices"]
         assert set(aimem.keys()) == {
@@ -650,6 +654,8 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert any("photoprism.env" in str(p) for p in pp["envFiles"])
         assert "mnt-ssd.mount" in pp["after"]
         assert "tailscaled.service" in pp["after"]
+        assert "mnt-ssd.mount" in pp["wantedBy"]
+        assert "multi-user.target" in pp["wantedBy"]
         assert "watchdog-alert@%n.service" in pp["onFailure"]
         assert pp["protectSystem"] == "strict"
         for flag in (
