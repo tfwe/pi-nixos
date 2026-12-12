@@ -47,6 +47,7 @@ EXPECTED_SERVICE_USERS: dict[str, str] = {
     "hermes-state-snapshot": "hermes",
     "api-spend-breaker": "hermes",
     "hermes-trace-eval": "hermes",
+    "staged-coder-watcher": "hermes",
     "whatsapp-spike-listener": "comms",
     "digest-board": "comms",
     "jobsearch-serve": "jobsearch",
@@ -593,6 +594,44 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert "govee-lights" in hw["script"]
         assert ":8900/" in hw["script"]
         assert "Result" in hw["script"]
+
+        scw = wd["stagedCoderWatcher"]
+        assert (scw["user"], scw["group"], scw["umask"]) == ("hermes", "hermes", "0027")
+        assert scw["timeoutStartSec"] == "90s"
+        assert scw["memoryMax"] == "64M"
+        assert scw["cpuQuota"] == "20%"
+        assert "watchdog-alert@%n.service" in scw["onFailure"]
+        assert len(scw["envFiles"]) >= 1
+        assert any(c.startswith("telegram_chat_id:") for c in scw["creds"])
+        assert scw["readWritePaths"] == ["/var/lib/hermes/state"]
+        assert scw["protectSystem"] == "strict"
+        for flag in (
+            "noNewPrivileges",
+            "protectHome",
+            "privateTmp",
+            "privateDevices",
+            "protectKernelTunables",
+            "protectKernelModules",
+            "protectControlGroups",
+            "protectKernelLogs",
+            "protectClock",
+            "protectHostname",
+            "lockPersonality",
+            "restrictSUIDSGID",
+            "restrictNamespaces",
+            "restrictRealtime",
+        ):
+            assert scw[flag] is True, f"staged-coder-watcher {flag} must be true"
+        assert scw["capabilityBoundingSet"] == ""
+        assert scw["ambientCapabilities"] == ""
+        assert scw["systemCallArchitectures"] == "native"
+        assert "staged-coder-watcher" in scw["execStart"]
+        assert "--wsl-run /run/current-system/sw/bin/wsl-run" in scw["execStart"]
+        assert "timers.target" in scw["timerWantedBy"]
+        assert scw["timerUnit"] == "staged-coder-watcher.service"
+        assert scw["timerOnBootSec"] == "2min"
+        assert scw["timerOnUnitActiveSec"] == "2min"
+        assert scw["timerPersistent"] is False
 
     def test_comms_sandboxing_read_only_locks_and_photoprism(self) -> None:
         comms = self.cfg["commsSandbox"]

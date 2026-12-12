@@ -53,6 +53,7 @@ TIMERS = (
     ("hermes-state-snapshot", 45000),
     ("skills-mutable-drive-sync", 45000),
     ("hermes-trace-eval", 176400),
+    ("staged-coder-watcher", 600),
 )
 
 

@@ -19,6 +19,7 @@ let
     "hermes-state-snapshot"
     "api-spend-breaker"
     "hermes-trace-eval"
+    "staged-coder-watcher"
     "whatsapp-spike-listener"
     "digest-board"
     "jobsearch-serve"
@@ -247,6 +248,42 @@ in
       protectSystem = cfg.systemd.services.hermes-watchdog.serviceConfig.ProtectSystem or null;
       protectHome = cfg.systemd.services.hermes-watchdog.serviceConfig.ProtectHome or false;
       privateTmp = cfg.systemd.services.hermes-watchdog.serviceConfig.PrivateTmp or false;
+    };
+    stagedCoderWatcher = {
+      user = cfg.systemd.services.staged-coder-watcher.serviceConfig.User or null;
+      group = cfg.systemd.services.staged-coder-watcher.serviceConfig.Group or null;
+      umask = cfg.systemd.services.staged-coder-watcher.serviceConfig.UMask or null;
+      timeoutStartSec = cfg.systemd.services.staged-coder-watcher.serviceConfig.TimeoutStartSec or null;
+      memoryMax = cfg.systemd.services.staged-coder-watcher.serviceConfig.MemoryMax or null;
+      cpuQuota = cfg.systemd.services.staged-coder-watcher.serviceConfig.CPUQuota or null;
+      onFailure = cfg.systemd.services.staged-coder-watcher.unitConfig.OnFailure or [ ];
+      envFiles = cfg.systemd.services.staged-coder-watcher.serviceConfig.EnvironmentFile or [ ];
+      creds = cfg.systemd.services.staged-coder-watcher.serviceConfig.LoadCredential or [ ];
+      readWritePaths = cfg.systemd.services.staged-coder-watcher.serviceConfig.ReadWritePaths or [ ];
+      noNewPrivileges = cfg.systemd.services.staged-coder-watcher.serviceConfig.NoNewPrivileges or false;
+      protectSystem = cfg.systemd.services.staged-coder-watcher.serviceConfig.ProtectSystem or null;
+      protectHome = cfg.systemd.services.staged-coder-watcher.serviceConfig.ProtectHome or false;
+      privateTmp = cfg.systemd.services.staged-coder-watcher.serviceConfig.PrivateTmp or false;
+      privateDevices = cfg.systemd.services.staged-coder-watcher.serviceConfig.PrivateDevices or false;
+      protectKernelTunables = cfg.systemd.services.staged-coder-watcher.serviceConfig.ProtectKernelTunables or false;
+      protectKernelModules = cfg.systemd.services.staged-coder-watcher.serviceConfig.ProtectKernelModules or false;
+      protectControlGroups = cfg.systemd.services.staged-coder-watcher.serviceConfig.ProtectControlGroups or false;
+      protectKernelLogs = cfg.systemd.services.staged-coder-watcher.serviceConfig.ProtectKernelLogs or false;
+      protectClock = cfg.systemd.services.staged-coder-watcher.serviceConfig.ProtectClock or false;
+      protectHostname = cfg.systemd.services.staged-coder-watcher.serviceConfig.ProtectHostname or false;
+      lockPersonality = cfg.systemd.services.staged-coder-watcher.serviceConfig.LockPersonality or false;
+      restrictSUIDSGID = cfg.systemd.services.staged-coder-watcher.serviceConfig.RestrictSUIDSGID or false;
+      restrictNamespaces = cfg.systemd.services.staged-coder-watcher.serviceConfig.RestrictNamespaces or false;
+      restrictRealtime = cfg.systemd.services.staged-coder-watcher.serviceConfig.RestrictRealtime or false;
+      capabilityBoundingSet = cfg.systemd.services.staged-coder-watcher.serviceConfig.CapabilityBoundingSet or null;
+      ambientCapabilities = cfg.systemd.services.staged-coder-watcher.serviceConfig.AmbientCapabilities or null;
+      systemCallArchitectures = cfg.systemd.services.staged-coder-watcher.serviceConfig.SystemCallArchitectures or null;
+      execStart = cfg.systemd.services.staged-coder-watcher.serviceConfig.ExecStart or "";
+      timerWantedBy = cfg.systemd.timers.staged-coder-watcher.wantedBy or [ ];
+      timerUnit = cfg.systemd.timers.staged-coder-watcher.timerConfig.Unit or null;
+      timerOnBootSec = cfg.systemd.timers.staged-coder-watcher.timerConfig.OnBootSec or null;
+      timerOnUnitActiveSec = cfg.systemd.timers.staged-coder-watcher.timerConfig.OnUnitActiveSec or null;
+      timerPersistent = cfg.systemd.timers.staged-coder-watcher.timerConfig.Persistent or null;
     };
   };
 
