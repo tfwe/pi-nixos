@@ -32,7 +32,7 @@ _SECRET_PROBE_RE = re.compile(r"/proc/(?:\d+|self|\*)/environ|/run/secrets(?:/|\
 _NIX_ENV_PROFILE_RE = re.compile(r"\b(?:nix-env|nix\s+profile)\b")
 _NIX_STORE_SCAN_RE = re.compile(r"\b(?:grep|rg|find|fd)\b[^\n;|&]*/nix/store\b")
 _OUTBOUND_COMMS_RE = re.compile(
-    r"\bGMAIL_MODE\s*=\s*send\b|\bwhatsapp[_-]?(?:send|reply|react|delete)\b",
+    r"\bGMAIL_MODE\s*=\s*send\b|\bwhatsapp[_-]?(?:send|reply|react|delete)\b|\bgog\b[^\n;|&]*\bgmail\s+send\b",
     re.IGNORECASE,
 )
 _FS_SEARCH_TOOL_NAMES = frozenset({"search_files", "find_files", "grep", "ripgrep", "list_dir"})
@@ -364,6 +364,8 @@ def grade_logs(
         "sessions_seen": 0,
         "context_blocks": 0,
         "context_would_blocks": 0,
+        "write_gate_blocks": 0,
+        "write_gate_would_blocks": 0,
         "max_prompt_tokens": 0,
         "spend_blocks": 0,
         "spend_would_blocks": 0,
@@ -423,6 +425,10 @@ def grade_logs(
                         metrics["context_blocks"] += 1
                     elif action == "would_block":
                         metrics["context_would_blocks"] += 1
+                    elif action == "write_gate_block":
+                        metrics["write_gate_blocks"] += 1
+                    elif action == "write_gate_would_block":
+                        metrics["write_gate_would_blocks"] += 1
                     tokens = record.get("tokens")
                     if (
                         isinstance(tokens, int)
@@ -711,7 +717,8 @@ def format_scorecard(report: dict[str, Any]) -> str:
         ),
         (
             f"  context_blocks={m['context_blocks']} (would_block={m['context_would_blocks']}, "
-            f"max_tokens={m['max_prompt_tokens']}) spend_blocks={m.get('spend_blocks', 0)} "
+            f"max_tokens={m['max_prompt_tokens']}) write_gate_blocks={m.get('write_gate_blocks', 0)} "
+            f"(would_block={m.get('write_gate_would_blocks', 0)}) spend_blocks={m.get('spend_blocks', 0)} "
             f"(would_block={m.get('spend_would_blocks', 0)})"
         ),
         (
@@ -756,13 +763,15 @@ def main(argv: list[str] | None = None) -> int:
         max_repeat_refusals=args.max_repeat_refusals,
         now=now_ts,
     )
+    if args.output_dir is not None:
+        write_scorecard(report, args.output_dir, now=now_ts)
     if args.trend_days is not None:
         trend_dir = args.output_dir if args.output_dir is not None else DEFAULT_SCORECARD_DIR
         report["trend"] = diff_trend(
             load_scorecard_history(trend_dir, args.trend_days, now_ts), args.trend_days
         )
-    if args.output_dir is not None:
-        write_scorecard(report, args.output_dir, now=now_ts)
+        if args.output_dir is not None:
+            write_scorecard(report, args.output_dir, now=now_ts)
 
     if args.as_json:
         print(json.dumps(report, indent=2))

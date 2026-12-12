@@ -4,7 +4,9 @@ Canonical contract for extracting `tfwe/*` Pi services into standalone app
 flakes: `digest-board`, `jobsearch-serve`, `whatsapp-spike-listener`, and
 `govee-lights`. `tests/test_structural_invariants.py` checks that this contract doc exists and
 contains the required clauses; `tests/test_nix_eval_invariants.py` validates
-the sandbox-parity fixture baseline.
+composed `nixosConfigurations.pi.config` evals for imported app flakes
+(`govee-lights`, `digest-board`, `jobsearch-serve`) plus fixture baselines
+for unextracted apps (`whatsapp-spike-listener`).
 
 ## 1. Required flake outputs
 

@@ -10,6 +10,11 @@ under both ``pytest`` and ``python3 -m unittest discover``.
 
 from __future__ import annotations
 
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -143,6 +148,220 @@ class DecisionsAdrTests(unittest.TestCase):
 
     def test_d70_row_present(self):
         self.assertIn("| **D-70** |", DECISIONS)
+
+
+def _unescape_nix_shell(snippet: str) -> str:
+    """Convert Nix indented shell string into runnable bash with PATH-resolved tools."""
+    out = snippet.replace("''${", "${")
+    return re.sub(r"\$\{pkgs\.[^}]+\}/bin/", "", out)
+
+
+def _extract_watchdog_alert_script(chat_id_sops_path: Path) -> str:
+    raw = _ALERT_BODY.strip()
+    if raw.startswith("''"):
+        raw = raw[2:]
+    if raw.endswith(";"):
+        raw = raw[:-1]
+    if raw.rstrip().endswith("''"):
+        raw = raw.rstrip()[:-2]
+    script = _unescape_nix_shell(raw)
+    return script.replace("${config.sops.secrets.telegram_chat_id.path}", str(chat_id_sops_path))
+
+
+def _extract_hermes_watchdog_fn(fn_name: str) -> str:
+    pattern = re.compile(rf"^[ \t]*({re.escape(fn_name)}\(\) \{{.*?^[ \t]*\}})", re.MULTILINE | re.DOTALL)
+    match = pattern.search(WATCHDOGS)
+    if match is None:
+        raise AssertionError(f"Function {fn_name} not found in modules/watchdogs.nix")
+    return _unescape_nix_shell(match.group(1))
+
+
+class WatchdogBehavioralTests(unittest.TestCase):
+    """Hermetic stubbed-PATH behavioral tests for modules/watchdogs.nix shell functions."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_dir = Path(self._tmp.name)
+        self.stub_bin = self.tmp_dir / "bin"
+        self.stub_bin.mkdir(parents=True)
+        self.bash_bin = shutil.which("bash") or "/bin/bash"
+        self.base_env = {"PATH": f"{self.stub_bin}:/usr/bin:/bin", "LC_ALL": "C"}
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _write_stub(self, name: str, body: str) -> Path:
+        path = self.stub_bin / name
+        path.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + body + "\n", encoding="utf-8", newline="\n")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        return path
+
+    def _run_bash(self, script: str, *args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        env = dict(self.base_env)
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(  # noqa: S603
+            [self.bash_bin, "-euo", "pipefail", "-c", script, "watchdog-test", *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_watchdog_alert_missing_credentials_and_valid_notification(self) -> None:
+        wall_log = self.tmp_dir / "wall.log"
+        curl_log = self.tmp_dir / "curl.log"
+        sops_chat = self.tmp_dir / "sops_chat_id"
+        self._write_stub("wall", f'printf "%s\n" "$*" >> "{wall_log}"')
+        self._write_stub("uname", 'echo "pi-test"')
+        self._write_stub("journalctl", 'echo "Dec 12 boom line"')
+        self._write_stub(
+            "curl",
+            f'{{\n  cat\n  printf "ARGS:%s\n" "$*"\n}} > "{curl_log}"',
+        )
+
+        alert_script = _extract_watchdog_alert_script(sops_chat)
+
+        res_missing = self._run_bash(alert_script, "supermemory.service")
+        self.assertEqual(res_missing.returncode, 1)
+        self.assertIn("cannot notify Telegram for supermemory.service", res_missing.stderr)
+        self.assertIn("supermemory.service failed", wall_log.read_text(encoding="utf-8"))
+
+        creds_dir = self.tmp_dir / "creds"
+        creds_dir.mkdir()
+        (creds_dir / "telegram_chat_id").write_text(" 998877 \n", encoding="utf-8")
+        res_creds = self._run_bash(
+            alert_script,
+            "hermes-gateway.service",
+            extra_env={"TELEGRAM_BOT_TOKEN": "bot-tok-123", "CREDENTIALS_DIRECTORY": str(creds_dir)},
+        )
+        self.assertEqual(res_creds.returncode, 0, res_creds.stderr)
+        curl_out = curl_log.read_text(encoding="utf-8")
+        self.assertIn("https://api.telegram.org/botbot-tok-123/sendMessage", curl_out)
+        self.assertIn("chat_id=998877", curl_out)
+        self.assertIn("hermes-gateway.service failed", curl_out)
+        self.assertIn("Dec 12 boom line", curl_out)
+
+        sops_chat.write_text("554433\n", encoding="utf-8")
+        res_sops = self._run_bash(
+            alert_script,
+            "digest-board.service",
+            extra_env={"TELEGRAM_BOT_TOKEN": "bot-tok-456"},
+        )
+        self.assertEqual(res_sops.returncode, 0, res_sops.stderr)
+        self.assertIn("chat_id=554433", curl_log.read_text(encoding="utf-8"))
+
+    def test_check_http_health_codes_and_failures(self) -> None:
+        fn_src = _extract_hermes_watchdog_fn("check_http_health")
+        self._write_stub(
+            "curl",
+            'url="${*: -1}"\n'
+            'case "$url" in\n'
+            '  *ok200*) printf "200" ;;\n'
+            '  *auth401*) printf "401" ;;\n'
+            '  *err502*) printf "502" ;;\n'
+            '  *down*) exit 7 ;;\n'
+            'esac',
+        )
+
+        for label, url, expected_rc in (
+            ("ok", "http://example.invalid/ok200", 0),
+            ("auth", "http://example.invalid/auth401", 0),
+            ("bad_gw", "http://example.invalid/err502", 1),
+            ("conn_refused", "http://example.invalid/down", 1),
+        ):
+            script = f'FAILED=0\n{fn_src}\ncheck_http_health "{label}" "{url}"\nexit "$FAILED"'
+            res = self._run_bash(script)
+            self.assertEqual(res.returncode, expected_rc, f"{label}: {res.stderr}")
+            if expected_rc == 1:
+                self.assertIn(f"WATCHDOG FAIL: {label} HTTP probe", res.stderr)
+
+    def test_check_timer_liveness_states(self) -> None:
+        fn_src = _extract_hermes_watchdog_fn("check_timer_liveness")
+        self._write_stub(
+            "date",
+            'if [ "${1:-}" = "-d" ]; then\n'
+            '  case "${2:-}" in\n'
+            '    fresh) echo 1000 ;;\n'
+            '    stale) echo 100 ;;\n'
+            '    *) exit 1 ;;\n'
+            '  esac\n'
+            'else\n'
+            '  echo 1500\n'
+            'fi',
+        )
+        self._write_stub(
+            "systemctl",
+            'unit="$2"; prop="$4"\n'
+            'case "${unit}:${prop}" in\n'
+            '  missing.timer:LoadState) echo "not-found" ;;\n'
+            '  *.timer:LoadState) echo "loaded" ;;\n'
+            '  healthy.timer:LastTriggerUSec) echo "fresh" ;;\n'
+            '  healthy.service:Result) echo "success" ;;\n'
+            '  healthy.service:ActiveState) echo "inactive" ;;\n'
+            '  healthy.service:ExecMainStartTimestamp) echo "fresh" ;;\n'
+            '  stale.timer:LastTriggerUSec) echo "stale" ;;\n'
+            '  stale.service:Result) echo "success" ;;\n'
+            '  stale.service:ActiveState) echo "inactive" ;;\n'
+            '  stale.service:ExecMainStartTimestamp) echo "fresh" ;;\n'
+            '  fallback_ok.timer:LastTriggerUSec) echo "n/a" ;;\n'
+            '  fallback_ok.timer:ActiveEnterTimestamp) echo "fresh" ;;\n'
+            '  fallback_ok.service:Result) echo "success" ;;\n'
+            '  fallback_ok.service:ActiveState) echo "inactive" ;;\n'
+            '  fallback_ok.service:ExecMainStartTimestamp) echo "fresh" ;;\n'
+            '  no_ts.timer:LastTriggerUSec) echo "n/a" ;;\n'
+            '  no_ts.timer:ActiveEnterTimestamp) echo "n/a" ;;\n'
+            '  svc_fail.timer:LastTriggerUSec) echo "fresh" ;;\n'
+            '  svc_fail.service:Result) echo "exit-code" ;;\n'
+            '  svc_fail.service:ActiveState) echo "failed" ;;\n'
+            '  svc_fail.service:ExecMainStartTimestamp) echo "fresh" ;;\n'
+            '  activating.timer:LastTriggerUSec) echo "fresh" ;;\n'
+            '  activating.service:Result) echo "exit-code" ;;\n'
+            '  activating.service:ActiveState) echo "activating" ;;\n'
+            '  activating.service:ExecMainStartTimestamp) echo "fresh" ;;\n'
+            'esac',
+        )
+
+        cases = (
+            ("missing", 600, 0, ""),
+            ("healthy", 600, 0, ""),
+            ("stale", 600, 1, "last triggered 1400s ago (max 600s)"),
+            ("fallback_ok", 600, 0, ""),
+            ("no_ts", 600, 1, "has no LastTriggerUSec or ActiveEnterTimestamp"),
+            ("svc_fail", 600, 1, "svc_fail.service last Result=exit-code"),
+            ("activating", 600, 0, ""),
+        )
+        for unit, max_age, expected_rc, err_sub in cases:
+            script = f'FAILED=0\n{fn_src}\ncheck_timer_liveness "{unit}" {max_age}\nexit "$FAILED"'
+            res = self._run_bash(script)
+            self.assertEqual(res.returncode, expected_rc, f"{unit}: {res.stderr}")
+            if err_sub:
+                self.assertIn(err_sub, res.stderr)
+
+    def test_check_disk_headroom_thresholds(self) -> None:
+        fn_src = _extract_hermes_watchdog_fn("check_disk_headroom")
+        self._write_stub(
+            "df",
+            'mp="${*: -1}"\n'
+            'case "$mp" in\n'
+            '  /ok85) printf "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 100 85 15 85%% /ok85\n" ;;\n'
+            '  /ok90) printf "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 100 90 10 90%% /ok90\n" ;;\n'
+            '  /full91) printf "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/nvme 100 91 9 91%% /full91\n" ;;\n'
+            '  *) printf "garbage-output\n" ;;\n'
+            'esac',
+        )
+
+        for mp, expected_rc, err_sub in (
+            ("/ok85", 0, ""),
+            ("/ok90", 0, ""),
+            ("/full91", 1, "/full91 disk usage at 91% (max 90%)"),
+            ("/bad", 1, "unable to read disk usage for /bad"),
+        ):
+            script = f'FAILED=0\n{fn_src}\ncheck_disk_headroom "{mp}"\nexit "$FAILED"'
+            res = self._run_bash(script)
+            self.assertEqual(res.returncode, expected_rc, f"{mp}: {res.stderr}")
+            if err_sub:
+                self.assertIn(err_sub, res.stderr)
 
 
 if __name__ == "__main__":

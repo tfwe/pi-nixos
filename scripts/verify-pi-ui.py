@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """WSL2/PC-only headless-browser smoke and screenshot verification for Pi web UIs.
 
-Targets hermes-dashboard, digest-board, jobsearch-serve, and photoprism over
+Targets hermes-dashboard, digest-board, jobsearch-serve, govee-lights, and photoprism over
 Tailscale using runtime environment variables (never hardcoded IPs, *.ts.net
 hostnames, or credentials).
 """
@@ -12,6 +12,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -52,6 +53,13 @@ APP_SPECS: tuple[AppSpec, ...] = (
         default_port=9130,
         port_env="PI_UI_DIGEST_BOARD_PORT",
         landmark_selectors=("main", '[role="main"]', "header", "h1", ".board", "#app"),
+    ),
+    AppSpec(
+        name="govee-lights",
+        url_env="PI_UI_GOVEE_LIGHTS_URL",
+        default_port=8900,
+        port_env="PI_UI_GOVEE_LIGHTS_PORT",
+        landmark_selectors=("main", '[role="main"]', "header", "h1", "#app", "button"),
     ),
     AppSpec(
         name="jobsearch-serve",
@@ -314,6 +322,14 @@ def _default_browser_runner(
 
 RunnerFn = Callable[[Sequence[ResolvedTarget], Path, str, int, str], list[AppCheckResult]]
 
+_CODE_FENCE_RE = re.compile(r"^```(?:[a-zA-Z0-9_-]+)?\s*\n?(.*?)\n?```$", re.DOTALL)
+
+
+def _strip_markdown_fence(text: str) -> str:
+    stripped = text.strip()
+    match = _CODE_FENCE_RE.match(stripped)
+    return match.group(1).strip() if match else stripped
+
 def _call_vision_grader(
     screenshot_path: Path,
     app_name: str,
@@ -382,6 +398,8 @@ def _call_vision_grader(
     try:
         data = json.loads(body)
         content_text = data["choices"][0]["message"]["content"]
+        if isinstance(content_text, str):
+            content_text = _strip_markdown_fence(content_text)
         verdict_data = json.loads(content_text)
         verdict = str(verdict_data.get("verdict", "FAIL")).upper()
         summary = str(verdict_data.get("summary", ""))
@@ -464,6 +482,7 @@ def run_verification(
         api_key = (env if env is not None else os.environ).get(VISION_API_KEY_ENV, "").strip()
         if not api_key:
             vision_verdicts = [{"error": f"Missing {VISION_API_KEY_ENV} env var"}]
+            passed = False
         else:
             for v in _run_vision_grading(results, vision_base_url, vision_model, api_key):
                 vision_verdicts.append(asdict(v))
@@ -503,7 +522,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--app",
         action="append",
         dest="apps",
-        help="App(s) to check (repeatable or comma-separated; default: all 4 Pi web UIs).",
+        help=f"App(s) to check (repeatable or comma-separated; default: all {len(APP_SPECS)} Pi web UIs).",
     )
     parser.add_argument(
         "--output-dir",

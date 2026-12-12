@@ -36,14 +36,18 @@ class ServiceUserIsolationTests(unittest.TestCase):
         self.assertIn("ProtectHome = true;", text)
 
     def test_d06_and_d12_invariants_preserved(self) -> None:
-        comms = COMMS_NIX.read_text(encoding="utf-8")
+        comms_raw = COMMS_NIX.read_text(encoding="utf-8")
+        comms = "\n".join(line for line in comms_raw.splitlines() if not line.strip().startswith("#"))
         memory = MEMORY_NIX.read_text(encoding="utf-8")
         self.assertIn("WHATSAPP_READ_ONLY=1", comms)
         self.assertIn("ARM_READ_ONLY_GUARD=1", comms)
-        self.assertIn("GMAIL_MODE=draft-only", comms)
         self.assertIn("BindReadOnlyPaths", memory)
         self.assertIn("supermemory_legacy_machine_id", memory)
         self.assertIn("programs.nix-ld.enable = true;", memory)
+
+        nix_eval_tests = (REPO_ROOT / "tests" / "test_nix_eval_invariants.py").read_text(encoding="utf-8")
+        self.assertIn('"GMAIL_MODE=draft-only"', nix_eval_tests)
+        self.assertIn('"GMAIL_MODE=send"', nix_eval_tests)
 
     def test_watchdogs_tracks_migrated_paths(self) -> None:
         watchdogs = WATCHDOGS_NIX.read_text(encoding="utf-8")

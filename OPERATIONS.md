@@ -118,7 +118,9 @@ Prefer `/etc/host-manifest.md`, `systemctl`, and `journalctl` over ad-hoc filesy
 ```bash
 ssh pi 'cat /etc/host-manifest.md'
 ssh pi 'systemctl --failed --no-pager'
-ssh pi 'systemctl status supermemory hermes-gateway hermes-dashboard photoprism samba-smbd --no-pager'
+ssh pi 'systemctl status supermemory digest-board jobsearch-serve govee-lights hermes-gateway hermes-dashboard photoprism samba-smbd --no-pager'
+# Optional conditional service (active only when /var/lib/comms/whatsapp-spike/listen.mjs is staged):
+# ssh pi 'systemctl status whatsapp-spike-listener --no-pager'
 ssh pi 'journalctl -u hermes-gateway -n 50 --no-pager'
 ```
 
@@ -132,6 +134,43 @@ For one-off CLI tools on the Pi, use `nix run nixpkgs#<pkg> -- <args>` or `nix s
   (Or select the previous generation from the extlinux boot menu.)
 - **Physical rollback (`D-09`):** The legacy Debian 13 SD card is preserved untouched as a cold physical fallback; `/mnt/ssd` mounts non-destructively (`nofail`).
 
+### Supermemory Disaster Recovery & Restore
+Supermemory PGlite database state (`data`, `embedding-plan.json`, `instance-id`) is backed up every 6 hours via `modules/ai-mem/ai-mem-backup-drive.py` to Google Drive under `supermemory-backups/`, encrypted with `age` to recipients configured in `.sops.yaml`. Archives are named `supermemory-data-YYYYMMDDTHHMMSSZ.tar.gz.age` alongside `_LATEST.json` (`archive_sha256`, `data_sha256`, `files`).
+
+1. Download the target `supermemory-data-YYYYMMDDTHHMMSSZ.tar.gz.age` (and `_LATEST.json` for checksum verification) from Google Drive `supermemory-backups/`.
+2. Decrypt locally on WSL2 and inspect the tarball:
+   ```bash
+   nix develop --command age -d -i ~/.config/sops/age/keys.txt -o /tmp/supermemory-data.tar.gz /tmp/supermemory-data-YYYYMMDDTHHMMSSZ.tar.gz.age
+   tar -tzf /tmp/supermemory-data.tar.gz
+   ```
+3. Copy `/tmp/supermemory-data.tar.gz` to the Pi, stop `supermemory.service`, verify `/mnt/ssd` is mounted, move existing `/mnt/ssd/supermemory/data` aside as a rollback copy, extract into `/mnt/ssd/supermemory/data`, restore `aimem:aimem` ownership and file modes, and delete `/tmp/supermemory-data.tar.gz`:
+   ```bash
+   scp /tmp/supermemory-data.tar.gz "${PI_HOST:-pi}:/tmp/supermemory-data.tar.gz"
+   ssh "${PI_HOST:-pi}" '
+     set -euo pipefail
+     sudo systemctl stop supermemory
+     sudo mountpoint -q /mnt/ssd
+     if [ -d /mnt/ssd/supermemory/data ]; then
+       sudo mv /mnt/ssd/supermemory/data "/mnt/ssd/supermemory/data.bak.$(date +%s)"
+     fi
+     sudo mkdir -p /mnt/ssd/supermemory/data
+     sudo tar -xzf /tmp/supermemory-data.tar.gz -C /mnt/ssd/supermemory/data
+     sudo chown -R aimem:aimem /mnt/ssd/supermemory/data
+     sudo chmod 0750 /mnt/ssd/supermemory/data
+     sudo chmod 0600 /mnt/ssd/supermemory/data/data /mnt/ssd/supermemory/data/embedding-plan.json
+     sudo chmod 0644 /mnt/ssd/supermemory/data/instance-id
+     sudo rm -f /tmp/supermemory-data.tar.gz
+   '
+   ```
+4. Start `supermemory.service` and verify HTTP liveness on `127.0.0.1:6767`:
+   ```bash
+   ssh "${PI_HOST:-pi}" '
+     sudo systemctl start supermemory
+     sudo systemctl status supermemory --no-pager
+     curl -fsS -m 5 http://127.0.0.1:6767/
+   '
+   ```
+
 ## 6. GitHub PR Workflow
 
 `main` is protected by a GitHub Branch Ruleset (PR required, `ci` status check required, no direct pushes, no force-pushes, no branch deletions).
@@ -139,4 +178,4 @@ For one-off CLI tools on the Pi, use `nix run nixpkgs#<pkg> -- <args>` or `nix s
 1. Create a feature branch from `origin/main` (one issue/change per branch).
 2. Run `./scripts/check.sh` and `./scripts/review-diff.sh --base origin/main`.
 3. Open a Draft PR (`gh pr create --draft`) with a GitHub Markdown task list (`- [x]` / `- [ ]`) under `## Verification`.
-4. Wait for CI (`ci` job, including `gitleaks`, static linters, `pytest`, `nix eval`, and semantic review) to pass before marking ready and squash-merging.
+4. Wait for CI (the required `ci` job running `./scripts/check.sh`, cross-file `review-diff.sh`, `gitleaks`, static linters, `nix eval`, Pi derivation instantiation, and `pytest`) alongside the separate PR-only `semantic-review` job in `.github/workflows/ci.yml` (which posts/updates a sticky review comment when `OPENROUTER_API_KEY` is configured and fails open without credentials) before marking ready and squash-merging.
