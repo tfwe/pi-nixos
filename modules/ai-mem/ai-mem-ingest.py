@@ -192,8 +192,12 @@ def split_content_chunks(
     if len(content.encode("utf-8")) <= max_bytes:
         return [content]
 
-    prefix_reserve = len(f"[Part 99/99 of {file_name}]\n\n".encode())
-    body_budget = max(400, max_bytes - prefix_reserve)
+    header_name = file_name
+    prefix_reserve = len(f"[Part 999/999 of {header_name}]\n\n".encode())
+    if prefix_reserve >= max_bytes:
+        header_name = header_name[: max(1, max_bytes // 4)]
+        prefix_reserve = len(f"[Part 999/999 of {header_name}]\n\n".encode())
+    body_budget = max(1, max_bytes - prefix_reserve)
 
     def _hard_split(block: str) -> list[str]:
         parts: list[str] = []
@@ -246,7 +250,7 @@ def split_content_chunks(
     total = len(chunks)
     if total <= 1:
         return chunks or [content]
-    return [f"[Part {idx}/{total} of {file_name}]\n\n{chunk}" for idx, chunk in enumerate(chunks, 1)]
+    return [f"[Part {idx}/{total} of {header_name}]\n\n{chunk}" for idx, chunk in enumerate(chunks, 1)]
 
 
 def _post_supermemory_document(
@@ -448,37 +452,14 @@ def open_ingested_db() -> sqlite3.Connection:
 
 
 def trigger_publish() -> int:
-    """Trigger ai-mem-publish via systemd if loaded, else direct subprocess."""
-    probe = subprocess.run(
-        ["systemctl", "--user", "show", "-p", "LoadState", "--value", "ai-mem-publish.service"],  # noqa: S607  # fixed system binary resolved on PATH
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if probe.returncode == 0 and probe.stdout.strip() == "loaded":
-        proc = subprocess.run(
-            ["systemctl", "--user", "start", "--no-block", "ai-mem-publish.service"],  # noqa: S607  # fixed system binary resolved on PATH
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            print(
-                f"{utc_now_iso()} ERROR failed to start ai-mem-publish.service: {proc.stderr.strip()}",
-                flush=True,
-            )
-            return proc.returncode
-        return 0
-
+    """Trigger ai-mem-publish directly after ingest completes."""
     publish_script = Path(__file__).resolve().parent / "ai-mem-publish.py"
-    fallback_proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
+    proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
         [sys.executable, str(publish_script), "--now"],
         stdin=subprocess.DEVNULL,
         check=False,
     )
-    return fallback_proc.returncode
+    return proc.returncode
 
 
 def run_ingest() -> tuple[int, int]:
@@ -496,12 +477,23 @@ def run_ingest() -> tuple[int, int]:
 
     try:
         for entry in inbox_entries:
-            drive_file_id = str(entry.get("id") or "")
+            drive_file_id = str(entry.get("id") or "").strip()
             file_name = str(entry.get("name") or "")
             mime_type = str(entry.get("mimeType") or "")
             modified_time = str(entry.get("modifiedTime") or "")
             now_utc = utc_now()
             yyyy_mm = now_utc.strftime("%Y-%m")
+
+            if not drive_file_id:
+                log_file_event(
+                    file_id="-",
+                    name=file_name,
+                    mime=mime_type,
+                    action="skipped",
+                    reason="missing_file_id",
+                )
+                skipped_count += 1
+                continue
 
             if entry.get("trashed", False):
                 log_file_event(
@@ -547,7 +539,18 @@ def run_ingest() -> tuple[int, int]:
                 skipped_count += 1
                 continue
 
-            mod_dt = parse_rfc3339_utc(modified_time)
+            try:
+                mod_dt = parse_rfc3339_utc(modified_time)
+            except ValueError:
+                log_file_event(
+                    file_id=drive_file_id,
+                    name=file_name,
+                    mime=mime_type,
+                    action="skipped",
+                    reason="invalid_modified_time",
+                )
+                skipped_count += 1
+                continue
             if (now_utc - mod_dt).total_seconds() < 60:
                 log_file_event(
                     file_id=drive_file_id,

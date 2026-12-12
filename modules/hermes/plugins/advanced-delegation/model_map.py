@@ -221,7 +221,7 @@ class ModelMapDelegationProvider(DelegationProvider):
             "each entry spawns a real child, so drop the stub rather than stubbing it. Never put an unexpanded "
             "angle-bracket or brace placeholder in goal: write the real value, or describe the format in words. "
             "When the envelope genuinely cannot apply, write a line "
-            "`ENVELOPE: waived <reason of at least 20 characters>` in the goal or context instead. "
+            "`ENVELOPE: waived - <reason of at least 20 characters>` in the goal or context instead. "
             "A `writer` task must carry real facts in FACTS:."
         )
 

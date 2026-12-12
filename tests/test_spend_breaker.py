@@ -365,6 +365,53 @@ class DelegationSpendEnforcementTests(unittest.TestCase):
             )
         )
 
+        # Paid model override on a local base route must be blocked fail-closed.
+        res_local_paid_override = gate.validate_dispatch(
+            "delegate_task",
+            {
+                "tasks": [
+                    {
+                        "goal": self._brief(),
+                        "option": "lmstudio-local",
+                        "model": "z-ai/glm-5.3",
+                    }
+                ]
+            },
+        )
+        self.assertIsNotNone(res_local_paid_override)
+        self.assertEqual(res_local_paid_override["action"], "block")
+        self.assertIn("z-ai/glm-5.3", res_local_paid_override["message"])
+
+        # Known local model override on local route remains allowed.
+        self.assertIsNone(
+            gate.validate_dispatch(
+                "delegate_task",
+                {
+                    "tasks": [
+                        {
+                            "goal": self._brief(),
+                            "option": "lmstudio-local",
+                            "model": "ternary-bonsai-2-9b",
+                        }
+                    ]
+                },
+            )
+        )
+
+        # Unmapped route missing from config.yaml fails closed under spend breaker.
+        (self.hermes_home / "dispatch-gate.json").write_text(
+            '{"routes": ["unmapped-route"]}', encoding="utf-8"
+        )
+        gate._ROUTES_CACHE = None
+        res_unmapped = gate.validate_dispatch(
+            "delegate_task",
+            {"tasks": [{"goal": self._brief(), "option": "unmapped-route"}]},
+        )
+        self.assertIsNotNone(res_unmapped)
+        self.assertEqual(res_unmapped["action"], "block")
+        self.assertIn("unmapped-route", res_unmapped["message"])
+        self.assertFalse(gate._is_free_or_local_route("", is_local=False))
+
 
 if __name__ == "__main__":
     unittest.main()

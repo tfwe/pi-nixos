@@ -78,6 +78,7 @@ def test_description_tells_the_model_it_may_set_option(provider):
     assert "`option`" in text
     assert "six labelled lines" in text
     assert "Put them in `goal`" in text
+    assert "`ENVELOPE: waived - <reason of at least 20 characters>`" in text
 
 
 def test_malformed_and_duplicate_options_are_skipped_with_one_warning_each_naming_the_new_path(provider, caplog):
