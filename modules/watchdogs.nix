@@ -393,7 +393,7 @@ in
       User = "hermes";
       Group = "hermes";
       UMask = "0027";
-      TimeoutStartSec = "35s";
+      TimeoutStartSec = "90s";
       MemoryMax = "64M";
       CPUQuota = "20%";
       NoNewPrivileges = true;

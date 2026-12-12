@@ -597,7 +597,7 @@ class NixEvalInvariantsTest(unittest.TestCase):
 
         scw = wd["stagedCoderWatcher"]
         assert (scw["user"], scw["group"], scw["umask"]) == ("hermes", "hermes", "0027")
-        assert scw["timeoutStartSec"] == "35s"
+        assert scw["timeoutStartSec"] == "90s"
         assert scw["memoryMax"] == "64M"
         assert scw["cpuQuota"] == "20%"
         assert "watchdog-alert@%n.service" in scw["onFailure"]
