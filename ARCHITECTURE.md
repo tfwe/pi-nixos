@@ -60,7 +60,7 @@ Core architectural, custody, and runtime invariants enforced on every PR. See [d
 ## 4. Target Scope: Keep vs. Cut (Stages 1–3)
 
 - **Active services (8):** `hermes-gateway`, `hermes-dashboard`, `supermemory`, `digest-board`, `jobsearch-serve`, `govee-lights`, `whatsapp-spike-listener`, `photoprism`.
-- **Active timers (12):** `ai-mem-ingest`, `ai-mem-publish`, `supermemory-backup`, `resume-drive-sync`, `skills-mutable-drive-sync`, `pi-nixos-drive-sync`, `api-spend-breaker`, `hermes-watchdog`, `hermes-state-snapshot`, `hermes-trace-eval`, `govee-lights-off`, `govee-lights-astral`.
+- **Active timers (13):** `ai-mem-ingest`, `ai-mem-publish`, `supermemory-backup`, `resume-drive-sync`, `skills-mutable-drive-sync`, `pi-nixos-drive-sync`, `api-spend-breaker`, `hermes-watchdog`, `hermes-state-snapshot`, `hermes-trace-eval`, `govee-lights-off`, `govee-lights-astral`, `staged-coder-watcher`.
 - **Keep plugins (4):** `dispatch-envelope-gate` (active routes + `agy-run`), `context-breaker`, `advanced-delegation`, `local-supermemory`.
 - **Context ceilings:** `SOUL.md <= 100` lines (~5.3 KB), `file_read_max_chars <= 16000`, `tool_output.max_bytes <= 6000` (`max_lines <= 400`), `compression.threshold_tokens <= 22000` (`threshold: 0.38`), and `context-breaker` 48K cap on 65K local routes.
 - **Cut permanently (do not reintroduce):** `writer-route-gate`, `claim-gate-hook`, `sync.sh` manual whitelist, `hermes-unit-guard`, `hermes-prompt-sync.py`, `hermes-watchdog-bind.py`, retired `gemini-app` shims, Writer weekly report cron, `delegation-live-stages.patch`.

@@ -14,6 +14,11 @@ let
     exec ${pkgs.python3}/bin/python3 ${../scripts/eval-hermes-traces.py} "$@"
   '';
 
+  stagedCoderWatcher = pkgs.writeShellScriptBin "staged-coder-watcher" ''
+    set -euo pipefail
+    exec ${pkgs.python3}/bin/python3 ${./watchdogs/staged-coder-watcher.py} "$@"
+  '';
+
   watchdogAlert = pkgs.writeShellScriptBin "watchdog-alert" ''
     set -euo pipefail
 
@@ -41,7 +46,7 @@ $LOGS"
   '';
 in
 {
-  environment.systemPackages = [ spendBreaker evalHermesTraces ];
+  environment.systemPackages = [ spendBreaker evalHermesTraces stagedCoderWatcher ];
 
   systemd.tmpfiles.rules = [
     "d /var/lib/hermes/state/eval-scorecards 0750 hermes hermes 30d"
@@ -241,6 +246,7 @@ in
       check_timer_liveness "hermes-state-snapshot" 45000
       check_timer_liveness "skills-mutable-drive-sync" 45000
       check_timer_liveness "hermes-trace-eval" 176400
+      check_timer_liveness "staged-coder-watcher" 600
 
       # Disk headroom (fail if >90% used)
       check_disk_headroom() {
@@ -374,6 +380,56 @@ in
       RandomizedDelaySec = "10min";
       Persistent = true;
       Unit = "hermes-trace-eval.service";
+    };
+  };
+
+  systemd.services.staged-coder-watcher = {
+    description = "Zero-token Layer 1 staged-coder completion watcher";
+    after = [ "network-online.target" "tailscaled.service" ];
+    wants = [ "network-online.target" ];
+    unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "hermes";
+      Group = "hermes";
+      UMask = "0027";
+      TimeoutStartSec = "35s";
+      MemoryMax = "64M";
+      CPUQuota = "20%";
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateDevices = true;
+      ProtectKernelTunables = true;
+      ProtectKernelModules = true;
+      ProtectControlGroups = true;
+      ProtectKernelLogs = true;
+      ProtectClock = true;
+      ProtectHostname = true;
+      LockPersonality = true;
+      RestrictSUIDSGID = true;
+      RestrictNamespaces = true;
+      RestrictRealtime = true;
+      CapabilityBoundingSet = "";
+      AmbientCapabilities = "";
+      SystemCallArchitectures = "native";
+      EnvironmentFile = [ config.sops.secrets.hermes_env.path ];
+      LoadCredential = [ "telegram_chat_id:${config.sops.secrets.telegram_chat_id.path}" ];
+      ReadWritePaths = [ "/var/lib/hermes/state" ];
+      ExecStart = "${stagedCoderWatcher}/bin/staged-coder-watcher --wsl-run /run/current-system/sw/bin/wsl-run";
+    };
+  };
+
+  systemd.timers.staged-coder-watcher = {
+    description = "Poll WSL2 staged-coder status every 2 minutes";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "2min";
+      OnUnitActiveSec = "2min";
+      RandomizedDelaySec = "10s";
+      Persistent = false;
+      Unit = "staged-coder-watcher.service";
     };
   };
 }
