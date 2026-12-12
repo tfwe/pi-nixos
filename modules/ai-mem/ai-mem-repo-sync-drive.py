@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import datetime as dt
+import fcntl
 import json
 import os
 import re
@@ -27,7 +29,9 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 try:
     import ai_mem_common
@@ -37,10 +41,12 @@ try:
         getattr(ai_mem_common, "STATE_DIR", Path.home() / ".local/ai-memory/.state")
     )
     _BUILD_GOG_ENV = getattr(ai_mem_common, "build_gog_env", None)
+    _WRITE_JSON_ATOMIC = getattr(ai_mem_common, "write_json_atomic", None)
 except Exception:
     GOG_BIN = os.environ.get("GOG_BIN") or shutil.which("gog") or "gog"
     STATE_DIR = Path.home() / ".local/ai-memory/.state"
     _BUILD_GOG_ENV = None
+    _WRITE_JSON_ATOMIC = None
 
 DEFAULT_SOURCE = Path("/var/lib/hermes/skills-mutable")
 DEFAULT_PI_NIXOS_CACHE = Path.home() / ".local/ai-memory/.cache/pi-nixos"
@@ -81,6 +87,7 @@ EXCLUDED_SUFFIXES = {
     ".gz",
     ".xz",
     ".zst",
+    ".env",
 }
 
 SECRET_RULES: list[tuple[str, re.Pattern[str]]] = [
@@ -92,6 +99,11 @@ SECRET_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("private_key_block", re.compile(r"-----BEGIN [A-Z0-9 ]*" r"PRIVATE KEY-----")),
     ("sops_metadata", re.compile(r"^\s*sops:\s*$", re.MULTILINE)),
     ("bearer_token", re.compile(r"Bearer\s+[A-Za-z0-9._-]{20,}")),
+    ("telegram_bot_token", re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("google_oauth_client_secret", re.compile(r"\bGOCSPX-[0-9A-Za-z_-]{20,}\b")),
+    ("google_oauth_access_token", re.compile(r"\bya29\.[0-9A-Za-z_-]{20,}\b")),
+    ("tailscale_key", re.compile(r"\btskey-" r"(?:auth|api|client)-[A-Za-z0-9_-]{10,}\b")),
 ]
 
 
@@ -101,6 +113,8 @@ def is_excluded(rel_path: Path) -> bool:
             return True
     name = rel_path.name
     if name == ".env" or name.startswith(".env."):
+        return True
+    if any(s.lower() == ".env" for s in rel_path.suffixes):
         return True
     return rel_path.suffix.lower() in EXCLUDED_SUFFIXES
 
@@ -216,13 +230,50 @@ def run_gog(args: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+@contextlib.contextmanager
+def repo_sync_lock(lock_path: Path) -> Iterator[bool]:
+    """Acquire non-blocking exclusive flock on lock_path; never unlink lockfile."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    acquired = False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquired = True
+        except BlockingIOError:
+            acquired = False
+        yield acquired
+    finally:
+        if acquired:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def _fallback_write_json_atomic(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, indent=2, sort_keys=True) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
 def ensure_drive_folder(folder_name: str) -> str:
     res = run_gog(
         [
             "drive",
             "ls",
             "--query",
-            f"name='{folder_name}' and mimeType='application/vnd.google-apps.folder' and trashed=false",
+            f"name='{folder_name}' and 'root' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false",
             "--json",
         ]
     )
@@ -256,9 +307,9 @@ def upload_snapshot(
     files = data.get("files", data if isinstance(data, list) else [])
     if files:
         file_id = files[0]["id"]
-        run_gog(["drive", "upload", str(snapshot_path), "--replace", file_id])
+        run_gog(["drive", "upload", str(snapshot_path), "--replace", file_id, "--name", filename])
     else:
-        run_gog(["drive", "upload", str(snapshot_path), "--parent", folder_id])
+        run_gog(["drive", "upload", str(snapshot_path), "--parent", folder_id, "--name", filename])
 
 
 def write_manifest(
@@ -266,9 +317,10 @@ def write_manifest(
 ) -> Path:
     state_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = state_dir / manifest_filename
-    tmp_path = state_dir / f".{manifest_filename}.tmp"
-    tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    tmp_path.replace(manifest_path)
+    if callable(_WRITE_JSON_ATOMIC):
+        _WRITE_JSON_ATOMIC(manifest_path, payload)
+    else:
+        _fallback_write_json_atomic(manifest_path, payload)
     return manifest_path
 
 
@@ -429,6 +481,18 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Render & scan only; skip Drive upload")
     args = parser.parse_args()
 
+    if args.dry_run:
+        return _run_sync(args)
+
+    lock_path = args.state_dir / f"repo-sync-{args.repo}.lock"
+    with repo_sync_lock(lock_path) as acquired:
+        if not acquired:
+            print(f"[{args.repo}-drive-sync] skipped: {lock_path.name} held", flush=True)
+            return 0
+        return _run_sync(args)
+
+
+def _run_sync(args: argparse.Namespace) -> int:
     now_iso = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     if args.repo == "pi-nixos":

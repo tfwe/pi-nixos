@@ -648,3 +648,131 @@ def test_context_none_real_reason_on_tool_free_route_is_accepted(verifier_tool_f
     result = directive_for({"tasks": [_gemini_config_task("the config text is pasted into FACTS")]})
     assert_directive_shape(result)
     assert result is None
+
+
+def test_waiver_accepts_dash_and_space_forms_and_rejects_short_reasons():
+    for waiver_line in (
+        "ENVELOPE: waived — this dispatch is self-contained and needs no envelope.",
+        "ENVELOPE: waived - this dispatch is self-contained and needs no envelope.",
+        "ENVELOPE: waived this dispatch is self-contained and needs no envelope.",
+    ):
+        task = good_task()
+        task["option"] = "researcher"
+        task["context"] = waiver_line
+        assert directive_for({"tasks": [task]}) is None, waiver_line
+
+    for short_line in (
+        "ENVELOPE: waived",
+        "ENVELOPE: waived - too short",
+        "ENVELOPE: waived too short",
+    ):
+        task = good_task()
+        task["option"] = "researcher"
+        task["context"] = short_line
+        result = directive_for({"tasks": [task]})
+        assert_directive_shape(result)
+        assert result is not None and "brief.ENVELOPE" in result["message"], short_line
+
+
+def test_context_path_rejects_symlink_escapes_and_dot_dir_targets(verifier_tool_free, context_root, tmp_path):
+    outside_dir = tmp_path.parent / f"{tmp_path.name}_outside_escape"
+    outside_dir.mkdir(exist_ok=True)
+    outside_file = outside_dir / "secret.txt"
+    outside_file.write_text("secret\n", encoding="utf-8")
+    escape_link = context_root / "escape-link.txt"
+    escape_link.symlink_to(outside_file)
+
+    dot_dir = context_root / ".hermes"
+    dot_dir.mkdir(exist_ok=True)
+    dot_file = dot_dir / "config.yaml"
+    dot_file.write_text("secret: true\n", encoding="utf-8")
+    dot_link = context_root / "dot-link.yaml"
+    dot_link.symlink_to(dot_file)
+
+    try:
+        res_outside = directive_for(
+            {"tasks": [tool_free_task("Draft reply", context=GOOD_CONTEXT + f"CONTEXT_PATH: {escape_link}\n")]}
+        )
+        assert_directive_shape(res_outside)
+        assert res_outside is not None and "resolves outside" in res_outside["message"]
+
+        res_dot = directive_for(
+            {"tasks": [tool_free_task("Draft reply", context=GOOD_CONTEXT + f"CONTEXT_PATH: {dot_link}\n")]}
+        )
+        assert_directive_shape(res_dot)
+        assert res_dot is not None and "resolves to dot-named segment" in res_dot["message"]
+    finally:
+        outside_file.unlink(missing_ok=True)
+        outside_dir.rmdir()
+
+
+def test_local_route_enforces_tighter_brief_char_ceilings(tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "delegation:\n"
+        "  max_iterations: 250\n"
+        "  backends:\n"
+        "    model_map:\n"
+        "      options:\n"
+        "        - name: lmstudio-local\n"
+        "          provider: openai\n"
+        "          model: ternary-bonsai-2-9b\n"
+        "          base_url: http://127.0.0.1:1234/v1\n"
+        '          api_key: "not-needed"\n'
+        "        - name: researcher\n"
+        "          provider: openrouter\n"
+        "          model: google/gemma-4-31b-it:free\n",
+        encoding="utf-8",
+    )
+    gate._ROUTES_CACHE = None
+    try:
+        # 30k chars without path: blocked on local route (> 24k), allowed on cloud route (< 120k).
+        mid_ctx = sized_context(gate._LOCAL_BRIEF_SOFT_CHARS + 5_000, paths="n/a")
+        res_local_soft = directive_for(
+            {"tasks": [{"goal": "Analyze local payload size limit", "option": "lmstudio-local", "context": mid_ctx}]}
+        )
+        assert_directive_shape(res_local_soft)
+        assert res_local_soft is not None and "no file path" in res_local_soft["message"]
+
+        res_cloud_soft = directive_for(
+            {"tasks": [{"goal": "Analyze cloud payload size limit", "option": "researcher", "context": mid_ctx}]}
+        )
+        assert res_cloud_soft is None
+
+        # 50k chars even with path: blocked on local route (> 48k), allowed on cloud route (< 240k).
+        hard_ctx = sized_context(gate._LOCAL_BRIEF_HARD_CHARS + 2_000, paths="/repo/a.py")
+        res_local_hard = directive_for(
+            {"tasks": [{"goal": "Analyze local hard payload limit", "option": "lmstudio-local", "context": hard_ctx}]}
+        )
+        assert_directive_shape(res_local_hard)
+        assert res_local_hard is not None and str(gate._LOCAL_BRIEF_HARD_CHARS) in res_local_hard["message"]
+
+        res_cloud_hard = directive_for(
+            {"tasks": [{"goal": "Analyze cloud hard payload limit", "option": "researcher", "context": hard_ctx}]}
+        )
+        assert res_cloud_hard is None
+    finally:
+        gate._ROUTES_CACHE = None
+
+
+def test_ceiling_rejects_non_positive_or_over_max_iterations(tmp_path):
+    (tmp_path / "config.yaml").write_text("delegation:\n  max_iterations: 40\n", encoding="utf-8")
+    for bad_ceiling in ("0 turns", "-3 turns", "41 turns"):
+        task = good_task()
+        task["option"] = "researcher"
+        task["context"] = GOOD_CONTEXT.replace(
+            "CEILING: at most 4 turns, then stop and report",
+            f"CEILING: {bad_ceiling}",
+        )
+        result = directive_for({"tasks": [task]})
+        assert_directive_shape(result)
+        assert result is not None and "brief.CEILING:" in result["message"], bad_ceiling
+
+    for ok_ceiling in ("1 turn", "40 turns"):
+        task = good_task()
+        task["option"] = "researcher"
+        task["context"] = GOOD_CONTEXT.replace(
+            "CEILING: at most 4 turns, then stop and report",
+            f"CEILING: {ok_ceiling}",
+        )
+        assert directive_for({"tasks": [task]}) is None, ok_ceiling
+
