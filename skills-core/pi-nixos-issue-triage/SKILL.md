@@ -15,7 +15,7 @@ Use **only** these exact `wsl-run` verbs (anything else fails with `EXIT 126`):
 - `wsl-run pr-comments <PR>` — PR title, state, draft/mergeability (`isDraft`, `mergeable`, `mergeStateStatus`, `headRefName`, `headRefOid`), comments, and `CI/semantic-review` sticky verdict.
 - `wsl-run pr-run-log <run-id>` — failed CI job log tail (last 120 lines).
 - `wsl-run staged-run [--repo pi-nixos] [--issue <N>] <branch> "<title>"` — launch async staged coder (brief on stdin).
-- `wsl-run staged-status [<job_id>]` — poll latest or specific job state/stage/`pr_url` (active stages: `preflight`, `stage1-plan`, `stage2-execute`, `stage2-agy-offload`, `stage3-rescue`, `stage4-pr`; terminal/error stages: `done`, `merge-conflict`).
+- `wsl-run staged-status [<job_id>]` — poll latest or specific job; returns structured JSON including `state`, `stage`, `elapsed_s`, `pr_url`, and `exit_code` (active stages: `preflight`, `stage1-plan`, `stage2-execute`, `stage2-agy-offload`, `stage3-rescue`, `stage4-pr`; terminal/error stages: `done`, `merge-conflict`).
 - `wsl-run staged-logs [<job_id>] [1..200]` — read tail of staged job `run.log` (max `200` lines).
 - `wsl-run staged-cancel <job_id>` — stop an active staged job.
 - `wsl-run git-clean` — reset/clean WSL2 repo ONLY when no `staged-run` job is active.
@@ -29,7 +29,10 @@ Use **only** these exact `wsl-run` verbs (anything else fails with `EXIT 126`):
 3. **Prepare task brief:** Write a concise task brief (issue summary, target paths, constraints) to `/var/lib/hermes/cache/scratch/<slug>.txt`.
 4. **Ensure clean WSL2 checkout:** Check `wsl-run status` and `wsl-run staged-status`. Ignore prior-session terminal (`failed`/`succeeded`) entries in `wsl-run staged-status` once `wsl-run status` confirms no job is currently running; if `wsl-run status` shows leftover dirty state while no job is running, run `wsl-run git-clean` first.
 5. **Dispatch staged coder:** Run `wsl-run staged-run --issue <N> <branch> "<title>" < /var/lib/hermes/cache/scratch/<slug>.txt`.
-6. **Return immediately after dispatch (no blocking poll loops):** Once `wsl-run staged-run` returns `<job_id>`, end the current turn immediately and report `<job_id>` and branch to the owner—never poll `wsl-run staged-status` or `wsl-run staged-logs` in a loop inside one turn. On a follow-up check-in turn, run a single `wsl-run staged-status <job_id>` for the job dispatched in the **current session** and call `wsl-run staged-logs <job_id> 50` only if `status` is `failed` (at most once).
+6. **Return immediately after dispatch (no blocking poll loops):** Once `wsl-run staged-run` returns `<job_id>`, end the current turn immediately and report `<job_id>` and branch to the owner—never poll `wsl-run staged-status` or `wsl-run staged-logs` in a loop inside one turn. On a follow-up check-in turn:
+   - Run a single `wsl-run staged-status <job_id>` for the job dispatched in the **current session** and format the check-in concisely with `state`, `stage`, `elapsed_s`, and `pr_url` (when present).
+   - When `state` is `running`, you may run at most one `wsl-run staged-logs <job_id> 20` and include at most 5 `==>` milestone lines (bounded 5-line milestone peek; never dump raw log walls or loop).
+   - Call `wsl-run staged-logs <job_id> 50` at most once only if `state`/`status` is `failed`.
 7. **Verify CI & semantic review (ADR D-60):** Run both `wsl-run pr-checks <PR>` and `wsl-run pr-comments <PR>`. If `CI/semantic-review` reports `VIOLATION` or a CI check fails, extract `<run-id>` and run `wsl-run pr-run-log <run-id>`, then remediate via `staged-run` against the same branch.
 
 ## Hard Stopping Rules (ADR D-60, D-63, D-64, D-65 & Anti-Loop)

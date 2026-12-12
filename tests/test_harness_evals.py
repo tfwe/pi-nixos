@@ -235,6 +235,10 @@ class CrossFileContractEvals(unittest.TestCase):
             "stage3-rescue",
             "stage4-pr",
             "done",
+            "elapsed_s",
+            "wsl-run staged-logs <job_id> 20",
+            "==>",
+            "milestone",
         ):
             self.assertIn(required, skill_text)
         self.assertIn("no blocking poll", skill_text.lower())
