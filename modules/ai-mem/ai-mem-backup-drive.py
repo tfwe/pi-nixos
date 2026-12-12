@@ -10,6 +10,7 @@ import hashlib
 import io
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -88,17 +89,19 @@ def read_live_snapshot_buffers() -> tuple[dict[str, bytes], str, int, int]:
         raise RuntimeError("/mnt/ssd is not mounted")
 
     data_path = DATA_DIR / "data"
-    fd = os.open(data_path, os.O_RDONLY)
+    raw_fd = os.open(data_path, os.O_RDONLY)
+    fd: int | None = raw_fd
     try:
-        st = os.fstat(fd)
+        st = os.fstat(raw_fd)
         data_mtime = int(st.st_mtime)
-        with os.fdopen(fd, "rb") as fh:
+        fh = os.fdopen(raw_fd, "rb")
+        fd = None
+        with fh:
             data_bytes = fh.read()
-    except Exception:
-        # os.fdopen takes ownership once called; if fstat failed, close raw fd.
-        with contextlib.suppress(OSError):
-            os.close(fd)
-        raise
+    finally:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
 
     if len(data_bytes) < MIN_DATA_BYTES:
         raise RuntimeError(
@@ -167,16 +170,28 @@ def load_age_recipients() -> list[str]:
     return keys
 
 
+def resolve_age_bin(age_bin: str | None = None) -> str:
+    """Resolve the age binary from explicit override, env, Nix-patched AGE_BIN, or PATH."""
+    if age_bin:
+        return age_bin
+    env_bin = os.environ.get("AGE_BIN", "").strip()
+    if env_bin:
+        return env_bin
+    if os.path.exists(AGE_BIN):
+        return AGE_BIN
+    return shutil.which("age") or AGE_BIN
+
+
 def encrypt_archive_age(
     src_tar_gz: Path,
     dst_age: Path,
     recipients: list[str],
-    age_bin: str = AGE_BIN,
+    age_bin: str | None = None,
 ) -> tuple[str, int]:
     """Encrypt tar.gz archive with age public recipients and return (sha256_hex, size_bytes)."""
     if not recipients:
         raise RuntimeError("At least one age recipient is required")
-    cmd = [age_bin, "-e"]
+    cmd = [resolve_age_bin(age_bin), "-e"]
     for recipient in recipients:
         cmd.extend(["-r", recipient])
     cmd.extend(["-o", str(dst_age), str(src_tar_gz)])
@@ -343,7 +358,7 @@ def append_log_line(line: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="6-hourly unencrypted Supermemory PGlite backup to Google Drive."
+        description="6-hourly age-encrypted Supermemory PGlite backup to Google Drive."
     )
     parser.add_argument(
         "--now",
@@ -353,7 +368,7 @@ def main() -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Create and verify tar.gz locally without mutating Drive or manifest.",
+        help="Create and verify age-encrypted .tar.gz.age backup locally without mutating Drive or manifest.",
     )
     parser.add_argument(
         "--keep",

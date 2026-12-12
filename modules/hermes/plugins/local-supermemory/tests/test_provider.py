@@ -95,7 +95,7 @@ def test_is_available_rejects_nonsense_base_url(monkeypatch):
 def test_initialize_records_agent_context():
     provider = LocalSupermemoryProvider()
     provider.initialize("session-1", agent_context="cron", hermes_home="/tmp/x")  # noqa: S108  # fake path literal in unit test
-    assert provider._agent_context == "cron"
+    assert provider._session_contexts["session-1"] == "cron"
 
 
 # -- tool schemas -------------------------------------------------------------------
@@ -361,8 +361,10 @@ def test_system_prompt_block_mentions_both_tools():
 
 def test_shutdown_clears_recall_state():
     provider = LocalSupermemoryProvider()
-    provider._last_recall = RecallStatus(provider_label="local-supermemory", count=1)
+    provider.initialize("s1", agent_context="primary")
+    provider._touch_store(provider._session_recalls, "s1", RecallStatus(provider_label="local-supermemory", count=1))
     provider.shutdown()
+    assert provider.recall_status("s1") is None
     assert provider.recall_status() is None
 # -- supermemory_list -----------------------------------------------------------------------
 
@@ -439,3 +441,109 @@ def test_list_tool_handles_empty_and_transport_error(monkeypatch):
     err = json.loads(provider.handle_tool_call(TOOL_LIST, {}))
     assert err["ok"] is False
     assert "list failed" in err["error"]
+
+
+def test_interleaved_sessions_isolate_write_permissions_and_recall(monkeypatch):
+    def fake_urlopen(request, timeout=None):
+        if request.full_url.endswith("/v4/search"):
+            body = json.loads(request.data.decode("utf-8"))
+            if "primary" in body.get("q", ""):
+                return _FakeResponse({"results": [{"content": "p1"}, {"content": "p2"}]})
+            return _FakeResponse({"results": [{"content": "c1"}]})
+        return _FakeResponse({})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    provider = LocalSupermemoryProvider()
+    provider.initialize("sess-primary", agent_context="primary")
+    provider.initialize("sess-cron", agent_context="cron")
+
+    # Concurrent cron session must not revoke primary session's write permission.
+    out_primary = json.loads(
+        provider.handle_tool_call(
+            TOOL_SAVE, {"content": "durable fact"}, session_id="sess-primary"
+        )
+    )
+    out_cron = json.loads(
+        provider.handle_tool_call(
+            TOOL_SAVE, {"content": "cron leak"}, session_id="sess-cron"
+        )
+    )
+    assert out_primary["ok"] is True
+    assert out_cron["ok"] is False and "cron" in out_cron["error"]
+
+    # Recall status stays isolated per session across interleaved prefetch calls.
+    provider.prefetch("primary question about project", session_id="sess-primary")
+    provider.prefetch("cron question about schedule", session_id="sess-cron")
+    s_prim = provider.recall_status("sess-primary")
+    s_cron = provider.recall_status("sess-cron")
+    assert s_prim is not None and s_prim.count == 2
+    assert s_cron is not None and s_cron.count == 1
+
+    # Scoped shutdown clears only the target session.
+    provider.shutdown(session_id="sess-cron")
+    assert provider.recall_status("sess-cron") is None
+    assert provider.recall_status("sess-primary") is not None
+    out_primary_after = json.loads(
+        provider.handle_tool_call(
+            TOOL_SAVE, {"content": "still allowed"}, session_id="sess-primary"
+        )
+    )
+    assert out_primary_after["ok"] is True
+
+
+def test_contextvars_isolate_concurrent_turns_without_explicit_session_id(monkeypatch):
+    import contextvars
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda request, timeout=None: _FakeResponse({"results": [{"content": "hit"}]}),
+    )
+    provider = LocalSupermemoryProvider()
+
+    ctx_primary = contextvars.copy_context()
+    ctx_subagent = contextvars.copy_context()
+
+    ctx_primary.run(provider.initialize, "ctx-primary", agent_context="primary")
+    ctx_subagent.run(provider.initialize, "ctx-subagent", agent_context="subagent")
+
+    # Even though ctx_subagent ran initialize last, ctx_primary keeps its own ContextVar.
+    res_primary = ctx_primary.run(
+        provider.handle_tool_call, TOOL_SAVE, {"content": "from primary"}
+    )
+    res_subagent = ctx_subagent.run(
+        provider.handle_tool_call, TOOL_SAVE, {"content": "from subagent"}
+    )
+    assert json.loads(res_primary)["ok"] is True
+    assert json.loads(res_subagent)["ok"] is False
+
+    ctx_primary.run(provider.prefetch, "primary query for context")
+    status_primary = ctx_primary.run(provider.recall_status)
+    status_subagent = ctx_subagent.run(provider.recall_status)
+    assert status_primary is not None and status_primary.count == 1
+    assert status_subagent is None
+
+
+def test_unknown_session_id_fails_closed_on_save(monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", _forbidden_urlopen)
+    provider = LocalSupermemoryProvider()
+    provider.initialize("known-primary", agent_context="primary")
+    out = json.loads(
+        provider.handle_tool_call(
+            TOOL_SAVE, {"content": "should fail"}, session_id="unknown-session"
+        )
+    )
+    assert out["ok"] is False and "unknown" in out["error"]
+
+
+def test_session_store_lru_bounded():
+    from local_supermemory_plugin.provider import _MAX_SESSIONS
+
+    provider = LocalSupermemoryProvider()
+    for i in range(_MAX_SESSIONS + 10):
+        provider.initialize(f"sess-{i}", agent_context="primary")
+    assert len(provider._session_contexts) == _MAX_SESSIONS
+    assert len(provider._session_recalls) == _MAX_SESSIONS
+    assert "sess-0" not in provider._session_contexts
+    assert f"sess-{_MAX_SESSIONS + 9}" in provider._session_contexts
+

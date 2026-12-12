@@ -22,6 +22,8 @@ import logging
 import os
 import urllib.error
 import urllib.request
+from collections import OrderedDict
+from contextvars import ContextVar
 from typing import Any
 
 from agent.memory_provider import MemoryProvider, RecallStatus
@@ -39,6 +41,8 @@ SEARCH_TIMEOUT_S = 3.0
 TOOL_TIMEOUT_S = 5.0
 MAX_LIMIT = 20
 PREFETCH_LIMIT = 5
+_MAX_SESSIONS = 128
+_ACTIVE_SESSION_ID: ContextVar[str] = ContextVar("local_supermemory_session_id", default="")
 _RESULT_KEYS = ("content", "text", "memory", "chunk_text", "chunk")
 
 # Errors that mean "the server is unreachable or unhappy", never a crash.
@@ -49,8 +53,24 @@ class LocalSupermemoryProvider(MemoryProvider):
     """Memory provider backed by a local supermemory server (stdlib HTTP only)."""
 
     def __init__(self) -> None:
-        self._agent_context: str | None = None
-        self._last_recall: RecallStatus | None = None
+        self._session_contexts: OrderedDict[str, str | None] = OrderedDict()
+        self._session_recalls: OrderedDict[str, RecallStatus | None] = OrderedDict()
+        self._last_session_id: str = ""
+
+    @staticmethod
+    def _touch_store(store: OrderedDict[str, Any], key: str, value: Any) -> None:
+        store[key] = value
+        store.move_to_end(key)
+        while len(store) > _MAX_SESSIONS:
+            store.popitem(last=False)
+
+    def _resolve_session_id(self, session_id: str = "") -> str:
+        if session_id:
+            return str(session_id)
+        ctx_sid = _ACTIVE_SESSION_ID.get("")
+        if ctx_sid and (ctx_sid in self._session_contexts or ctx_sid in self._session_recalls):
+            return ctx_sid
+        return self._last_session_id
 
     # -- identity / activation -------------------------------------------------
 
@@ -73,15 +93,30 @@ class LocalSupermemoryProvider(MemoryProvider):
             "http:// or https://. Fix it in the profile .env (hermes memory setup)."
         )
 
-    def initialize(self, session_id: str, **kwargs) -> None:
-        # Stdlib-only: nothing to connect. Record the agent context so writes can
-        # be refused for non-primary (subagent/cron/flush) sessions.
-        self._agent_context = kwargs.get("agent_context")
-        self._last_recall = None
+    def initialize(self, session_id: str, **kwargs: Any) -> None:
+        # Stdlib-only: nothing to connect. Record the agent context per session so
+        # concurrent sessions never overwrite write-gating or recall state.
+        sid = str(session_id or "")
+        self._touch_store(self._session_contexts, sid, kwargs.get("agent_context"))
+        self._touch_store(self._session_recalls, sid, None)
+        _ACTIVE_SESSION_ID.set(sid)
+        self._last_session_id = sid
 
-    def shutdown(self) -> None:
+    def shutdown(self, session_id: str = "") -> None:
         # Nothing to flush: every request is synchronous and stateless.
-        self._last_recall = None
+        if session_id:
+            sid = str(session_id)
+            self._session_contexts.pop(sid, None)
+            self._session_recalls.pop(sid, None)
+            if self._last_session_id == sid:
+                self._last_session_id = ""
+            if _ACTIVE_SESSION_ID.get("") == sid:
+                _ACTIVE_SESSION_ID.set("")
+            return
+        self._session_contexts.clear()
+        self._session_recalls.clear()
+        self._last_session_id = ""
+        _ACTIVE_SESSION_ID.set("")
 
     # -- configuration ----------------------------------------------------------
 
@@ -266,13 +301,19 @@ class LocalSupermemoryProvider(MemoryProvider):
             },
         ]
 
-    def handle_tool_call(self, tool_name: str, args: dict[str, Any], **kwargs) -> str:
+    def handle_tool_call(self, tool_name: str, args: dict[str, Any], **kwargs: Any) -> str:
         if tool_name == TOOL_SEARCH:
             return self._tool_search(args or {})
         if tool_name == TOOL_LIST:
             return self._tool_list(args or {})
         if tool_name == TOOL_SAVE:
-            return self._tool_save(args or {})
+            has_explicit_context = "agent_context" in kwargs
+            return self._tool_save(
+                args or {},
+                session_id=str(kwargs.get("session_id") or ""),
+                agent_context=kwargs.get("agent_context"),
+                has_explicit_context=has_explicit_context,
+            )
         return json.dumps({"ok": False, "error": f"unknown tool: {tool_name}"})
 
     def _tool_search(self, args: dict[str, Any]) -> str:
@@ -346,8 +387,24 @@ class LocalSupermemoryProvider(MemoryProvider):
             items.append(entry)
         return json.dumps({"ok": True, "count": len(items), "page": page, "items": items})
 
-    def _tool_save(self, args: dict[str, Any]) -> str:
-        context = self._agent_context
+    def _tool_save(
+        self,
+        args: dict[str, Any],
+        *,
+        session_id: str = "",
+        agent_context: str | None = None,
+        has_explicit_context: bool = False,
+    ) -> str:
+        if has_explicit_context:
+            context = agent_context
+        else:
+            sid = self._resolve_session_id(session_id)
+            if sid in self._session_contexts:
+                context = self._session_contexts[sid]
+            elif sid == "" and not self._session_contexts:
+                context = None
+            else:
+                context = "unknown"
         if context is not None and context != "primary":
             return json.dumps(
                 {"ok": False, "error": f"memory writes are disabled in '{context}' contexts"})
@@ -375,21 +432,31 @@ class LocalSupermemoryProvider(MemoryProvider):
             trivial = not (query or "").strip()
         if trivial:
             return ""
+        sid = self._resolve_session_id(session_id)
         try:
             texts = self._search_with_fallback(query.strip(), PREFETCH_LIMIT, SEARCH_TIMEOUT_S)
         except _TRANSPORT_ERRORS as exc:
             logger.warning("supermemory prefetch failed: %s", exc)
-            self._last_recall = None
+            self._touch_store(self._session_recalls, sid, None)
             return ""
         if not texts:
-            self._last_recall = RecallStatus(provider_label=self.name, count=0)
+            self._touch_store(
+                self._session_recalls,
+                sid,
+                RecallStatus(provider_label=self.name, count=0),
+            )
             return ""
         block = "Recalled memory (local supermemory):\n" + "\n".join(f"- {t}" for t in texts)
-        self._last_recall = RecallStatus(provider_label=self.name, count=len(texts))
+        self._touch_store(
+            self._session_recalls,
+            sid,
+            RecallStatus(provider_label=self.name, count=len(texts)),
+        )
         return block
 
-    def recall_status(self) -> RecallStatus | None:
-        return self._last_recall
+    def recall_status(self, session_id: str = "") -> RecallStatus | None:
+        sid = self._resolve_session_id(session_id)
+        return self._session_recalls.get(sid)
 
     # -- turn handling ----------------------------------------------------------------
 

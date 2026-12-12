@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -31,6 +32,8 @@ DOC_CAP = 1000
 PAGE_LIMIT = 100
 MAX_PAGES = 10
 MAX_DOMAIN_FILES = 6
+RETRY_BACKOFFS: tuple[float, ...] = (1.0, 2.0)
+MAX_HTTP_RETRIES = 2
 TOPIC_LINE_RE = re.compile(r"^\[Source:\s*[^|\]]+\|\s*Topic:\s*([^\]]+)\]$")
 
 DOMAIN_SPECS: list[tuple[str, str]] = [
@@ -51,7 +54,42 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Run an immediate publish cycle.",
     )
+    parser.add_argument(
+        "--allow-empty-publish",
+        action="store_true",
+        help="Allow publishing 0 documents even when prior published domain files exist.",
+    )
     return parser.parse_args()
+
+
+def _post_json_with_retry(
+    url: str,
+    body: bytes,
+    headers: dict[str, str],
+    *,
+    label: str,
+) -> Any:
+    """POST JSON to Supermemory with bounded retry on 5xx, URLError, or TimeoutError."""
+    last_err: Exception | None = None
+    for attempt in range(MAX_HTTP_RETRIES + 1):
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310  # internal https URL, explicit timeout
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310  # internal https URL, explicit timeout
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            last_err = RuntimeError(f"{label} HTTP {exc.code}: {err_body}")
+            if 500 <= exc.code < 600 and attempt < MAX_HTTP_RETRIES:
+                time.sleep(RETRY_BACKOFFS[min(attempt, len(RETRY_BACKOFFS) - 1)])
+                continue
+            raise last_err from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            last_err = RuntimeError(f"{label} failed: {exc}")
+            if attempt < MAX_HTTP_RETRIES:
+                time.sleep(RETRY_BACKOFFS[min(attempt, len(RETRY_BACKOFFS) - 1)])
+                continue
+            raise last_err from exc
+    raise last_err or RuntimeError(f"{label} failed")
 
 
 def enumerate_supermemory_docs(sm_cfg: dict[str, str]) -> tuple[list[dict[str, Any]], bool, int]:
@@ -76,15 +114,9 @@ def enumerate_supermemory_docs(sm_cfg: dict[str, str]) -> tuple[list[dict[str, A
                 "includeContent": True,
             }
         ).encode("utf-8")
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310  # internal https URL, explicit timeout
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310  # internal https URL, explicit timeout
-                payload = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")[:300]
-            raise RuntimeError(f"Supermemory /v3/documents/list HTTP {exc.code}: {err_body}") from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
-            raise RuntimeError(f"Supermemory /v3/documents/list failed: {exc}") from exc
+        payload = _post_json_with_retry(
+            url, body, headers, label="Supermemory /v3/documents/list"
+        )
 
         documents = payload.get("memories") if isinstance(payload, dict) else None
         if not isinstance(documents, list) or not documents:
@@ -135,15 +167,9 @@ def fetch_supermemory_profile(sm_cfg: dict[str, str]) -> dict[str, Any]:
         "Authorization": f"Bearer {sm_cfg['SUPERMEMORY_API_KEY']}",
         "Content-Type": "application/json",
     }
-    req = urllib.request.Request(url, data=b"{}", headers=headers, method="POST")  # noqa: S310  # internal https URL, explicit timeout
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310  # internal https URL, explicit timeout
-            payload = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")[:300]
-        raise RuntimeError(f"Supermemory profile HTTP {exc.code}: {err_body}") from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
-        raise RuntimeError(f"Supermemory profile failed: {exc}") from exc
+    payload = _post_json_with_retry(
+        url, b"{}", headers, label="Supermemory profile"
+    )
 
     profile = payload.get("profile") if isinstance(payload, dict) else None
     return profile if isinstance(profile, dict) else {}
@@ -456,7 +482,7 @@ def load_manifest() -> dict[str, dict[str, str]]:
     }
 
 
-def run_publish() -> int:
+def run_publish(*, allow_empty_publish: bool = False) -> int:
     """Execute one publish cycle while holding sync.lock."""
     gog_env = build_gog_env()
     sm_cfg = load_client_env()
@@ -464,6 +490,48 @@ def run_publish() -> int:
     published_folder_id = folders["published"]["id"]
 
     all_docs, capped, total_items = enumerate_supermemory_docs(sm_cfg)
+    live_entries = [
+        entry
+        for entry in gog_drive_ls_all(parent_id=published_folder_id, env=gog_env)
+        if not entry.get("trashed", False)
+        and entry.get("mimeType") != FOLDER_MIME_TYPE
+        and isinstance(entry.get("id"), str)
+        and entry["id"]
+    ]
+    live_by_id = {entry["id"]: entry for entry in live_entries}
+    live_by_name = {
+        str(entry.get("name")): entry
+        for entry in live_entries
+        if isinstance(entry.get("name"), str)
+    }
+    old_manifest = load_manifest()
+
+    meta_files = {"00-INDEX.md", "01-PROFILE.md"}
+    prior_manifest_domains = [k for k in old_manifest if k not in meta_files]
+    prior_drive_domains = [
+        str(entry.get("name"))
+        for entry in live_entries
+        if isinstance(entry.get("name"), str) and entry.get("name") not in meta_files
+    ]
+    prior_local_domains = (
+        [p.name for p in PUBLISHED_DIR.glob("*.md") if p.name not in meta_files]
+        if PUBLISHED_DIR.exists()
+        else []
+    )
+    if (
+        len(all_docs) == 0
+        and not allow_empty_publish
+        and (prior_manifest_domains or prior_drive_domains or prior_local_domains)
+    ):
+        print(
+            f"{utc_now_iso()} ERROR publish aborted: Supermemory returned 0 docs while "
+            f"existing published domain files exist (manifest={len(prior_manifest_domains)}, "
+            f"drive={len(prior_drive_domains)}, local={len(prior_local_domains)}). "
+            "Refusing to wipe local/Drive published files; pass --allow-empty-publish to override.",
+            flush=True,
+        )
+        return 1
+
     profile = fetch_supermemory_profile(sm_cfg)
     grouped = group_docs_by_domain(all_docs)
 
@@ -485,23 +553,6 @@ def run_publish() -> int:
     for existing in PUBLISHED_DIR.glob("*.md"):
         if existing.name not in rendered:
             existing.unlink()
-
-    live_entries = [
-        entry
-        for entry in gog_drive_ls_all(parent_id=published_folder_id, env=gog_env)
-        if not entry.get("trashed", False)
-        and entry.get("mimeType") != FOLDER_MIME_TYPE
-        and isinstance(entry.get("id"), str)
-        and entry["id"]
-    ]
-    live_by_id = {entry["id"]: entry for entry in live_entries}
-    live_by_name = {
-        str(entry.get("name")): entry
-        for entry in live_entries
-        if isinstance(entry.get("name"), str)
-    }
-
-    old_manifest = load_manifest()
     new_manifest: dict[str, dict[str, str]] = {}
     uploaded_count = 0
     skipped_count = 0
@@ -587,12 +638,12 @@ def run_publish() -> int:
 
 
 def main() -> int:
-    _ = parse_args()
+    args = parse_args()
     with sync_lock() as acquired:
         if not acquired:
             print(f"{utc_now_iso()} publish skipped: sync.lock held", flush=True)
             return 0
-        return run_publish()
+        return run_publish(allow_empty_publish=args.allow_empty_publish)
 
 
 if __name__ == "__main__":

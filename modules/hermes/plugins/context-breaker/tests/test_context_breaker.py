@@ -508,5 +508,121 @@ class ContextBreakerTests(unittest.TestCase):
         )
 
 
+    def test_provider_prefixed_local_and_65k_models_hit_48k_cap(self) -> None:
+        (self.hermes_home / "config.yaml").write_text(
+            "\n".join(
+                [
+                    "providers:",
+                    "  llm-arbiter:",
+                    "    api: http://127.0.0.1:8081/v1",
+                    '    api_key: "strata-local"',
+                    "    default_model: qwen4-35b-a3b-gsq-rco-iq3_xxs",
+                    "    models:",
+                    "      qwen4-35b-a3b-gsq-rco-iq3_xxs:",
+                    "        context_length: 65536",
+                    "  custom-65k:",
+                    "    models:",
+                    "      compact-cloud-model:",
+                    "        context_length: 65536",
+                    "delegation:",
+                    "  backends:",
+                    "    model_map:",
+                    "      options:",
+                    "        - name: lmstudio-local",
+                    "          provider: openai",
+                    "          model: ternary-bonsai-2-9b",
+                    "          base_url: http://localhost:1234/v1",
+                    '          api_key: "not-needed"',
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        big_text = "x" * int(60_000 * cb.CHARS_PER_TOKEN)
+        for model_name in (
+            "llm-arbiter/qwen4-35b-a3b-gsq-rco-iq3_xxs",
+            "lmstudio-local/any-local-model",
+            "ternary-bonsai-2-9b",
+            "compact-cloud-model",
+        ):
+            res = cb._hook(
+                session_id=f"sess-{model_name}",
+                conversation_history=[{"role": "user", "content": big_text}],
+                model=model_name,
+            )
+            self.assertIsInstance(res, dict, model_name)
+            self.assertEqual(res["action"], "block", model_name)
+            self.assertIn("48,000", res["message"], model_name)
+
+        # Paid 65k cloud model still gets blocked under spend-breaker (not treated as local).
+        (self.hermes_home / "state" / "spend-breaker-mode").write_text(
+            "free-only-openrouter\n", encoding="utf-8"
+        )
+        self.assertFalse(cb.is_free_or_local_model("compact-cloud-model"))
+
+    def test_spend_breaker_blocks_empty_model_and_fails_closed_on_errors(self) -> None:
+        (self.hermes_home / "state" / "spend-breaker-mode").write_text(
+            "free-only-openrouter\n", encoding="utf-8"
+        )
+        for empty_model in ("", "   "):
+            self.assertFalse(cb.is_free_or_local_model(empty_model))
+            res = cb._hook(
+                session_id="sess-empty-model",
+                conversation_history=[{"role": "user", "content": "hi"}],
+                model=empty_model,
+            )
+            self.assertIsInstance(res, dict)
+            self.assertEqual(res["action"], "block")
+
+        with mock.patch.object(
+            cb, "_local_models_from_config", side_effect=RuntimeError("corrupt config")
+        ):
+            res_err = cb._hook(
+                session_id="sess-err-closed",
+                conversation_history=[{"role": "user", "content": "hi"}],
+                model="z-ai/glm-5.3",
+            )
+        self.assertIsInstance(res_err, dict)
+        self.assertEqual(res_err["action"], "block")
+        self.assertIn("fail-closed", res_err["message"])
+
+        with mock.patch.object(
+            cb, "_spend_breaker_mode", side_effect=PermissionError("unreadable")
+        ):
+            res_mode_err = cb._hook(
+                session_id="sess-mode-err",
+                conversation_history=[{"role": "user", "content": "hi"}],
+                model="z-ai/glm-5.3",
+            )
+        self.assertIsInstance(res_mode_err, dict)
+        self.assertEqual(res_mode_err["action"], "block")
+
+    def test_chunked_write_nudge_scoped_to_recent_turn_only(self) -> None:
+        big_old_read = {"role": "tool", "content": "line\n" * (cb.LARGE_READ_LINE_THRESHOLD + 1)}
+        stale_history = [
+            {"role": "user", "content": "read file"},
+            big_old_read,
+            {"role": "assistant", "content": "done", "finish_reason": "length"},
+            {"role": "user", "content": "next short question"},
+            {"role": "assistant", "content": "short clean reply", "finish_reason": "stop"},
+            {"role": "user", "content": "another short follow-up"},
+        ]
+        self.assertFalse(cb._history_needs_chunked_write(stale_history))
+        self.assertIsNone(
+            cb._hook(
+                session_id="sess-stale-history",
+                conversation_history=stale_history,
+                model="test-model",
+            )
+        )
+
+        # Immediately preceding truncated assistant turn before current user turn still triggers.
+        recent_trunc = [
+            {"role": "user", "content": "write code"},
+            {"role": "assistant", "content": "partial...", "finish_reason": "length"},
+            {"role": "user", "content": "continue"},
+        ]
+        self.assertTrue(cb._history_needs_chunked_write(recent_trunc))
+
 if __name__ == "__main__":
     unittest.main()

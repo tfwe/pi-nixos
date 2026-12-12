@@ -346,6 +346,18 @@ in
         - "*/run/secrets*"
         - "*/proc/*/environ*"
         - "sudo mount *"
+        - "gog gmail send*"
+        - "*gog gmail send*"
+        - "*gog * gmail send*"
+        - "gog mail send*"
+        - "*gog mail send*"
+        - "*gog * mail send*"
+        - "*whatsapp*send*"
+        - "*whatsapp*reply*"
+        - "*whatsapp*react*"
+        - "*whatsapp*delete*"
+        - "*WHATSAPP_READ_ONLY=0*"
+        - "*GMAIL_MODE=send*"
 
     platforms:
       telegram:
@@ -460,6 +472,7 @@ in
         "HERMES_SKIP_CHMOD=1"
         "LM_API_KEY=lm-studio"
         "HERMES_SUPERVISED_CHILD=1"
+        "GMAIL_MODE=draft-only"
       ];
       EnvironmentFile = [
         config.sops.secrets.hermes_env.path
@@ -510,6 +523,7 @@ in
         "HERMES_HOME_MODE=0750"
         "HERMES_SKIP_CHMOD=1"
         "LM_API_KEY=lm-studio"
+        "GMAIL_MODE=draft-only"
       ];
       EnvironmentFile = [
         config.sops.secrets.hermes_env.path
