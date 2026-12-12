@@ -186,6 +186,8 @@
   systemd.services.samba-smbd = {
     after = [ "tailscaled.service" "network-online.target" "mnt-ssd.mount" ];
     wants = [ "tailscaled.service" "network-online.target" ];
+    partOf = [ "mnt-ssd.mount" ];
+    wantedBy = [ "mnt-ssd.mount" ];
     serviceConfig = {
       ExecStartPre = [ "${pkgs.util-linux}/bin/mountpoint -q /mnt/ssd" ];
       Restart = "on-failure";

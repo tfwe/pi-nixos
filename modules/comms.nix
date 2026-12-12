@@ -231,6 +231,7 @@ in
     systemd.services.photoprism = {
       after = [ "mnt-ssd.mount" "network-online.target" "tailscaled.service" ];
       wants = [ "network-online.target" "tailscaled.service" ];
+      wantedBy = [ "mnt-ssd.mount" ];
       unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
       # ADR D-45 (Issue #17): clear static PHOTOPRISM_HTTP_HOST so sops-rendered
       # photoprism.env binds PhotoPrism exclusively to pi_tailscale_ip.

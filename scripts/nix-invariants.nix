@@ -62,6 +62,8 @@ in
   sambaOpenFirewall = cfg.services.samba.openFirewall;
   sambaGlobal = cfg.services.samba.settings.global;
   sambaSmbdExecStartPre = cfg.systemd.services.samba-smbd.serviceConfig.ExecStartPre or [ ];
+  sambaSmbdWantedBy = cfg.systemd.services.samba-smbd.wantedBy or [ ];
+  sambaSmbdPartOf = cfg.systemd.services.samba-smbd.partOf or [ ];
 
   firewallTrusted = cfg.networking.firewall.trustedInterfaces;
   lanTCPPorts = cfg.networking.firewall.allowedTCPPorts;
@@ -110,6 +112,7 @@ in
   );
 
   supermemory = {
+    wantedBy = cfg.systemd.services.supermemory.wantedBy or [ ];
     timeoutStop = cfg.systemd.services.supermemory.serviceConfig.TimeoutStopSec;
     bindReadOnlyPaths = cfg.systemd.services.supermemory.serviceConfig.BindReadOnlyPaths or [ ];
     memoryHigh = cfg.systemd.services.supermemory.serviceConfig.MemoryHigh or null;
@@ -284,7 +287,7 @@ in
   piCommsWorkloads = cfg.piComms.workloads;
 
   photoprism = {
-    inherit (cfg.systemd.services.photoprism) after;
+    inherit (cfg.systemd.services.photoprism) after wantedBy;
     dynamicUser = cfg.systemd.services.photoprism.serviceConfig.DynamicUser;
     hostEnv = cfg.systemd.services.photoprism.environment.PHOTOPRISM_HTTP_HOST or null;
     envFiles = cfg.systemd.services.photoprism.serviceConfig.EnvironmentFile or [ ];
