@@ -34,6 +34,8 @@ from typing import Any
 DEFAULT_MAX_TOKENS = 200_000
 LOCAL_65K_MAX_PROMPT_TOKENS = 48_000
 LOCAL_65K_MODEL_PREFIXES = ("qwen4-35b",)
+LOCAL_PROVIDER_PREFIXES = ("llm-arbiter/", "lmstudio-local/")
+LOCAL_65K_CONTEXT_LENGTH = 65_536
 CHARS_PER_TOKEN = 3.6  # conservative for mixed prose + code + JSON
 SPEND_MODE_FREE_ONLY = "free-only-openrouter"
 TASK_CHECKPOINTS_SECTION_ID = "active-task-checkpoints"
@@ -241,9 +243,90 @@ def _limit(cfg: dict[str, Any] | None = None) -> int:
         return DEFAULT_MAX_TOKENS
 
 
+def _small_context_models_from_config() -> set[str]:
+    """Collect provider model IDs in config.yaml declared with context_length <= 65536."""
+    try:
+        with open(os.path.join(_home(), "config.yaml"), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return set()
+
+    small_models: set[str] = set()
+    in_providers = False
+    prov_indent: int | None = None
+    in_models = False
+    models_indent: int | None = None
+    model_indent: int | None = None
+    current_model = ""
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if not in_providers:
+            if indent == 0 and stripped == "providers:":
+                in_providers = True
+            continue
+        if indent == 0:
+            break
+        if prov_indent is None or indent <= prov_indent:
+            prov_indent = indent
+            in_models = False
+            models_indent = None
+            model_indent = None
+            current_model = ""
+            continue
+        if in_models and models_indent is not None and indent <= models_indent:
+            in_models = False
+            models_indent = None
+            model_indent = None
+            current_model = ""
+        if stripped == "models:":
+            in_models = True
+            models_indent = indent
+            model_indent = None
+            current_model = ""
+            continue
+        if not in_models:
+            continue
+        if (model_indent is None or indent <= model_indent) and stripped.endswith(":"):
+            model_indent = indent
+            current_model = _strip_yaml_scalar(stripped[:-1])
+            continue
+        if current_model:
+            m_ctx = re.match(r"^context_length\s*:\s*(.+)$", stripped)
+            if m_ctx:
+                raw_ctx = _strip_yaml_scalar(m_ctx.group(1))
+                try:
+                    ctx_len = int(raw_ctx)
+                except ValueError:
+                    continue
+                if 0 < ctx_len <= LOCAL_65K_CONTEXT_LENGTH:
+                    small_models.add(current_model)
+    return small_models
+
+
 def _effective_max_tokens(configured_max: int, model: str | None, cfg: dict[str, Any]) -> int:
     normalized = str(model or "").strip().lower()
-    if any(normalized.startswith(prefix) for prefix in LOCAL_65K_MODEL_PREFIXES):
+    base_model = normalized.split("/", 1)[-1]
+    try:
+        local_models = {m.lower() for m in _local_models_from_config()}
+    except OSError:
+        local_models = set()
+    small_models = {m.lower() for m in _small_context_models_from_config()}
+    is_65k_local = (
+        any(
+            normalized.startswith(prefix) or base_model.startswith(prefix)
+            for prefix in LOCAL_65K_MODEL_PREFIXES
+        )
+        or any(normalized.startswith(prefix) for prefix in LOCAL_PROVIDER_PREFIXES)
+        or normalized in local_models
+        or base_model in local_models
+        or normalized in small_models
+        or base_model in small_models
+    )
+    if is_65k_local:
         local_max = LOCAL_65K_MAX_PROMPT_TOKENS
         raw_local = cfg.get("local_max_prompt_tokens") if isinstance(cfg, dict) else None
         if raw_local is not None and not isinstance(raw_local, bool):
@@ -265,7 +348,7 @@ def _spend_breaker_mode() -> str:
     try:
         with open(_state("spend-breaker-mode"), encoding="utf-8") as fh:
             return fh.read().strip()
-    except OSError:
+    except FileNotFoundError:
         return ""
 
 
@@ -298,7 +381,7 @@ def _local_models_from_config() -> set[str]:
     try:
         with open(os.path.join(_home(), "config.yaml"), encoding="utf-8") as fh:
             lines = fh.read().splitlines()
-    except OSError:
+    except FileNotFoundError:
         return set()
 
     local_models: set[str] = set()
@@ -416,13 +499,14 @@ def _local_models_from_config() -> set[str]:
 
 
 def is_free_or_local_model(model: str) -> bool:
-    cleaned = model.strip()
+    cleaned = str(model or "").strip()
     if not cleaned:
+        return False
+    lowered = cleaned.lower()
+    if lowered.endswith(":free"):
         return True
-    if cleaned.lower().endswith(":free"):
-        return True
-    local_models = _local_models_from_config()
-    return cleaned in local_models or cleaned.split("/", 1)[-1] in local_models
+    local_models = {m.lower() for m in _local_models_from_config()}
+    return lowered in local_models or lowered.split("/", 1)[-1] in local_models
 
 
 def spend_block_message(model: str, mode: str) -> str:
@@ -510,15 +594,34 @@ def _message_text(msg: Any) -> str:
 
 
 def _history_needs_chunked_write(history: Any) -> bool:
-    """True when the outgoing turn carries a >200-line payload or a prior truncated turn."""
-    if not isinstance(history, list):
+    """True when the most recent turn/tool results carry >200 lines or finish_reason=length."""
+    if not isinstance(history, list) or not history:
         return False
-    for msg in history:
-        if isinstance(msg, dict) and msg.get("finish_reason") == "length":
-            return True
-        if _message_text(msg).count("\n") + 1 > LARGE_READ_LINE_THRESHOLD:
-            return True
-    return False
+
+    recent: list[Any] = []
+    first_non_tool_idx: int | None = None
+    for idx in range(len(history) - 1, -1, -1):
+        msg = history[idx]
+        recent.append(msg)
+        role = msg.get("role") if isinstance(msg, dict) else None
+        if role != "tool":
+            first_non_tool_idx = idx
+            break
+
+    last_assistant: Any = None
+    if first_non_tool_idx is not None:
+        head_msg = history[first_non_tool_idx]
+        head_role = head_msg.get("role") if isinstance(head_msg, dict) else None
+        if head_role == "assistant":
+            last_assistant = head_msg
+        elif head_role == "user" and first_non_tool_idx > 0:
+            prev_msg = history[first_non_tool_idx - 1]
+            if isinstance(prev_msg, dict) and prev_msg.get("role") == "assistant":
+                last_assistant = prev_msg
+
+    if isinstance(last_assistant, dict) and last_assistant.get("finish_reason") == "length":
+        return True
+    return any(_message_text(msg).count("\n") + 1 > LARGE_READ_LINE_THRESHOLD for msg in recent)
 
 
 def write_gate_block_message(tool_name: str, lines: int, size_bytes: int) -> str:
@@ -569,6 +672,7 @@ def _write_size_hook(tool_name: str = "", args: Any = None, **kwargs):
 
 
 def _hook(session_id: str = "", conversation_history: Any = None, model: str = "", **kwargs):
+    spend_file_exists = os.path.exists(_state("spend-breaker-mode"))
     try:
         spend_mode = _spend_breaker_mode()
         if spend_mode == SPEND_MODE_FREE_ONLY and not is_free_or_local_model(str(model or "")):
@@ -582,7 +686,31 @@ def _hook(session_id: str = "", conversation_history: Any = None, model: str = "
             })
             if not spend_dry:
                 return {"action": "block", "message": spend_block_message(str(model), spend_mode)}
+    except Exception as exc:
+        if spend_file_exists:
+            try:
+                spend_dry = _spend_dry_run()
+            except Exception:
+                spend_dry = False
+            _log_spend_event({
+                "ts": time.time(),
+                "session_id": session_id,
+                "model": model,
+                "mode": "unknown",
+                "action": "would_block_error" if spend_dry else "block_error",
+                "error": str(exc),
+            })
+            if not spend_dry:
+                return {
+                    "action": "block",
+                    "message": (
+                        f"Spend breaker active (fail-closed on evaluation error: {exc}): "
+                        f"model '{model}' was blocked before any LLM call. Switch to a free "
+                        f"or local route ({_FALLBACK_GUIDANCE})."
+                    ),
+                }
 
+    try:
         cfg = _load_config()
         toks = estimate_tokens(conversation_history)
         limit = _effective_max_tokens(_limit(cfg), model, cfg)

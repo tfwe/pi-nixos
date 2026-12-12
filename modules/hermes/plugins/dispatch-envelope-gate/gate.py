@@ -38,6 +38,9 @@ _WRITER_FACTS_NEGATIONS = frozenset({"none", "n/a", "self-contained", "no facts"
 # put together. Thresholds are characters (~4 chars/token), checked without any I/O.
 _BRIEF_SOFT_CHARS = 120_000  # ~30k tokens: allowed only when the brief cites a path
 _BRIEF_HARD_CHARS = 240_000  # ~60k tokens: refuse outright, file offload required
+_LOCAL_BRIEF_SOFT_CHARS = 24_000  # ~6k tokens on 65K local routes unless citing a path
+_LOCAL_BRIEF_HARD_CHARS = 48_000  # ~12k tokens hard cap on 65K local routes
+_DEFAULT_MAX_ITERATIONS = 250
 _PATH_CITATION = re.compile(r"""(?:^|[\s("'`])(?:~|/)[\w.@%+-]{3,}""")
 
 _ROUTES_CACHE: frozenset[str] | None = None
@@ -209,12 +212,117 @@ def _load_route_models_and_local() -> dict[str, tuple[str, bool]]:
         return {}
 
 
+def _load_max_iterations() -> int:
+    """Parse delegation.max_iterations from HERMES_HOME/config.yaml without PyYAML."""
+    try:
+        with open(os.path.join(_hermes_home(), "config.yaml"), encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return _DEFAULT_MAX_ITERATIONS
+
+    in_delegation = False
+    delegation_indent: int | None = None
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if not in_delegation:
+            if indent == 0 and stripped == "delegation:":
+                in_delegation = True
+                delegation_indent = indent
+            continue
+        if delegation_indent is not None and indent <= delegation_indent:
+            break
+        match = re.match(r"^max_iterations\s*:\s*(.+)$", stripped)
+        if match:
+            raw = match.group(1).strip().strip("\"'").strip()
+            try:
+                val = int(raw)
+            except ValueError:
+                return _DEFAULT_MAX_ITERATIONS
+            return val if val > 0 else _DEFAULT_MAX_ITERATIONS
+    return _DEFAULT_MAX_ITERATIONS
+
+
+def _known_local_models(route_models: dict[str, tuple[str, bool]]) -> set[str]:
+    """Collect lowercased local model IDs from model_map routes and local providers."""
+    local_models: set[str] = {
+        model.strip().lower()
+        for model, is_local in route_models.values()
+        if is_local and model.strip()
+    }
+    try:
+        with open(os.path.join(_hermes_home(), "config.yaml"), encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return local_models
+
+    in_providers = False
+    prov_indent: int | None = None
+    in_models = False
+    models_indent: int | None = None
+    prov_local = False
+    prov_models: set[str] = set()
+
+    def _flush() -> None:
+        if prov_local:
+            local_models.update(prov_models)
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if not in_providers:
+            if indent == 0 and stripped == "providers:":
+                in_providers = True
+            continue
+        if indent == 0:
+            _flush()
+            break
+        if prov_indent is None or indent <= prov_indent:
+            _flush()
+            prov_indent = indent
+            in_models = False
+            models_indent = None
+            prov_local = False
+            prov_models = set()
+            continue
+        if in_models and models_indent is not None and indent <= models_indent:
+            in_models = False
+            models_indent = None
+        if in_models and stripped.endswith(":"):
+            model_name = stripped[:-1].strip().strip("\"'").strip().lower()
+            if model_name:
+                prov_models.add(model_name)
+            continue
+        if stripped == "models:":
+            in_models = True
+            models_indent = indent
+            continue
+        m_kv = re.match(r"^(api|base_url|api_key|default_model)\s*:\s*(.+)$", stripped)
+        if not m_kv:
+            continue
+        key, val = m_kv.group(1), m_kv.group(2).strip().strip("\"'").strip()
+        if (key in ("api", "base_url") and _is_local_url(val)) or (
+            key == "api_key" and val in _LOCAL_API_KEYS
+        ):
+            prov_local = True
+        elif key == "default_model" and val:
+            prov_models.add(val.lower())
+    else:
+        if in_providers:
+            _flush()
+    return local_models
+
+
 def _is_free_or_local_route(model: str, is_local: bool = False) -> bool:
     if is_local:
         return True
-    cleaned = model.strip()
+    cleaned = str(model or "").strip()
     if not cleaned:
-        return True
+        return False
     return cleaned.lower().endswith(":free")
 
 
@@ -267,13 +375,23 @@ def _path_fault(raw: str) -> str | None:
         return "no path given"
     if not value.startswith("/"):
         return f"path {value!r} is not absolute"
-    if not (value == _CONTEXT_ROOT or value.startswith(_CONTEXT_ROOT + "/")):
+    root_norm = os.path.normpath(_CONTEXT_ROOT)
+    if not (value == root_norm or value.startswith(root_norm + "/")):
         return f"path {value} is outside {_CONTEXT_ROOT}"
-    dotted = [segment for segment in value.split("/") if segment.startswith(".")]
+    raw_rel = value[len(root_norm) :].lstrip("/")
+    dotted = [segment for segment in raw_rel.split("/") if segment.startswith(".")]
     if dotted:
         return f"path {value} has dot-named segment {dotted[0]!r}"
     if not os.path.exists(value):
         return f"path {value} does not exist on disk"
+    root_real = os.path.realpath(_CONTEXT_ROOT)
+    real = os.path.realpath(value)
+    if not (real == root_real or real.startswith(root_real + "/")):
+        return f"path {value} resolves outside {_CONTEXT_ROOT}"
+    real_rel = real[len(root_real) :].lstrip("/")
+    real_dotted = [segment for segment in real_rel.split("/") if segment.startswith(".")]
+    if real_dotted:
+        return f"path {value} resolves to dot-named segment {real_dotted[0]!r}"
     return None
 
 
@@ -413,14 +531,14 @@ def _waiver(context: str) -> tuple[bool, str | None]:
         if not match:
             continue
         tail = match.group(1).strip()
-        if tail.startswith(("—", "-")):
-            reason = tail[1:].strip()
+        if not tail:
+            invalid = "brief.ENVELOPE: supply 'waived - <reason>' with a reason of at least 20 characters"
+        else:
+            reason = tail[1:].strip() if tail.startswith(("—", "-")) else tail
             if len(reason) >= 20:
                 valid = True
             else:
-                invalid = "brief.ENVELOPE: supply a waiver reason of at least 20 characters after 'waived —'"
-        else:
-            invalid = "brief.ENVELOPE: supply 'waived — <reason>' with a reason of at least 20 characters"
+                invalid = "brief.ENVELOPE: supply a waiver reason of at least 20 characters after 'waived -'"
     return valid and invalid is None, invalid
 
 
@@ -491,7 +609,9 @@ def validate_dispatch(tool_name: Any, args: Any) -> dict[str, str] | None:
         os.path.join(_hermes_home(), "state", "spend-breaker-dry-run")
     ):
         spend_mode = ""
-    route_models = _load_route_models_and_local() if spend_mode == _SPEND_MODE_FREE_ONLY else {}
+    route_models = _load_route_models_and_local()
+    local_models = _known_local_models(route_models) if spend_mode == _SPEND_MODE_FREE_ONLY else set()
+    max_iterations = _load_max_iterations()
 
     errors: list[tuple[int, str, list[str]]] = []
     first_goals: dict[str, int] = {}
@@ -526,19 +646,31 @@ def validate_dispatch(tool_name: Any, args: Any) -> dict[str, str] | None:
                 choices = ", ".join(sorted(allowed_routes()))
                 violations.append(f"option: supply exactly one route: {choices}")
             elif spend_mode == _SPEND_MODE_FREE_ONLY:
-                route_model, is_local = route_models.get(option, ("", False))
                 explicit_model = task.get("model")
                 if isinstance(explicit_model, str) and explicit_model.strip():
-                    if not _is_free_or_local_route(explicit_model, is_local):
+                    cleaned_explicit = explicit_model.strip()
+                    lowered_explicit = cleaned_explicit.lower()
+                    override_is_local = (
+                        lowered_explicit in local_models
+                        or lowered_explicit.split("/", 1)[-1] in local_models
+                    )
+                    if not _is_free_or_local_route(cleaned_explicit, override_is_local):
                         violations.append(
-                            f"spend_breaker: mode '{spend_mode}' blocks paid model '{explicit_model.strip()}'; "
+                            f"spend_breaker: mode '{spend_mode}' blocks paid model '{cleaned_explicit}'; "
                             "use a :free or local route (researcher, verifier, lmstudio-local)"
                         )
-                elif route_model and not _is_free_or_local_route(route_model, is_local):
+                elif option not in route_models:
                     violations.append(
-                        f"spend_breaker: mode '{spend_mode}' blocks paid route '{option}' ({route_model}); "
+                        f"spend_breaker: mode '{spend_mode}' blocks unmapped route '{option}' (missing from config.yaml); "
                         "use a :free or local route (researcher, verifier, lmstudio-local)"
                     )
+                else:
+                    route_model, is_local = route_models[option]
+                    if not _is_free_or_local_route(route_model, is_local):
+                        violations.append(
+                            f"spend_breaker: mode '{spend_mode}' blocks paid route '{option}' ({route_model or 'unknown'}); "
+                            "use a :free or local route (researcher, verifier, lmstudio-local)"
+                        )
 
             context_value = task.get("context")
             context = context_value if isinstance(context_value, str) else ""
@@ -571,19 +703,34 @@ def validate_dispatch(tool_name: Any, args: Any) -> dict[str, str] | None:
                     elif not values[key] and not (option == "writer" and key == "FACTS"):
                         violations.append(f"{field}: supply a non-empty value after '{key}:'")
                 ceiling = values.get("CEILING")
-                if ceiling and not re.search(r"\d", ceiling):
-                    violations.append("brief.CEILING: include a numeric max-turn budget")
+                if ceiling:
+                    m_ceil = re.search(r"(?<![A-Za-z0-9_])-?\d+", ceiling)
+                    if m_ceil is None:
+                        violations.append("brief.CEILING: include a numeric max-turn budget")
+                    else:
+                        turn_budget = int(m_ceil.group(0))
+                        if turn_budget < 1 or turn_budget > max_iterations:
+                            violations.append(
+                                f"brief.CEILING: include a positive integer max-turn budget between 1 and {max_iterations}"
+                            )
+                is_local_route = (
+                    bool(route_models.get(option, ("", False))[1])
+                    if isinstance(option, str)
+                    else False
+                )
+                soft_chars = _LOCAL_BRIEF_SOFT_CHARS if is_local_route else _BRIEF_SOFT_CHARS
+                hard_chars = _LOCAL_BRIEF_HARD_CHARS if is_local_route else _BRIEF_HARD_CHARS
                 brief_chars = len(effective_brief)
                 approx_tokens = brief_chars // 4
-                if brief_chars > _BRIEF_HARD_CHARS:
+                if brief_chars > hard_chars:
                     violations.append(
                         f"brief: {brief_chars} characters (~{approx_tokens:,} tokens) is over the "
-                        f"{_BRIEF_HARD_CHARS}-character ceiling. Write the material to a file and cite "
+                        f"{hard_chars}-character ceiling. Write the material to a file and cite "
                         "its path in PATHS: - the child reads it for itself at a fraction of the cost "
                         "of a pasted corpus. If the size is genuinely unavoidable, waive with "
                         "'ENVELOPE: waived - <reason of 20+ characters>'."
                     )
-                elif brief_chars > _BRIEF_SOFT_CHARS and not _PATH_CITATION.search(effective_brief):
+                elif brief_chars > soft_chars and not _PATH_CITATION.search(effective_brief):
                     violations.append(
                         f"brief: {brief_chars} characters (~{approx_tokens:,} tokens) with no file path "
                         "cited. Pasting source material bills it at fresh-input rate in full; write it "

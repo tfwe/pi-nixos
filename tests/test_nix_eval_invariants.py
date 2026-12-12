@@ -410,6 +410,14 @@ class NixEvalInvariantsTest(unittest.TestCase):
             "threshold: 0.38",
             "threshold_tokens: 22000",
             "request_timeout_seconds: 120",
+            '- "gog gmail send*"',
+            '- "*gog gmail send*"',
+            '- "*gog * gmail send*"',
+            '- "gog mail send*"',
+            '- "*gog mail send*"',
+            '- "*whatsapp*send*"',
+            '- "*WHATSAPP_READ_ONLY=0*"',
+            '- "*GMAIL_MODE=send*"',
         ):
             assert required in hc, f"hermes-config.yaml missing {required!r}"
         for retired in (
@@ -492,6 +500,8 @@ class NixEvalInvariantsTest(unittest.TestCase):
             assert not any(p.lstrip("-").startswith("/home/") for p in svc["envFiles"])
             assert "HERMES_MANAGED=nixos" in svc["environment"]
             assert "HERMES_HOME_MODE=0750" in svc["environment"]
+            assert "GMAIL_MODE=draft-only" in svc["environment"]
+            assert "GMAIL_MODE=send" not in svc["environment"]
             assert "supermemory.service" in svc["after"]
 
         hd_exec = self.cfg["hermes"]["hermes-dashboard"]["execStart"]
