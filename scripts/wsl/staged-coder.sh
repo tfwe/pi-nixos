@@ -701,9 +701,10 @@ else
       LATEST_ADR_LINE="Latest ADR on origin/main: D-${LATEST_ADR_NUM}; if this PR introduces a durable architectural, security, or custody decision, append D-${NEXT_ADR_NUM} to docs/DECISIONS.md (keep the single Markdown table row <= 900 chars)."
     fi
   fi
+  WSL_WIN_REPO_DIR="$(wslpath -w "$REPO_DIR" 2>/dev/null || true)"
   PLAN_PROMPT="$WORKDIR/plan_prompt.txt"
   cat > "$PLAN_PROMPT" << EOF
-You are the Staff Architect planning a single PR in ${REPO_SLUG} (working directory: ${REPO_DIR}).
+You are the Staff Architect planning a single PR in ${REPO_SLUG} (working directory: ${REPO_DIR}${WSL_WIN_REPO_DIR:+; Windows UNC path: ${WSL_WIN_REPO_DIR}}).
 Read ONLY the relevant repository files and output a compact, self-contained Markdown implementation blueprint (<= 160 lines) for a local qwen4 35b coding agent with a 65k context window.
 
 Hard rules:
@@ -711,6 +712,7 @@ Hard rules:
 - Keep scope strictly minimal and faithful to ARCHITECTURE.md and docs/app-flake-contract.md (if present); append durable architectural/security/custody ADRs to docs/DECISIONS.md (keep new ADR rows <= 900 chars).
 - Give exact file paths, exact symbols/blocks to add or replace, and exact snippets so the local worker does NOT need to explore unrelated files.
 - Do NOT edit any files yourself in this planning stage.
+- Tooling hygiene (headless --print mode): use your built-in file-read and search tools directly on the workspace path (${WSL_WIN_REPO_DIR:-$REPO_DIR}) instead of shelling out to wsl.exe; NEVER spawn background or async shell tasks (run any shell command synchronously in the foreground).
 
 Additional directive:
 ${TASK_EXTRA}
@@ -723,7 +725,7 @@ EOF
   fi
 
   AGY_RUN_AGY="$AGY_BIN" AGY_RUN_JOURNAL="$AGY_JOURNAL" \
-    "$AGY_RUN" --mode plan --model "$AGY_PLAN_MODEL" --no-remote-control --yes --timeout 300 \
+    "$AGY_RUN" --mode plan --model "$AGY_PLAN_MODEL" --no-remote-control --yes --timeout 180 \
     < "$PLAN_PROMPT" > "$PLAN_MD"
 
   PLAN_LINES="$(wc -l < "$PLAN_MD")"
@@ -774,6 +776,7 @@ CRITICAL EFFICIENCY & SAFETY RULES:
 - Read ONLY the exact target files named in the plan (using targeted line ranges), apply all edits cleanly, and run \`git add -A\`, then STOP immediately (do NOT run \`nix flake lock\` yourself — the outer orchestrator locks \`flake.nix\` automatically with host Nix credentials right after you exit).
 - Do NOT run \`./scripts/check.sh\` yourself — the outer orchestrator runs it automatically right after you exit.
 - Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, scripts/review_diff.py, or scripts/check.sh; never run git commit, never push, never merge, never run nixos-rebuild.
+Use built-in file tools on ${WSL_WIN_REPO_DIR:-$REPO_DIR}; NEVER spawn background or async shell tasks in headless --print mode.
 
 === IMPLEMENTATION PLAN ===
 $(cat "$PLAN_MD")
@@ -873,6 +876,7 @@ fi
 # STAGE 3: CONDITIONAL NEON RESCUE (ONLY IF STAGE 2 STALLED)
 # ==============================================================================
 if [ "$VERIFY_OK" -ne 1 ]; then
+  WSL_WIN_REPO_DIR="${WSL_WIN_REPO_DIR:-$(wslpath -w "$REPO_DIR" 2>/dev/null || true)}"
   RESCUE_PROMPT="$WORKDIR/rescue_prompt.txt"
   if [ "$STAGE2_OFFLOADED_TO_AGY" -eq 1 ]; then
     AGY_PHASE_LABEL="agy direct offload"
@@ -893,6 +897,7 @@ EOF
     cat > "$RESCUE_PROMPT" << EOF
 Local qwen4 35b implemented the plan in ${REPO_DIR} on branch ${BRANCH}, but verification still fails.
 Make the minimal surgical fix so verification passes. Never touch secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, scripts/review_diff.py, or scripts/check.sh; never weaken invariants, never run git commit, never push, never run nixos-rebuild.
+Use built-in file tools on ${WSL_WIN_REPO_DIR:-$REPO_DIR}; NEVER spawn background or async shell tasks in headless --print mode.
 
 === PLAN ===
 $(cat "$PLAN_MD")

@@ -156,8 +156,10 @@ install_runner() {
       chmod 0700 "/home/$RUNNER_USER/$runner_priv_dir"
     fi
   done
-  # Traversal-only for WSL2 Plan9 cwd access (agy.exe); .ssh/.config/.local/.cache stay 0700.
-  chmod 0711 "/home/$RUNNER_USER"
+  # Group-readable home dir for WSL2 Plan9 path resolution (agy.exe EvalSymlinks needs r-x on parent);
+  # .ssh/.config/.local/.cache stay strictly 0700 hermes-runner:hermes-runner.
+  chgrp "$ADMIN_USER" "/home/$RUNNER_USER"
+  chmod 0750 "/home/$RUNNER_USER"
   if command -v setfacl >/dev/null 2>&1; then
     setfacl -R -m "u:${ADMIN_USER}:rwX" "/home/$RUNNER_USER/pi-nixos"
     setfacl -R -d -m "u:${ADMIN_USER}:rwX" "/home/$RUNNER_USER/pi-nixos"
@@ -167,6 +169,7 @@ install_runner() {
   else
     chgrp -R "$ADMIN_USER" "/home/$RUNNER_USER/pi-nixos"
     chmod -R g+rwX "/home/$RUNNER_USER/pi-nixos"
+    find "/home/$RUNNER_USER/pi-nixos" -type d -exec chmod g+s {} +
     chmod -R g-w "/home/$RUNNER_USER/pi-nixos/.git"
   fi
 
@@ -272,7 +275,7 @@ verify_runner() {
     echo "INFO: $STAGED_ENV_FILE not present (pass --agy-exe during --install to enable staged-run)"
   fi
 
-  if su -s /bin/bash - "$ADMIN_USER" -c "test -r /home/$RUNNER_USER/pi-nixos/.git/HEAD && test -w /home/$RUNNER_USER/pi-nixos && ! test -w /home/$RUNNER_USER/pi-nixos/.git/config" 2>/dev/null; then
+  if su -s /bin/bash - "$ADMIN_USER" -c "test -r /home/$RUNNER_USER && test -r /home/$RUNNER_USER/pi-nixos/.git/HEAD && test -w /home/$RUNNER_USER/pi-nixos && ! test -w /home/$RUNNER_USER/pi-nixos/.git/config" 2>/dev/null; then
     echo "PASS: $ADMIN_USER can traverse /home/$RUNNER_USER and access /home/$RUNNER_USER/pi-nixos (WSL2 Plan9; .git read-only)"
   else
     echo "FAIL: $ADMIN_USER Plan9 permissions on /home/$RUNNER_USER/pi-nixos are invalid (expect working tree rw, .git ro)" >&2
