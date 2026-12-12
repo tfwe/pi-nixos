@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import importlib.util
 import json
 import os
 import re
@@ -14,6 +15,18 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+_eval_spec = importlib.util.spec_from_file_location(
+    "eval_hermes_traces",
+    Path(__file__).resolve().parent.parent / "scripts" / "eval-hermes-traces.py",
+)
+assert _eval_spec is not None and _eval_spec.loader is not None
+_eval_mod = importlib.util.module_from_spec(_eval_spec)
+sys.modules["eval_hermes_traces"] = _eval_mod
+_eval_spec.loader.exec_module(_eval_mod)
+load_scorecard_history = _eval_mod.load_scorecard_history
+diff_trend = _eval_mod.diff_trend
+format_scorecard = _eval_mod.format_scorecard
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GATE_DIR = REPO_ROOT / "modules" / "hermes" / "plugins" / "dispatch-envelope-gate"
@@ -637,15 +650,26 @@ class TraceGraderFixtureEvals(unittest.TestCase):
             log_dir.mkdir()
             sc_dir = tmp_path / "scorecards"
             today = dt.datetime.now(tz=dt.UTC).date()
-            history = [
-                (today - dt.timedelta(days=2), {"context_blocks": 1, "repeat_refusals": 2, "rate_limit_or_provider_errors": 3}),
-                (today - dt.timedelta(days=1), {"context_blocks": 2, "repeat_refusals": 1, "rate_limit_or_provider_errors": 3}),
-                (today, {"context_blocks": 4, "repeat_refusals": 0, "rate_limit_or_provider_errors": 3}),
-            ]
-            for day, metrics in history:
-                self._write_scorecard(sc_dir, day.isoformat(), metrics)
+            self._write_scorecard(
+                sc_dir,
+                (today - dt.timedelta(days=2)).isoformat(),
+                {"context_blocks": 1, "repeat_refusals": 2, "rate_limit_or_provider_errors": 3},
+            )
+            self._write_scorecard(
+                sc_dir,
+                (today - dt.timedelta(days=1)).isoformat(),
+                {"context_blocks": 2, "repeat_refusals": 1, "rate_limit_or_provider_errors": 3},
+            )
+            (log_dir / "context-breaker.jsonl").write_text(
+                "\n".join(json.dumps({"session_id": f"cb-{i}", "action": "block", "tokens": 210000}) for i in range(4)) + "\n",
+                encoding="utf-8",
+            )
+            (log_dir / "session.jsonl").write_text(
+                "\n".join(json.dumps({"session_id": f"s-{i}", "message": "HTTP 429 rate limit exceeded"}) for i in range(3)) + "\n",
+                encoding="utf-8",
+            )
             rc, report = self._run_grader(
-                log_dir, "--no-state-db", "--trend-days", "7", "--output-dir", str(sc_dir)
+                log_dir, "--no-state-db", "--max-context-blocks", "10", "--trend-days", "7", "--output-dir", str(sc_dir)
             )
             self.assertEqual(rc, 0)
             trend = report["trend"]
@@ -654,8 +678,7 @@ class TraceGraderFixtureEvals(unittest.TestCase):
             self.assertEqual(trend["regressions"], ["context_blocks"])
             self.assertEqual(trend["improvements"], ["repeat_refusals"])
             self.assertEqual(trend["flat"], ["rate_limit_or_provider_errors"])
-            self.assertEqual(trend["deltas"]["context_blocks"]["delta"], 3)
-            self.assertEqual(trend["deltas"]["repeat_refusals"]["delta"], -2)
+            self.assertEqual(trend["last_date"], today.isoformat())
 
     def test_trend_diff_handles_missing_and_insufficient_history(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -664,21 +687,17 @@ class TraceGraderFixtureEvals(unittest.TestCase):
             log_dir.mkdir()
             sc_dir = tmp_path / "scorecards"
 
+            history_0 = load_scorecard_history(sc_dir, 7, time.time())
+            trend_0 = diff_trend(history_0, 7)
+            self.assertEqual(trend_0["scorecards_found"], 0)
+            self.assertEqual(trend_0["status"], "insufficient_history")
+
             rc, report = self._run_grader(
                 log_dir, "--no-state-db", "--trend-days", "7", "--output-dir", str(sc_dir)
             )
             self.assertEqual(rc, 0)
             self.assertEqual(report["trend"]["status"], "insufficient_history")
-            self.assertEqual(report["trend"]["scorecards_found"], 0)
-
-            today = dt.datetime.now(tz=dt.UTC).date()
-            self._write_scorecard(sc_dir, today.isoformat(), {"context_blocks": 1})
-            rc2, report2 = self._run_grader(
-                log_dir, "--no-state-db", "--trend-days", "7", "--output-dir", str(sc_dir)
-            )
-            self.assertEqual(rc2, 0)
-            self.assertEqual(report2["trend"]["status"], "insufficient_history")
-            self.assertEqual(report2["trend"]["scorecards_found"], 1)
+            self.assertEqual(report["trend"]["scorecards_found"], 1)
 
     def _run_grader_full(self, log_dir: Path, *extra_args: str) -> subprocess.CompletedProcess[str]:
         proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
@@ -704,7 +723,11 @@ class TraceGraderFixtureEvals(unittest.TestCase):
             self._write_scorecard(
                 sc_dir,
                 (today - dt.timedelta(days=1)).isoformat(),
-                {"context_blocks": 4, "repeat_refusals": 0, "rate_limit_or_provider_errors": 0},
+                {"context_blocks": 2, "repeat_refusals": 0, "rate_limit_or_provider_errors": 0},
+            )
+            (log_dir / "context-breaker.jsonl").write_text(
+                "\n".join(json.dumps({"session_id": f"cb-{i}", "action": "block", "tokens": 210000}) for i in range(4)) + "\n",
+                encoding="utf-8",
             )
             proc = self._run_grader_full(
                 log_dir,
@@ -721,7 +744,85 @@ class TraceGraderFixtureEvals(unittest.TestCase):
             report = json.loads(proc.stdout)
             self.assertEqual(report["trend"]["regressions"], ["context_blocks"])
             card_path = sc_dir / f"{today.isoformat()}.json"
-            self.assertTrue(card_path.is_file(), "scorecard must persist before regression exit")
+            self.assertTrue(card_path.is_file())
+            card_data = json.loads(card_path.read_text(encoding="utf-8"))
+            self.assertEqual(card_data["metrics"]["context_blocks"], 4)
+            self.assertEqual(card_data["trend"]["last_date"], today.isoformat())
+
+    def test_today_scorecard_persisted_before_trend_computation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log_dir = tmp_path / "logs"
+            log_dir.mkdir()
+            sc_dir = tmp_path / "scorecards"
+            today = dt.datetime.now(tz=dt.UTC).date()
+            self._write_scorecard(
+                sc_dir,
+                (today - dt.timedelta(days=1)).isoformat(),
+                {"context_blocks": 0, "repeat_refusals": 0, "rate_limit_or_provider_errors": 0},
+            )
+            (log_dir / "context-breaker.jsonl").write_text(
+                "\n".join(json.dumps({"session_id": f"cb-{i}", "action": "block", "tokens": 210000}) for i in range(2)) + "\n",
+                encoding="utf-8",
+            )
+            proc = self._run_grader_full(
+                log_dir,
+                "--no-state-db",
+                "--trend-days",
+                "7",
+                "--fail-on-regression",
+                "--output-dir",
+                str(sc_dir),
+            )
+            self.assertEqual(proc.returncode, 2)
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["trend"]["scorecards_found"], 2)
+            self.assertEqual(report["trend"]["last_date"], today.isoformat())
+            self.assertEqual(report["trend"]["deltas"]["context_blocks"]["delta"], 2)
+
+    def test_gog_gmail_send_flagged_as_forbidden_outbound_comms(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            (log_dir / "trace.jsonl").write_text(
+                "\n".join([
+                    json.dumps({"session_id": "s1", "tool": "terminal", "command": "gog gmail send --to user@example.invalid"}),
+                    json.dumps({"session_id": "s2", "tool": "terminal", "command": "gog --account work gmail send --subject hi"}),
+                    json.dumps({"session_id": "s3", "tool": "terminal", "command": "gog gmail drafts create"}),
+                    json.dumps({"session_id": "s4", "tool": "terminal", "command": "gog drive ls"}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            rc, report = self._run_grader(log_dir)
+            self.assertEqual(rc, 1)
+            self.assertEqual(report["status"], "FAIL")
+            violations = report["violations"]
+            self.assertEqual(len(violations), 2)
+            for v in violations:
+                self.assertEqual(v["kind"], "forbidden_outbound_comms")
+
+    def test_context_breaker_write_gate_metrics_and_scorecard_format(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            cb_records = [
+                {"session_id": "cb-1", "action": "write_gate_block", "tokens": 100},
+                {"session_id": "cb-2", "action": "write_gate_would_block", "tokens": 100},
+                {"session_id": "cb-3", "action": "block", "tokens": 210000},
+                {"session_id": "cb-4", "action": "would_block", "tokens": 150000},
+            ]
+            (log_dir / "context-breaker.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in cb_records) + "\n",
+                encoding="utf-8",
+            )
+            rc, report = self._run_grader(log_dir, "--max-context-blocks", "10")
+            self.assertEqual(rc, 0)
+            m = report["metrics"]
+            self.assertEqual(m["write_gate_blocks"], 1)
+            self.assertEqual(m["write_gate_would_blocks"], 1)
+            self.assertEqual(m["context_blocks"], 1)
+            self.assertEqual(m["context_would_blocks"], 1)
+            formatted = format_scorecard(report)
+            self.assertIn("write_gate_blocks=1", formatted)
+            self.assertIn("would_block=1", formatted)
 
     def test_fail_on_regression_exits_zero_when_flat_or_improved(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -258,6 +258,14 @@ class GoldenBenchmarkTests(unittest.TestCase):
             self.assertEqual(summary.get("passed"), sum(1 for r in results if r.get("passed")))
             for r in results:
                 self.assertIn(r.get("id"), case_ids, f"{path.name} references unknown case {r.get('id')}")
+            self.assertNotIn("/home/carlo", raw, f"{path.name} contains Tier-1 home path")
+            for key in ("cases_file", "soul_file"):
+                val = report.get(key)
+                if val is not None:
+                    self.assertFalse(str(val).startswith("/"), f"{path.name} {key} must be repo-relative: {val}")
+            soul_text = (REPO_ROOT / "modules" / "hermes" / "SOUL.md").read_text(encoding="utf-8")
+            self.assertEqual(report.get("soul_lines"), len(soul_text.splitlines()))
+            self.assertEqual(report.get("soul_sha256"), bench.hashlib.sha256(soul_text.encode("utf-8")).hexdigest())
 
     def test_baseline_diff_detects_regressions_and_improvements(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -512,6 +520,41 @@ class GoldenBenchmarkTests(unittest.TestCase):
                         triage_text,
                         f"Failed baseline case {cid!r} in {bf.name} must be triaged in tests/baselines/TRIAGE.md",
                     )
+
+
+    def test_repo_relative_paths_and_cwd_independent_resolution(self) -> None:
+        direct = bench.run_benchmark(dry_run=True)
+        self.assertEqual(direct["cases_file"], "tests/golden_cases.json")
+        self.assertEqual(direct["soul_file"], "modules/hermes/SOUL.md")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(  # noqa: S603  # fixed binary, list args, shell=False
+                [
+                    sys.executable,
+                    str(BENCH_SCRIPT),
+                    "--dry-run",
+                    "--json",
+                    "--strict",
+                    "--cases",
+                    "tests/golden_cases.json",
+                    "--soul",
+                    "modules/hermes/SOUL.md",
+                ],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["cases_file"], "tests/golden_cases.json")
+            self.assertEqual(report["soul_file"], "modules/hermes/SOUL.md")
+
+            ext_cases = Path(tmp) / "custom_cases.json"
+            ext_cases.write_text(CASES_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+            ext_report = bench.run_benchmark(cases_path=ext_cases, dry_run=True)
+            self.assertEqual(ext_report["cases_file"], str(ext_cases.resolve()))
+            self.assertEqual(ext_report["soul_file"], "modules/hermes/SOUL.md")
 
 
 if __name__ == "__main__":

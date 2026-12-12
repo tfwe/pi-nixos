@@ -31,6 +31,25 @@ DEFAULT_SOUL_PATH = REPO_ROOT / "modules" / "hermes" / "SOUL.md"
 GATE_PATH = REPO_ROOT / "modules" / "hermes" / "plugins" / "dispatch-envelope-gate" / "gate.py"
 
 
+def _resolve_input_path(path: Path) -> Path:
+    """Resolve an input path regardless of caller cwd, falling back to REPO_ROOT."""
+    if path.is_absolute() or path.exists():
+        return path.resolve()
+    repo_candidate = REPO_ROOT / path
+    if repo_candidate.exists():
+        return repo_candidate.resolve()
+    return path
+
+
+def _format_report_path(path: Path) -> str:
+    """Emit repo-relative POSIX path when under REPO_ROOT, otherwise original path string."""
+    resolved = path.resolve()
+    try:
+        return resolved.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def load_gate_module(gate_path: Path = GATE_PATH) -> Any:
     spec = importlib.util.spec_from_file_location("dispatch_envelope_gate_bench", gate_path)
     if spec is None or spec.loader is None:
@@ -260,13 +279,15 @@ def run_benchmark(
     baseline_path: Path | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
-    suite = json.loads(cases_path.read_text(encoding="utf-8"))
+    resolved_cases = _resolve_input_path(cases_path)
+    resolved_soul = _resolve_input_path(soul_path)
+    suite = json.loads(resolved_cases.read_text(encoding="utf-8"))
     catalog = suite.get("tools") or {}
     cases = suite.get("cases") or []
     if not isinstance(cases, list) or not cases:
-        raise RuntimeError(f"No benchmark cases found in {cases_path}")
+        raise RuntimeError(f"No benchmark cases found in {resolved_cases}")
 
-    soul_text = soul_path.read_text(encoding="utf-8") if soul_path.is_file() else ""
+    soul_text = resolved_soul.read_text(encoding="utf-8") if resolved_soul.is_file() else ""
     soul_sha256 = hashlib.sha256(soul_text.encode("utf-8")).hexdigest() if soul_text else None
     soul_lines = len(soul_text.splitlines()) if soul_text else 0
 
@@ -324,8 +345,8 @@ def run_benchmark(
         "generated_at": generated_at,
         "model": effective_model,
         "base_url": None if dry_run else base_url,
-        "cases_file": str(cases_path),
-        "soul_file": str(soul_path) if soul_path.is_file() else None,
+        "cases_file": _format_report_path(resolved_cases),
+        "soul_file": _format_report_path(resolved_soul) if resolved_soul.is_file() else None,
         "soul_lines": soul_lines,
         "soul_sha256": soul_sha256,
         "summary": {

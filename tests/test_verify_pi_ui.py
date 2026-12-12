@@ -341,6 +341,7 @@ class VisionGradingTests(unittest.TestCase):
         )
         self.assertIn("vision", report)
         self.assertTrue(any("error" in v for v in report["vision"]))
+        self.assertFalse(report["passed"])
 
     def test_malformed_response(self):
         self._patch_urlopen(self._completion_body("not valid json"))
@@ -354,6 +355,71 @@ class VisionGradingTests(unittest.TestCase):
         self.assertEqual(report["vision"][0]["verdict"], "FAIL")
         self.assertIsNotNone(report["vision"][0].get("error"))
 
+    def test_govee_lights_app_spec_and_defaults(self):
+        spec = verify_pi_ui.APP_SPEC_MAP["govee-lights"]
+        self.assertEqual(spec.default_port, 8900)
+        self.assertEqual(spec.url_env, "PI_UI_GOVEE_LIGHTS_URL")
+        self.assertEqual(spec.port_env, "PI_UI_GOVEE_LIGHTS_PORT")
+        apps = verify_pi_ui._parse_apps(None)
+        self.assertIn("govee-lights", apps)
+
+        targets = verify_pi_ui.resolve_targets(
+            ["govee-lights"],
+            env={"PI_UI_HOST": "pi-example.invalid"},
+        )
+        self.assertEqual(targets[0].url, "http://pi-example.invalid:8900/")
+
+        targets_port = verify_pi_ui.resolve_targets(
+            ["govee-lights"],
+            env={"PI_UI_HOST": "pi-example.invalid", "PI_UI_GOVEE_LIGHTS_PORT": "8999"},
+        )
+        self.assertEqual(targets_port[0].url, "http://pi-example.invalid:8999/")
+
+        targets_url = verify_pi_ui.resolve_targets(
+            ["govee-lights"],
+            env={
+                "PI_UI_HOST": "pi-example.invalid",
+                "PI_UI_GOVEE_LIGHTS_URL": "http://custom-govee.invalid:9999/",
+            },
+        )
+        self.assertEqual(targets_url[0].url, "http://custom-govee.invalid:9999/")
+
+    def test_main_missing_api_key_exit_code(self):
+        with (
+            mock.patch.dict("os.environ", self._env(), clear=True),
+            mock.patch("sys.argv", ["verify-pi-ui.py", "--app", "hermes-dashboard", "--vision"]),
+            mock.patch.object(
+                verify_pi_ui,
+                "_default_browser_runner",
+                return_value=[
+                    verify_pi_ui.AppCheckResult(
+                        name="hermes-dashboard",
+                        url="http://pi-example.invalid:9119/",
+                        ok=True,
+                        status_code=200,
+                        title="OK",
+                    )
+                ],
+            ),
+        ):
+            code = verify_pi_ui.main()
+        self.assertEqual(code, 1)
+
+    def test_vision_markdown_fenced_json_response(self):
+        for fenced in (
+            '```json\n{"verdict": "PASS", "summary": "Looks great", "findings": []}\n```',
+            '```\n{"verdict": "PASS", "summary": "Looks great", "findings": []}\n```',
+        ):
+            self._patch_urlopen(self._completion_body(fenced))
+            report = verify_pi_ui.run_verification(
+                app_names=["hermes-dashboard"],
+                output_dir=Path(self._tmp),
+                env={**self._env(), verify_pi_ui.VISION_API_KEY_ENV: "test-dummy-key"},
+                runner=self._runner(self._screenshot()),
+                vision=True,
+            )
+            self.assertEqual(report["vision"][0]["verdict"], "PASS")
+            self.assertTrue(report["passed"])
 
 
 if __name__ == "__main__":
