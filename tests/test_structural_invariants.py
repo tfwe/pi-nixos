@@ -461,7 +461,10 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
         setup_sh = (REPO_ROOT / "scripts/wsl/setup-hermes-runner.sh").read_text(encoding="utf-8")
         assert "redactor_gate.py" in setup_sh
         assert "staged-coder.sh" in setup_sh
-        assert "chmod 0711" in setup_sh
+        assert "chmod 0750" in setup_sh
+        assert 'chgrp "$ADMIN_USER" "/home/$RUNNER_USER"' in setup_sh
+        assert "wslpath -w" in staged_sh
+        assert "NEVER spawn background or async shell tasks" in staged_sh
         assert "setfacl" in setup_sh
         soul_md = (REPO_ROOT / "modules/hermes/SOUL.md").read_text(encoding="utf-8")
         for token in (
