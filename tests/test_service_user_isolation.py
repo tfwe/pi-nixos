@@ -9,6 +9,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MEMORY_NIX = REPO_ROOT / "modules" / "memory.nix"
 COMMS_NIX = REPO_ROOT / "modules" / "comms.nix"
+HERMES_NIX = REPO_ROOT / "modules" / "hermes.nix"
 WATCHDOGS_NIX = REPO_ROOT / "modules" / "watchdogs.nix"
 DECISIONS_MD = REPO_ROOT / "docs" / "DECISIONS.md"
 
@@ -38,13 +39,21 @@ class ServiceUserIsolationTests(unittest.TestCase):
     def test_d06_and_d12_invariants_preserved(self) -> None:
         comms_raw = COMMS_NIX.read_text(encoding="utf-8")
         comms = "\n".join(line for line in comms_raw.splitlines() if not line.strip().startswith("#"))
+        hermes_raw = HERMES_NIX.read_text(encoding="utf-8")
+        hermes = "\n".join(line for line in hermes_raw.splitlines() if not line.strip().startswith("#"))
         memory = MEMORY_NIX.read_text(encoding="utf-8")
+
         self.assertIn("WHATSAPP_READ_ONLY=1", comms)
         self.assertIn("ARM_READ_ONLY_GUARD=1", comms)
+        self.assertNotIn("GMAIL_MODE=send", comms)
+        self.assertIn('"GMAIL_MODE=draft-only"', hermes)
+        self.assertNotIn('"GMAIL_MODE=send"', hermes)
         self.assertIn("BindReadOnlyPaths", memory)
         self.assertIn("supermemory_legacy_machine_id", memory)
         self.assertIn("programs.nix-ld.enable = true;", memory)
 
+        # modules/comms.nix no longer declares digest-board (it only mentions GMAIL_MODE=draft-only in a legacy comment);
+        # digest-board's real GMAIL_MODE=draft-only environment is enforced via composed nix eval in test_nix_eval_invariants.py.
         nix_eval_tests = (REPO_ROOT / "tests" / "test_nix_eval_invariants.py").read_text(encoding="utf-8")
         self.assertIn('"GMAIL_MODE=draft-only"', nix_eval_tests)
         self.assertIn('"GMAIL_MODE=send"', nix_eval_tests)
