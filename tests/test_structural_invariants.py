@@ -330,6 +330,8 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
         )[0]
         assert "--config -" in alert_block
         assert "https://api.telegram.org/bot''${TELEGRAM_BOT_TOKEN}/sendMessage" not in wd_nix
+        assert not re.search(r"systemctl show[^\n]*-p [^\n]*-p [^\n]*--value", wd_nix)
+        assert "IFS= read -r _ _ _ _ p _" not in wd_nix
 
         comms_nix = (REPO_ROOT / "modules/comms.nix").read_text(encoding="utf-8")
         assert "commsSandboxBase" in comms_nix

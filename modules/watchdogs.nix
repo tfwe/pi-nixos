@@ -205,10 +205,8 @@ in
         if [ "$load_state" != "loaded" ]; then
           return 0
         fi
-        {
-          IFS= read -r last_trig || true
-          IFS= read -r active_enter || true
-        } < <(${pkgs.systemd}/bin/systemctl show "$timer" -p LastTriggerUSec -p ActiveEnterTimestamp --value 2>/dev/null)
+        last_trig=$(${pkgs.systemd}/bin/systemctl show "$timer" -p LastTriggerUSec --value 2>/dev/null || true)
+        active_enter=$(${pkgs.systemd}/bin/systemctl show "$timer" -p ActiveEnterTimestamp --value 2>/dev/null || true)
         ref_ts="$last_trig"
         if [ -z "$ref_ts" ] || [ "$ref_ts" = "n/a" ]; then
           ref_ts="$active_enter"
@@ -225,11 +223,9 @@ in
           echo "WATCHDOG FAIL: $timer last triggered ''${age_sec}s ago (max ''${max_age_sec}s)" >&2
           FAILED=1
         fi
-        {
-          IFS= read -r svc_result || true
-          IFS= read -r svc_active || true
-          IFS= read -r svc_start || true
-        } < <(${pkgs.systemd}/bin/systemctl show "$svc" -p Result -p ActiveState -p ExecMainStartTimestamp --value 2>/dev/null)
+        svc_result=$(${pkgs.systemd}/bin/systemctl show "$svc" -p Result --value 2>/dev/null || true)
+        svc_active=$(${pkgs.systemd}/bin/systemctl show "$svc" -p ActiveState --value 2>/dev/null || true)
+        svc_start=$(${pkgs.systemd}/bin/systemctl show "$svc" -p ExecMainStartTimestamp --value 2>/dev/null || true)
         if [ -n "$svc_start" ] && [ "$svc_start" != "n/a" ] && [ "$svc_active" != "active" ] && [ "$svc_active" != "activating" ] && [ -n "$svc_result" ] && [ "$svc_result" != "success" ]; then
           echo "WATCHDOG FAIL: $svc last Result=$svc_result" >&2
           FAILED=1
@@ -249,7 +245,7 @@ in
       # Disk headroom (fail if >90% used)
       check_disk_headroom() {
         local mp="$1" pct
-        pct=$(${pkgs.coreutils}/bin/df -P "$mp" 2>/dev/null | { IFS= read -r _; IFS= read -r _ _ _ _ p _; echo "''${p%\%}"; })
+        pct=$(${pkgs.coreutils}/bin/df -P "$mp" 2>/dev/null | { read -r _; read -r _ _ _ _ p _; echo "''${p%\%}"; })
         if [ -z "$pct" ] || ! [[ "$pct" =~ ^[0-9]+$ ]]; then
           echo "WATCHDOG FAIL: unable to read disk usage for $mp" >&2
           FAILED=1
