@@ -387,6 +387,7 @@ class NixEvalInvariantsTest(unittest.TestCase):
         sops = self.cfg["sops"]
         assert sops["smMachineIdOwner"] == "aimem"
         assert sops["smServerEnvMode"] == "0600"
+        assert "SUPERMEMORY_INGEST_CONCURRENCY=1" in sops["smServerEnvContent"]
         assert sops["smClientEnvMode"] == "0440"
         assert "SUPERMEMORY_CONTAINER_TAG=drive-ai-memory" in sops["smClientEnvContent"]
 
@@ -461,6 +462,9 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert sm["oomPolicy"] == "stop"
         assert sm["managedOOMMemoryPressure"] == "kill"
         assert sm["managedOOMMemoryPressureLimit"] == "75%"
+        assert sm["limitCore"] == 0
+        assert sm["ioSchedulingClass"] == "best-effort"
+        assert sm["ioSchedulingPriority"] == 7
         assert any("mountpoint -q /mnt/ssd" in str(cmd) for cmd in sm["execStartPre"])
         assert "watchdog-alert@%n.service" in sm["onFailure"]
         assert "mnt-ssd.mount" in sm["wantedBy"]
