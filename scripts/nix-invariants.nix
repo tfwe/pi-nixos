@@ -90,6 +90,7 @@ in
   sops = {
     smMachineIdOwner = cfg.sops.secrets.supermemory_legacy_machine_id.owner;
     smServerEnvMode = cfg.sops.templates."supermemory-server.env".mode;
+    smServerEnvContent = cfg.sops.templates."supermemory-server.env".content;
     smClientEnvMode = cfg.sops.templates."supermemory-client.env".mode;
     smClientEnvContent = cfg.sops.templates."supermemory-client.env".content;
     hermesSupermemoryEnv = {
@@ -122,6 +123,9 @@ in
     oomPolicy = cfg.systemd.services.supermemory.serviceConfig.OOMPolicy or null;
     managedOOMMemoryPressure = cfg.systemd.services.supermemory.serviceConfig.ManagedOOMMemoryPressure or null;
     managedOOMMemoryPressureLimit = cfg.systemd.services.supermemory.serviceConfig.ManagedOOMMemoryPressureLimit or null;
+    limitCore = cfg.systemd.services.supermemory.serviceConfig.LimitCORE or null;
+    ioSchedulingClass = cfg.systemd.services.supermemory.serviceConfig.IOSchedulingClass or null;
+    ioSchedulingPriority = cfg.systemd.services.supermemory.serviceConfig.IOSchedulingPriority or null;
     execStartPre = cfg.systemd.services.supermemory.serviceConfig.ExecStartPre or [ ];
     onFailure = cfg.systemd.services.supermemory.unitConfig.OnFailure or [ ];
   };

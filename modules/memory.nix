@@ -210,6 +210,7 @@ in
           XDG_CACHE_HOME=/mnt/ssd/supermemory/cache
           HF_HOME=/mnt/ssd/supermemory/cache/huggingface
           SUPERMEMORY_EMBEDDING_RAM_LIMIT=256mb
+          SUPERMEMORY_INGEST_CONCURRENCY=1
           SUPERMEMORY_DISABLE_TELEMETRY=1
           OPENAI_BASE_URL=${config.sops.placeholder.supermemory_openai_base_url}
           OPENAI_API_KEY=${config.sops.placeholder.supermemory_openai_api_key}
@@ -271,6 +272,9 @@ in
       MemorySwapMax = "1G";
       CPUQuota = "200%";
       Nice = 10;
+      LimitCORE = 0;
+      IOSchedulingClass = "best-effort";
+      IOSchedulingPriority = 7;
       OOMPolicy = "stop";
       ManagedOOMMemoryPressure = "kill";
       ManagedOOMMemoryPressureLimit = "75%";
