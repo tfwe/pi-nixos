@@ -167,5 +167,59 @@ class StagedCoderPlannerTests(unittest.TestCase):
                 self.assertEqual(srv.last_body.get("reasoning"), {"effort": "low"})
 
 
+    def test_plan_cli_returns_two_on_http_500_and_short_reply(self) -> None:
+        with _FakePlannerServer("server boom", status=500) as srv, tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            prompt_file = tmp_path / "prompt.txt"
+            out_file = tmp_path / "plan_500.md"
+            prompt_file.write_text("Plan this PR.", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"TEST_PLANNER_KEY": "dummy-key"}):
+                rc = PLANNER.main(
+                    [
+                        "plan",
+                        "--provider",
+                        "local",
+                        "--base-url",
+                        srv.base_url,
+                        "--api-key-env",
+                        "TEST_PLANNER_KEY",
+                        "--model",
+                        "qwen4-local",
+                        "--prompt-file",
+                        str(prompt_file),
+                        "--out",
+                        str(out_file),
+                    ]
+                )
+            self.assertEqual(rc, 2)
+            self.assertFalse(out_file.exists())
+
+        with _FakePlannerServer("too short", status=200) as srv, tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            prompt_file = tmp_path / "prompt.txt"
+            out_file = tmp_path / "plan_short.md"
+            prompt_file.write_text("Plan this PR.", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"TEST_PLANNER_KEY": "dummy-key"}):
+                rc = PLANNER.main(
+                    [
+                        "plan",
+                        "--provider",
+                        "local",
+                        "--base-url",
+                        srv.base_url,
+                        "--api-key-env",
+                        "TEST_PLANNER_KEY",
+                        "--model",
+                        "qwen4-local",
+                        "--prompt-file",
+                        str(prompt_file),
+                        "--out",
+                        str(out_file),
+                    ]
+                )
+            self.assertEqual(rc, 2)
+            self.assertFalse(out_file.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

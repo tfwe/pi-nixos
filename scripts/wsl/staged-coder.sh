@@ -828,7 +828,7 @@ EOF
     fi
   fi
 
-  if [ "$STAGE1_PLAN_OK" -ne 1 ] && { [ "$STAGE1_PLANNER" = "deepseek" ] || [ "$STAGE1_PLANNER" = "auto" ]; }; then
+  if [ "$STAGE1_PLAN_OK" -ne 1 ] && [ "$STAGE1_PLANNER" = "deepseek" ]; then
     OR_KEY="${STAGE1_OPENROUTER_API_KEY:-${OPENROUTER_API_KEY:-}}"
     if [ -n "$OR_KEY" ] && [ -n "$PLANNER_HELPER" ]; then
       echo "==> [Stage 1/4] Falling back to OpenRouter planner (${STAGE1_DEEPSEEK_MODEL})..."
