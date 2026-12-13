@@ -76,6 +76,7 @@ install_runner() {
   install -o root -g root -m 0755 "$SCRIPT_DIR/hermes-wsl-dispatch.py" "$DISPATCH_DST"
   install -o root -g root -m 0644 "$SCRIPT_DIR/redactor_gate.py" "$(dirname "$DISPATCH_DST")/redactor_gate.py"
   install -o root -g root -m 0755 "$SCRIPT_DIR/staged_coder_chunks.py" "$(dirname "$DISPATCH_DST")/staged_coder_chunks.py"
+  install -o root -g root -m 0755 "$SCRIPT_DIR/staged_coder_planner.py" "$(dirname "$DISPATCH_DST")/staged_coder_planner.py"
   install -o root -g root -m 0755 "$SCRIPT_DIR/staged-coder.sh" "$STAGED_CODER_DST"
 
   if [[ -z "$AGY_RUN_SRC" ]] && [[ -x "/home/$ADMIN_USER/bin/agy-run" ]]; then
