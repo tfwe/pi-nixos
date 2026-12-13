@@ -55,16 +55,25 @@ def count_today_agy_calls(
     return count
 
 
-def check_agy_output(rc: int, output_text: str) -> tuple[bool, str]:
+def check_agy_output(
+    rc: int,
+    output_text: str,
+    *,
+    stderr_text: str = "",
+) -> tuple[bool, str]:
     """Return (is_valid, failure_reason) for a Stage-1 agy-run output."""
     text = output_text.strip()
-    if QUOTA_PATTERNS.search(text):
+    err = stderr_text.strip()
+    lines = text.splitlines() if text else []
+    if err and QUOTA_PATTERNS.search(err):
+        return False, "agy_quota_or_rate_limit"
+    if (rc != 0 or len(lines) < 10) and QUOTA_PATTERNS.search(text):
         return False, "agy_quota_or_rate_limit"
     if rc != 0:
         return False, f"agy_exit_{rc}"
     if not text or "no output produced" in text.lower():
         return False, "agy_empty_output"
-    if len(text.splitlines()) < 10:
+    if len(lines) < 10:
         return False, "agy_plan_too_short"
     return True, "ok"
 
@@ -143,7 +152,12 @@ def _cmd_check_output(args: argparse.Namespace) -> int:
         if Path(args.file).is_file()
         else ""
     )
-    ok, reason = check_agy_output(args.rc, text)
+    err = (
+        Path(args.stderr_file).read_text(encoding="utf-8", errors="replace")
+        if args.stderr_file and Path(args.stderr_file).is_file()
+        else ""
+    )
+    ok, reason = check_agy_output(args.rc, text, stderr_text=err)
     print(reason)
     return 0 if ok else 4
 
@@ -179,6 +193,7 @@ def main(argv: list[str] | None = None) -> int:
     p_out = sub.add_parser("check-output", help="Check agy-run exit code and output for quota/errors")
     p_out.add_argument("--rc", type=int, required=True)
     p_out.add_argument("--file", required=True)
+    p_out.add_argument("--stderr-file", default="")
     p_out.set_defaults(func=_cmd_check_output)
 
     p_plan = sub.add_parser("plan", help="Generate Stage-1 blueprint via fallback OpenAI-compat API")

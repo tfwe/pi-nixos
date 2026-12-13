@@ -795,14 +795,15 @@ EOF
     if [ "$AGY_BUDGET_OK" -eq 1 ]; then
       AGY_RC=0
       set +e
+      PLAN_STDERR="$WORKDIR/plan_agy.stderr"
       AGY_RUN_AGY="$AGY_BIN" AGY_RUN_JOURNAL="$AGY_JOURNAL" \
         "$AGY_RUN" --mode plan --model "$AGY_PLAN_MODEL" --no-remote-control --yes --timeout 180 \
-        < "$PLAN_PROMPT" > "$PLAN_MD" 2>&1
+        < "$PLAN_PROMPT" > "$PLAN_MD" 2> "$PLAN_STDERR"
       AGY_RC=$?
       set -e
       if [ -n "$PLANNER_HELPER" ]; then
         set +e
-        AGY_CHECK_REASON="$(python3 "$PLANNER_HELPER" check-output --rc "$AGY_RC" --file "$PLAN_MD" 2>&1)"
+        AGY_CHECK_REASON="$(python3 "$PLANNER_HELPER" check-output --rc "$AGY_RC" --file "$PLAN_MD" --stderr-file "$PLAN_STDERR" 2>&1)"
         AGY_CHECK_RC=$?
         set -e
         if [ "$AGY_CHECK_RC" -eq 0 ]; then

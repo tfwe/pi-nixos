@@ -104,8 +104,12 @@ class StagedCoderPlannerTests(unittest.TestCase):
             )
 
     def test_check_agy_output_detects_quota_and_valid_plans(self) -> None:
-        valid_plan = "\n".join(f"Line {i}: edit file" for i in range(1, 14))
+        valid_plan = "\n".join(f"Line {i}: edit rate limit quota guard" for i in range(1, 14))
         self.assertEqual(PLANNER.check_agy_output(0, valid_plan), (True, "ok"))
+        self.assertEqual(
+            PLANNER.check_agy_output(0, valid_plan, stderr_text="HTTP 429 quota exceeded"),
+            (False, "agy_quota_or_rate_limit"),
+        )
         self.assertEqual(
             PLANNER.check_agy_output(0, "Error: HTTP 429 quota exceeded for gemini-4-neon-low"),
             (False, "agy_quota_or_rate_limit"),
