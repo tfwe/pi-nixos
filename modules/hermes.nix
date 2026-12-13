@@ -273,8 +273,8 @@ in
 
     compression:
       enabled: true
-      threshold: 0.38
-      threshold_tokens: 22000
+      threshold: 0.30
+      threshold_tokens: 18000
 
     skills:
       creation_nudge_interval: 0
