@@ -32,7 +32,7 @@ import urllib.parse
 from typing import Any
 
 DEFAULT_MAX_TOKENS = 200_000
-LOCAL_65K_MAX_PROMPT_TOKENS = 48_000
+LOCAL_65K_MAX_PROMPT_TOKENS = 36_000
 LOCAL_65K_MODEL_PREFIXES = ("qwen4-35b",)
 LOCAL_PROVIDER_PREFIXES = ("llm-arbiter/", "lmstudio-local/")
 LOCAL_65K_CONTEXT_LENGTH = 65_536
@@ -535,7 +535,7 @@ def estimate_tokens(history: Any) -> int:
     for msg in history:
         try:
             if isinstance(msg, dict):
-                for key in ("content", "reasoning"):
+                for key in ("content", "reasoning", "reasoning_content"):
                     val = msg.get(key)
                     if isinstance(val, str):
                         chars += len(val)
@@ -578,7 +578,7 @@ def _message_text(msg: Any) -> str:
     if not isinstance(msg, dict):
         return "" if msg is None else str(msg)
     parts: list[str] = []
-    for key in ("content", "reasoning"):
+    for key in ("content", "reasoning", "reasoning_content"):
         val = msg.get(key)
         if isinstance(val, str):
             parts.append(val)

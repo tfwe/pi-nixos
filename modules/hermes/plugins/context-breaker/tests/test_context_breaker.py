@@ -406,8 +406,8 @@ class ContextBreakerTests(unittest.TestCase):
         self.assertIn("resume-me.md", rendered)
         self.assertLessEqual(len(rendered), cb.TASK_CHECKPOINTS_MAX_CHARS)
 
-    def test_local_65k_model_blocks_over_48k_even_with_default_or_200k_config(self) -> None:
-        big_text = "x" * int(50_000 * cb.CHARS_PER_TOKEN)
+    def test_local_65k_model_blocks_over_36k_even_with_default_or_200k_config(self) -> None:
+        big_text = "x" * int(38_000 * cb.CHARS_PER_TOKEN)
         for cfg in (None, {"max_prompt_tokens": 200_000}):
             state_file = self.hermes_home / "state" / "context-breaker.json"
             log_path = self.hermes_home / "logs" / "context-breaker.jsonl"
@@ -429,13 +429,13 @@ class ContextBreakerTests(unittest.TestCase):
                 )
                 self.assertIsInstance(res, dict)
                 self.assertEqual(res["action"], "block")
-                self.assertIn("48,000", res["message"])
+                self.assertIn("36,000", res["message"])
                 records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
                 self.assertEqual(len(records), 1)
-                self.assertEqual(records[0]["limit"], 48_000)
+                self.assertEqual(records[0]["limit"], 36_000)
                 self.assertEqual(records[0]["action"], "block")
 
-    def test_local_65k_model_allows_under_48k(self) -> None:
+    def test_local_65k_model_allows_under_36k(self) -> None:
         ok_text = "x" * int(30_000 * cb.CHARS_PER_TOKEN)
         res = cb._hook(
             session_id="sess-local-ok",
@@ -444,6 +444,21 @@ class ContextBreakerTests(unittest.TestCase):
         )
         self.assertIsNone(res)
         self.assertFalse((self.hermes_home / "logs" / "context-breaker.jsonl").exists())
+
+    def test_reasoning_content_counted_in_estimate_tokens_message_text_and_local_cap(self) -> None:
+        msg = {"role": "assistant", "content": "ok", "reasoning_content": "r" * 360}
+        self.assertGreaterEqual(cb.estimate_tokens([msg]), 100)
+        self.assertIn("r" * 20, cb._message_text(msg))
+
+        big_reasoning = "r" * int(38_000 * cb.CHARS_PER_TOKEN)
+        res = cb._hook(
+            session_id="sess-reasoning-over",
+            conversation_history=[{"role": "assistant", "content": "ok", "reasoning_content": big_reasoning}],
+            model="qwen4-35b-a3b-gsq-rco-iq3_xxs",
+        )
+        self.assertIsInstance(res, dict)
+        self.assertEqual(res["action"], "block")
+        self.assertIn("36,000", res["message"])
 
     def test_local_65k_model_respects_local_max_prompt_tokens_override(self) -> None:
         state_file = self.hermes_home / "state" / "context-breaker.json"
@@ -508,7 +523,7 @@ class ContextBreakerTests(unittest.TestCase):
         )
 
 
-    def test_provider_prefixed_local_and_65k_models_hit_48k_cap(self) -> None:
+    def test_provider_prefixed_local_and_65k_models_hit_36k_cap(self) -> None:
         (self.hermes_home / "config.yaml").write_text(
             "\n".join(
                 [
@@ -552,7 +567,7 @@ class ContextBreakerTests(unittest.TestCase):
             )
             self.assertIsInstance(res, dict, model_name)
             self.assertEqual(res["action"], "block", model_name)
-            self.assertIn("48,000", res["message"], model_name)
+            self.assertIn("36,000", res["message"], model_name)
 
         # Paid 65k cloud model still gets blocked under spend-breaker (not treated as local).
         (self.hermes_home / "state" / "spend-breaker-mode").write_text(

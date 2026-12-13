@@ -438,6 +438,18 @@ class NixEvalInvariantsTest(unittest.TestCase):
         ):
             assert retired not in hc, f"retired setting {retired!r} in hermes-config.yaml"
 
+        aux_comp = re.search(
+            r"(?ms)^auxiliary:\n\s+compression:\n(.*?)(?:^\s+title_generation:|\Z)",
+            hc,
+        )
+        assert aux_comp is not None, "hermes-config.yaml missing auxiliary.compression block"
+        aux_block = aux_comp.group(1)
+        assert "provider: openrouter" in aux_block
+        assert "model: google/gemma-4-31b-it:free" in aux_block
+        assert "enable_thinking: false" in aux_block
+        assert "provider: auto" not in aux_block
+        assert 'model: ""' not in aux_block
+
     def test_supermemory_and_drive_mirrors(self) -> None:
         sm = self.cfg["supermemory"]
         assert sm["timeoutStop"] == 60

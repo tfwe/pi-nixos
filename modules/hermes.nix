@@ -260,8 +260,8 @@ in
 
     auxiliary:
       compression:
-        provider: auto
-        model: ""
+        provider: openrouter
+        model: google/gemma-4-31b-it:free
         extra_body:
           temperature: 0.7
           top_p: 0.80
