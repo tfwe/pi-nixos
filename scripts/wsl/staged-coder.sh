@@ -47,6 +47,10 @@ AGY_PLAN_MODEL="${AGY_PLAN_MODEL:-gemini-4-neon-low}"
 AGY_RESCUE_MODEL="${AGY_RESCUE_MODEL:-gemini-4-neon-low}"
 MAX_LOCAL_RETRIES="${MAX_LOCAL_RETRIES:-2}"
 STAGE2_TIMEOUT_SECONDS="${STAGE2_TIMEOUT_SECONDS:-900}"
+STAGE2_MODE="${STAGE2_MODE:-auto}"
+STAGE2_CHUNK_MIN_UNITS="${STAGE2_CHUNK_MIN_UNITS:-3}"
+STAGE2_MAX_WORK_UNITS="${STAGE2_MAX_WORK_UNITS:-8}"
+STAGE2_WORKER_TIMEOUT_SECONDS="${STAGE2_WORKER_TIMEOUT_SECONDS:-240}"
 DRY_RUN="${DRY_RUN:-0}"
 NO_PR="${NO_PR:-0}"
 CACHE_DIR="${CACHE_DIR:-$HOME/.cache/neon-qwen-orchestrator}"
@@ -75,6 +79,7 @@ while [ "$#" -gt 0 ]; do
     --plan-file) PLAN_FILE="${2:-}"; shift 2 ;;
     --state-dir) STATE_DIR="${2:-}"; shift 2 ;;
     --max-retries) MAX_LOCAL_RETRIES="${2:-}"; shift 2 ;;
+    --stage2-mode) STAGE2_MODE="${2:-}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --no-pr) NO_PR=1; shift ;;
     --probe-health) PROBE_HEALTH_ONLY=1; shift ;;
@@ -87,6 +92,16 @@ if ! [[ "$STAGE2_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
   echo "ERROR: STAGE2_TIMEOUT_SECONDS must be a positive integer (got: $STAGE2_TIMEOUT_SECONDS)" >&2
   exit 2
 fi
+case "$STAGE2_MODE" in
+  auto|monolithic|chunked) ;;
+  *) echo "ERROR: --stage2-mode must be auto, monolithic, or chunked (got: $STAGE2_MODE)" >&2; exit 2 ;;
+esac
+for _num_var in STAGE2_CHUNK_MIN_UNITS STAGE2_MAX_WORK_UNITS STAGE2_WORKER_TIMEOUT_SECONDS; do
+  if ! [[ "${!_num_var}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ERROR: ${_num_var} must be a positive integer (got: ${!_num_var})" >&2
+    exit 2
+  fi
+done
 
 write_state_file() {
   local name="$1"
@@ -484,6 +499,15 @@ if [ -z "$REDACTOR_GATE" ]; then
   exit 1
 fi
 
+# Resolve Stage-2 chunked worker helper
+CHUNKS_HELPER=""
+for candidate in "$SCRIPT_DIR/staged_coder_chunks.py" "/usr/local/bin/staged_coder_chunks.py" "$REPO_DIR/scripts/wsl/staged_coder_chunks.py"; do
+  if [ -r "$candidate" ]; then
+    CHUNKS_HELPER="$candidate"
+    break
+  fi
+done
+
 # Helper: run repo verification gate
 run_verify() {
   : > "$CHECK_LOG"
@@ -604,6 +628,8 @@ PYEOF
 # (do NOT pass --ignore-user-config, which ignores $HERMES_HOME/config.yaml).
 run_local_hermes() {
   local prompt_file="$1"
+  local timeout_sec="${2:-$STAGE2_TIMEOUT_SECONDS}"
+  local max_turns="${3:-18}"
   local eph_home
   eph_home="$(mktemp -d "$WORKDIR/hermes_home_XXXXXX")"
 
@@ -653,7 +679,7 @@ auxiliary:
     enabled: false
 
 agent:
-  max_turns: 18
+  max_turns: ${max_turns}
 EOF
 
   env -i \
@@ -669,7 +695,7 @@ EOF
     HERMES_HOME="$eph_home" \
     OPENAI_API_KEY="$ARBITER_API_KEY" \
     OPENAI_BASE_URL="$ARBITER_BASE_URL" \
-    timeout --signal=TERM --kill-after=15 "$STAGE2_TIMEOUT_SECONDS" \
+    timeout --signal=TERM --kill-after=15 "$timeout_sec" \
     "$HERMES_BIN" chat \
       --query-file "$prompt_file" \
       --oneshot \
@@ -711,6 +737,7 @@ Hard rules:
 - PR-only: zero live nixos-rebuild switch, zero edits to secrets/, .sops.yaml, .github/, .githooks/, scripts/wsl/, scripts/review-diff.sh, scripts/review_diff.py, or scripts/check.sh.
 - Keep scope strictly minimal and faithful to ARCHITECTURE.md and docs/app-flake-contract.md (if present); append durable architectural/security/custody ADRs to docs/DECISIONS.md (keep new ADR rows <= 900 chars).
 - Give exact file paths, exact symbols/blocks to add or replace, and exact snippets so the local worker does NOT need to explore unrelated files.
+- If this PR edits 3 or more files, include a concise "## Shared Contract" section (shared flags, schemas, unit names) followed by a fenced work-units-json block ({"work_units": [{"id": "w1_...", "files": ["path"], "read_files": ["ref"], "instructions": "..."}]}) splitting the PR into 3..8 sequential 1-file (or tightly coupled) units.
 - Do NOT edit any files yourself in this planning stage.
 - Tooling hygiene (headless --print mode): use your built-in file-read and search tools directly on the workspace path (${WSL_WIN_REPO_DIR:-$REPO_DIR}) instead of shelling out to wsl.exe; NEVER spawn background or async shell tasks (run any shell command synchronously in the foreground).
 
@@ -763,8 +790,95 @@ if [ "$STAGE2_OFFLOADED_TO_AGY" -eq 1 ]; then
   write_state_file "stage.txt" "stage2-agy-offload"
   echo "==> [Stage 2/4] GPU busy (${GPU_BUSY_REASON}); skipping local qwen4 and offloading directly to agy (--mode accept-edits)..."
 else
+  STAGE2_RESOLVED_MODE="monolithic"
+  STAGE2_WORK_UNIT_COUNT=0
+  CHUNKS_MANIFEST="$WORKDIR/work_units_manifest.json"
+  if [ "$STAGE2_MODE" != "monolithic" ] && [ -n "$CHUNKS_HELPER" ]; then
+    if ! python3 "$CHUNKS_HELPER" parse       --plan-file "$PLAN_MD"       --mode "$STAGE2_MODE"       --min-units "$STAGE2_CHUNK_MIN_UNITS"       --max-units "$STAGE2_MAX_WORK_UNITS"       --out "$CHUNKS_MANIFEST"; then
+      echo "ERROR: Stage-2 work-unit manifest validation failed." >&2
+      exit 1
+    fi
+    STAGE2_RESOLVED_MODE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["mode"])' "$CHUNKS_MANIFEST")"
+    STAGE2_WORK_UNIT_COUNT="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["work_units"]))' "$CHUNKS_MANIFEST")"
+  elif [ "$STAGE2_MODE" = "chunked" ] && [ -z "$CHUNKS_HELPER" ]; then
+    echo "ERROR: --stage2-mode chunked requested, but staged_coder_chunks.py was not found." >&2
+    exit 1
+  fi
+
   write_state_file "stage.txt" "stage2-execute"
   for attempt in $(seq 1 "$((MAX_LOCAL_RETRIES + 1))"); do
+    if [ "$attempt" -eq 1 ] && [ "$STAGE2_RESOLVED_MODE" = "chunked" ]; then
+      echo "==> [Stage 2/4] Executing ${STAGE2_WORK_UNIT_COUNT} sequential fresh-context qwen4 workers (${ARBITER_MODEL}, timeout=${STAGE2_WORKER_TIMEOUT_SECONDS}s/worker)..."
+      CHUNK_FAILED=0
+      for w_idx in $(seq 1 "$STAGE2_WORK_UNIT_COUNT"); do
+        write_state_file "worker.txt" "${w_idx}/${STAGE2_WORK_UNIT_COUNT}"
+        WORKER_DIFF_STAT="$WORKDIR/worker_${w_idx}_diff_stat.txt"
+        git diff HEAD --stat > "$WORKER_DIFF_STAT" 2>/dev/null || : > "$WORKER_DIFF_STAT"
+        WORKER_OK=0
+        WORKER_PRIOR_ERR=""
+        for w_try in 1 2; do
+          WORKER_PROMPT="$WORKDIR/exec_worker_${w_idx}_try_${w_try}.txt"
+          WORKER_LOG="$WORKDIR/stage2_worker_${w_idx}_try_${w_try}.log"
+          python3 "$CHUNKS_HELPER" render             --manifest "$CHUNKS_MANIFEST"             --index "$w_idx"             --repo-dir "$REPO_DIR"             --branch "$BRANCH"             --diff-stat-file "$WORKER_DIFF_STAT"             --prior-error-file "$WORKER_PRIOR_ERR"             --out "$WORKER_PROMPT"
+          echo "    -> Worker ${w_idx}/${STAGE2_WORK_UNIT_COUNT} (try ${w_try}/2)..."
+          W_RC=0
+          set +e
+          run_local_hermes "$WORKER_PROMPT" "$STAGE2_WORKER_TIMEOUT_SECONDS" 14 2>&1 | tee "$WORKER_LOG"
+          W_RC="${PIPESTATUS[0]}"
+          set -e
+          git add -A
+          assert_no_custody_touch
+          if [ "$W_RC" -eq 0 ] && ! grep -qiE 'exceeds the context window|HTTP 400|repetition loop' "$WORKER_LOG"; then
+            WORKER_OK=1
+            break
+          fi
+          echo "WARNING: Worker ${w_idx}/${STAGE2_WORK_UNIT_COUNT} try ${w_try} failed (rc=${W_RC})."
+          WORKER_PRIOR_ERR="$WORKDIR/worker_${w_idx}_err_tail.txt"
+          tail -n 30 "$WORKER_LOG" > "$WORKER_PRIOR_ERR" 2>/dev/null || true
+          PREV_STAGE2_LOG="$WORKER_LOG"
+        done
+        if [ "$WORKER_OK" -ne 1 ]; then
+          CHUNK_FAILED=1
+          break
+        fi
+      done
+
+      if [ "$CHUNK_FAILED" -eq 1 ]; then
+        echo "WARNING: Chunked Stage-2 worker failed after retry; keeping completed worker edits staged and proceeding to retry/escalation."
+        PREV_STAGE2_BAD=1
+        continue
+      fi
+      PREV_STAGE2_BAD=0
+      PREV_STAGE2_LOG=""
+
+      if [ -n "$(git -C "$REPO_DIR" diff --name-only "$BASE_HEAD" -- flake.nix)" ]; then
+        echo "==> flake.nix changed relative to ${BASE_HEAD}; running outer-shell nix flake lock (chunked attempt 1)..."
+        LOCK_RC=0
+        set +e
+        timeout 180 nix flake lock "$REPO_DIR" 2>&1 | tee -a "$WORKDIR/stage2_chunked_lock.log"
+        LOCK_RC="${PIPESTATUS[0]}"
+        set -e
+        if [ "$LOCK_RC" -ne 0 ]; then
+          echo "WARNING: outer-shell nix flake lock failed (rc=${LOCK_RC}); retrying/escalating" >&2
+          tail -n 60 "$WORKDIR/stage2_chunked_lock.log" > "$CHECK_LOG" 2>/dev/null || true
+          continue
+        fi
+        git add -A
+        assert_no_custody_touch
+      fi
+
+      echo "==> Running verification gate (chunked attempt 1)..."
+      if run_verify; then
+        echo "    Verification PASSED on chunked local attempt 1 (0 Neon rescue calls used)!"
+        VERIFY_OK=1
+        break
+      else
+        echo "    Verification failed after chunked attempt 1 (last 25 lines):"
+        tail -n 25 "$CHECK_LOG" || true
+      fi
+      continue
+    fi
+
     EXEC_PROMPT="$WORKDIR/exec_prompt_${attempt}.txt"
     if [ "$attempt" -eq 1 ]; then
       echo "==> [Stage 2/4] Executing plan locally with ephemeral hermes (${ARBITER_MODEL} via llm-arbiter, attempt ${attempt})..."
@@ -1008,6 +1122,8 @@ if [ -n "$EXISTING_PR_URL" ]; then
 fi
 if [ "$STAGE2_OFFLOADED_TO_AGY" -eq 1 ]; then
   STAGE2_SUMMARY="offloaded directly to \`agy\` (\`${AGY_RESCUE_MODEL}\`, \`--mode accept-edits\`) due to GPU busy (${GPU_BUSY_REASON})"
+elif [ "${STAGE2_RESOLVED_MODE:-monolithic}" = "chunked" ]; then
+  STAGE2_SUMMARY="chunked (${STAGE2_WORK_UNIT_COUNT} sequential fresh-context \`hermes --oneshot\` workers) via \`llm-arbiter\` (\`${ARBITER_MODEL}\`)"
 else
   STAGE2_SUMMARY="ephemeral headless \`hermes\` (\`--oneshot\`) via \`llm-arbiter\` (\`${ARBITER_MODEL}\`)"
 fi
