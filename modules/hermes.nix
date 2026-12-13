@@ -260,8 +260,8 @@ in
 
     auxiliary:
       compression:
-        provider: openrouter
-        model: google/gemma-4-31b-it:free
+        provider: auto
+        model: ""
         extra_body:
           temperature: 0.7
           top_p: 0.80
@@ -273,8 +273,8 @@ in
 
     compression:
       enabled: true
-      threshold: 0.38
-      threshold_tokens: 22000
+      threshold: 0.30
+      threshold_tokens: 18000
 
     skills:
       creation_nudge_interval: 0

@@ -410,8 +410,8 @@ class NixEvalInvariantsTest(unittest.TestCase):
             "context_length: 65536",
             "max_tokens: 6144",
             "preserve_thinking: false",
-            "threshold: 0.38",
-            "threshold_tokens: 22000",
+            "threshold: 0.30",
+            "threshold_tokens: 18000",
             "request_timeout_seconds: 120",
             '- "gog gmail send*"',
             '- "*gog gmail send*"',
@@ -435,6 +435,7 @@ class NixEvalInvariantsTest(unittest.TestCase):
             "max_bytes: 12000",
             "threshold_tokens: 32000",
             "threshold_tokens: 55000",
+            "threshold_tokens: 22000",
         ):
             assert retired not in hc, f"retired setting {retired!r} in hermes-config.yaml"
 
@@ -444,11 +445,11 @@ class NixEvalInvariantsTest(unittest.TestCase):
         )
         assert aux_comp is not None, "hermes-config.yaml missing auxiliary.compression block"
         aux_block = aux_comp.group(1)
-        assert "provider: openrouter" in aux_block
-        assert "model: google/gemma-4-31b-it:free" in aux_block
+        assert "provider: auto" in aux_block
+        assert 'model: ""' in aux_block
         assert "enable_thinking: false" in aux_block
-        assert "provider: auto" not in aux_block
-        assert 'model: ""' not in aux_block
+        assert "provider: openrouter" not in aux_block
+        assert "gemma-4" not in aux_block
 
     def test_supermemory_and_drive_mirrors(self) -> None:
         sm = self.cfg["supermemory"]
