@@ -45,6 +45,10 @@ AGY_BIN="${STAGED_CODER_AGY_BIN:-${AGY_BIN:-}}"
 AGY_RUN="${STAGED_CODER_AGY_RUN:-${AGY_RUN:-}}"
 AGY_PLAN_MODEL="${AGY_PLAN_MODEL:-gemini-4-neon-low}"
 AGY_RESCUE_MODEL="${AGY_RESCUE_MODEL:-gemini-4-neon-low}"
+STAGE1_PLANNER="${STAGE1_PLANNER:-auto}"
+AGY_DAILY_CALL_LIMIT="${AGY_DAILY_CALL_LIMIT:-0}"
+STAGE1_DEEPSEEK_MODEL="${STAGE1_DEEPSEEK_MODEL:-deepseek/deepseek-v4.1-flash}"
+STAGE1_OPENROUTER_URL="${STAGE1_OPENROUTER_URL:-https://openrouter.ai/api/v1}"
 MAX_LOCAL_RETRIES="${MAX_LOCAL_RETRIES:-2}"
 STAGE2_TIMEOUT_SECONDS="${STAGE2_TIMEOUT_SECONDS:-900}"
 STAGE2_MODE="${STAGE2_MODE:-auto}"
@@ -80,6 +84,7 @@ while [ "$#" -gt 0 ]; do
     --state-dir) STATE_DIR="${2:-}"; shift 2 ;;
     --max-retries) MAX_LOCAL_RETRIES="${2:-}"; shift 2 ;;
     --stage2-mode) STAGE2_MODE="${2:-}"; shift 2 ;;
+    --stage1-planner) STAGE1_PLANNER="${2:-}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --no-pr) NO_PR=1; shift ;;
     --probe-health) PROBE_HEALTH_ONLY=1; shift ;;
@@ -96,6 +101,14 @@ case "$STAGE2_MODE" in
   auto|monolithic|chunked) ;;
   *) echo "ERROR: --stage2-mode must be auto, monolithic, or chunked (got: $STAGE2_MODE)" >&2; exit 2 ;;
 esac
+case "$STAGE1_PLANNER" in
+  auto|agy|deepseek|local) ;;
+  *) echo "ERROR: --stage1-planner must be auto, agy, deepseek, or local (got: $STAGE1_PLANNER)" >&2; exit 2 ;;
+esac
+if ! [[ "$AGY_DAILY_CALL_LIMIT" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: AGY_DAILY_CALL_LIMIT must be a non-negative integer (got: $AGY_DAILY_CALL_LIMIT)" >&2
+  exit 2
+fi
 for _num_var in STAGE2_CHUNK_MIN_UNITS STAGE2_MAX_WORK_UNITS STAGE2_WORKER_TIMEOUT_SECONDS; do
   if ! [[ "${!_num_var}" =~ ^[1-9][0-9]*$ ]]; then
     echo "ERROR: ${_num_var} must be a positive integer (got: ${!_num_var})" >&2
@@ -508,6 +521,15 @@ for candidate in "$SCRIPT_DIR/staged_coder_chunks.py" "/usr/local/bin/staged_cod
   fi
 done
 
+# Resolve Stage-1 quota & fallback planner helper
+PLANNER_HELPER=""
+for candidate in "$SCRIPT_DIR/staged_coder_planner.py" "/usr/local/bin/staged_coder_planner.py" "$REPO_DIR/scripts/wsl/staged_coder_planner.py"; do
+  if [ -r "$candidate" ]; then
+    PLANNER_HELPER="$candidate"
+    break
+  fi
+done
+
 # Helper: run repo verification gate
 run_verify() {
   : > "$CHECK_LOG"
@@ -751,19 +773,110 @@ EOF
     printf '\n%s\n' "$LATEST_ADR_LINE" >> "$PLAN_PROMPT"
   fi
 
-  AGY_RUN_AGY="$AGY_BIN" AGY_RUN_JOURNAL="$AGY_JOURNAL" \
-    "$AGY_RUN" --mode plan --model "$AGY_PLAN_MODEL" --no-remote-control --yes --timeout 180 \
-    < "$PLAN_PROMPT" > "$PLAN_MD"
+  STAGE1_ACTUAL_PLANNER="agy:${AGY_PLAN_MODEL}"
+  STAGE1_FALLBACK_REASON=""
+  STAGE1_PLAN_OK=0
 
-  PLAN_LINES="$(wc -l < "$PLAN_MD")"
-  if [ "$PLAN_LINES" -lt 10 ] || grep -qi "no output produced" "$PLAN_MD"; then
-    echo "ERROR: Stage 1 Neon plan failed or returned empty ($PLAN_LINES lines):" >&2
-    cat "$PLAN_MD" >&2
+  if [ "$STAGE1_PLANNER" = "auto" ] || [ "$STAGE1_PLANNER" = "agy" ]; then
+    AGY_BUDGET_OK=1
+    if [ "$AGY_DAILY_CALL_LIMIT" -gt 0 ] && [ -n "$PLANNER_HELPER" ]; then
+      BUDGET_MSG=""
+      set +e
+      BUDGET_MSG="$(python3 "$PLANNER_HELPER" check-budget --journal "$AGY_JOURNAL" --limit "$AGY_DAILY_CALL_LIMIT" 2>&1)"
+      BUDGET_RC=$?
+      set -e
+      if [ "$BUDGET_RC" -ne 0 ]; then
+        AGY_BUDGET_OK=0
+        STAGE1_FALLBACK_REASON="agy_daily_limit_${BUDGET_MSG#EXCEEDED }"
+        echo "WARNING: Stage-1 agy daily quota limit reached (${BUDGET_MSG}); skipping agy-run."
+      fi
+    fi
+
+    if [ "$AGY_BUDGET_OK" -eq 1 ]; then
+      AGY_RC=0
+      set +e
+      PLAN_STDERR="$WORKDIR/plan_agy.stderr"
+      AGY_RUN_AGY="$AGY_BIN" AGY_RUN_JOURNAL="$AGY_JOURNAL" \
+        "$AGY_RUN" --mode plan --model "$AGY_PLAN_MODEL" --no-remote-control --yes --timeout 180 \
+        < "$PLAN_PROMPT" > "$PLAN_MD" 2> "$PLAN_STDERR"
+      AGY_RC=$?
+      set -e
+      if [ -n "$PLANNER_HELPER" ]; then
+        set +e
+        AGY_CHECK_REASON="$(python3 "$PLANNER_HELPER" check-output --rc "$AGY_RC" --file "$PLAN_MD" --stderr-file "$PLAN_STDERR" 2>&1)"
+        AGY_CHECK_RC=$?
+        set -e
+        if [ "$AGY_CHECK_RC" -eq 0 ]; then
+          STAGE1_PLAN_OK=1
+        else
+          STAGE1_FALLBACK_REASON="$AGY_CHECK_REASON"
+          echo "WARNING: Stage-1 agy plan failed (${AGY_CHECK_REASON})."
+        fi
+      else
+        PLAN_LINES="$(wc -l < "$PLAN_MD")"
+        if [ "$AGY_RC" -eq 0 ] && [ "$PLAN_LINES" -ge 10 ] && ! grep -qi "no output produced" "$PLAN_MD"; then
+          STAGE1_PLAN_OK=1
+        else
+          STAGE1_FALLBACK_REASON="agy_exit_${AGY_RC}"
+        fi
+      fi
+    fi
+
+    if [ "$STAGE1_PLAN_OK" -ne 1 ] && [ "$STAGE1_PLANNER" = "agy" ]; then
+      echo "ERROR: Stage 1 Neon plan failed (${STAGE1_FALLBACK_REASON}) and --stage1-planner=agy disables fallback:" >&2
+      cat "$PLAN_MD" >&2
+      exit 1
+    fi
+  fi
+
+  if [ "$STAGE1_PLAN_OK" -ne 1 ] && [ "$STAGE1_PLANNER" = "deepseek" ]; then
+    OR_KEY="${STAGE1_OPENROUTER_API_KEY:-${OPENROUTER_API_KEY:-}}"
+    if [ -n "$OR_KEY" ] && [ -n "$PLANNER_HELPER" ]; then
+      echo "==> [Stage 1/4] Falling back to OpenRouter planner (${STAGE1_DEEPSEEK_MODEL})..."
+      if STAGE1_OR_KEY="$OR_KEY" python3 "$PLANNER_HELPER" plan \
+        --provider deepseek \
+        --base-url "$STAGE1_OPENROUTER_URL" \
+        --api-key-env STAGE1_OR_KEY \
+        --model "$STAGE1_DEEPSEEK_MODEL" \
+        --prompt-file "$PLAN_PROMPT" \
+        --out "$PLAN_MD"; then
+        STAGE1_PLAN_OK=1
+        STAGE1_ACTUAL_PLANNER="deepseek:${STAGE1_DEEPSEEK_MODEL}"
+      else
+        echo "WARNING: Stage-1 OpenRouter fallback failed."
+      fi
+    elif [ "$STAGE1_PLANNER" = "deepseek" ]; then
+      echo "ERROR: --stage1-planner=deepseek requires STAGE1_OPENROUTER_API_KEY or OPENROUTER_API_KEY." >&2
+      exit 1
+    fi
+  fi
+
+  if [ "$STAGE1_PLAN_OK" -ne 1 ] && { [ "$STAGE1_PLANNER" = "local" ] || [ "$STAGE1_PLANNER" = "auto" ]; }; then
+    if [ -n "${ARBITER_BASE_URL:-}" ] && [ -n "${ARBITER_MODEL:-}" ] && [ -n "$PLANNER_HELPER" ]; then
+      echo "==> [Stage 1/4] Falling back to local llm-arbiter planner (${ARBITER_MODEL}, \$0)..."
+      if STAGE1_LOCAL_KEY="$ARBITER_API_KEY" python3 "$PLANNER_HELPER" plan \
+        --provider local \
+        --base-url "$ARBITER_BASE_URL" \
+        --api-key-env STAGE1_LOCAL_KEY \
+        --model "$ARBITER_MODEL" \
+        --prompt-file "$PLAN_PROMPT" \
+        --out "$PLAN_MD"; then
+        STAGE1_PLAN_OK=1
+        STAGE1_ACTUAL_PLANNER="local:${ARBITER_MODEL}"
+      fi
+    fi
+  fi
+
+  if [ "$STAGE1_PLAN_OK" -ne 1 ]; then
+    echo "ERROR: Stage 1 planning failed across all configured planners (${STAGE1_FALLBACK_REASON:-no_planner})." >&2
+    cat "$PLAN_MD" >&2 || true
     exit 1
   fi
 
+  PLAN_LINES="$(wc -l < "$PLAN_MD")"
+  write_state_file "planner.txt" "${STAGE1_ACTUAL_PLANNER}${STAGE1_FALLBACK_REASON:+ (fallback: ${STAGE1_FALLBACK_REASON})}"
   cp "$PLAN_MD" "$CACHE_DIR/last-plan.md"
-  echo "    Plan cached at $CACHE_DIR/last-plan.md (${PLAN_LINES} lines)."
+  echo "    Plan cached at $CACHE_DIR/last-plan.md (${PLAN_LINES} lines; planner=${STAGE1_ACTUAL_PLANNER})."
 fi
 
 if [ "$DRY_RUN" = "1" ]; then
@@ -1134,7 +1247,7 @@ PR_BODY_FILE="$WORKDIR/pr_body.md"
   fi
   cat << EOF
 Generated via staged WSL2 orchestrator (ADR D-59):
-- Stage 1 (Plan): \`${AGY_PLAN_MODEL}\` via \`agy-run --mode plan --yes\`
+- Stage 1 (Plan): \`${STAGE1_ACTUAL_PLANNER:-${AGY_PLAN_MODEL}}\`${STAGE1_FALLBACK_REASON:+ (fallback: ${STAGE1_FALLBACK_REASON})}
 - Stage 2 (Execute): ${STAGE2_SUMMARY}
 - Verification: \`./scripts/check.sh\` / \`nix flake check\` PASSED locally.
 EOF

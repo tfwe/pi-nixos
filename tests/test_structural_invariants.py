@@ -464,6 +464,7 @@ class StructuralRepoInvariantsTest(unittest.TestCase):
         assert "redactor_gate.py" in setup_sh
         assert "staged-coder.sh" in setup_sh
         assert "staged_coder_chunks.py" in setup_sh
+        assert "staged_coder_planner.py" in setup_sh
         assert "chmod 0750" in setup_sh
         assert 'chgrp "$ADMIN_USER" "/home/$RUNNER_USER"' in setup_sh
         assert "wslpath -w" in staged_sh
