@@ -237,7 +237,7 @@ in
         fi
       }
 
-      check_timer_liveness "ai-mem-ingest" 900
+      check_timer_liveness "ai-mem-ingest" 2400
       check_timer_liveness "pi-nixos-drive-sync" 4200
       check_timer_liveness "ai-mem-publish" 7800
       check_timer_liveness "api-spend-breaker" 7800

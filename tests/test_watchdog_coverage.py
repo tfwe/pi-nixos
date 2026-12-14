@@ -44,7 +44,7 @@ HTTP_ENDPOINTS = (
 
 # (timer, max age in seconds) = 2x repo interval + margin.
 TIMERS = (
-    ("ai-mem-ingest", 900),
+    ("ai-mem-ingest", 2400),
     ("pi-nixos-drive-sync", 4200),
     ("ai-mem-publish", 7800),
     ("api-spend-breaker", 7800),

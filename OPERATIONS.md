@@ -129,8 +129,8 @@ For one-off CLI tools on the Pi, use `nix run nixpkgs#<pkg> -- <args>` or `nix s
 ### Supermemory SSD Write-Amplification Monitoring (`D-82`)
 The upstream `supermemory-server` binary writes ~1.6–1.9 GB/hr to `/mnt/ssd` in steady state. Per-file attribution requires root (process fd inspection), so the workload is bounded instead of diagnosed further:
 
-- `IOAccounting = true` and `IOWriteBandwidthMax = "/mnt/ssd 2M"` on `supermemory.service` cap sustained write throughput.
-- `ai-mem-ingest.timer` runs `OnUnitActiveSec = "15min"` to slow the ingest write bursts.
+- `IOAccounting = true` and `IOWriteBandwidthMax = "/mnt/ssd 2M"` on `supermemory.service` act as a **burst ceiling** (~7.2 GB/hr max): the 2M rate caps peak write spikes (e.g., vacuum/WAL bursts) without throttling steady-state writes (~1.6–1.9 GB/hr), which stay well under the ceiling.
+- `ai-mem-ingest.timer` runs `OnUnitActiveSec = "15min"` (`900s`) to slow the ingest write bursts; `hermes-watchdog` enforces a liveness threshold of `check_timer_liveness "ai-mem-ingest" 2400` (2×900s + 600s margin) so a missed ingest tick is flagged before it compounds write amplification.
 
 Read-only monitoring (no writes to the SSD required):
 
