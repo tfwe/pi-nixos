@@ -40,7 +40,9 @@ _FS_SEARCH_CMD_RE = re.compile(r"\b(?:grep|rg|find|fd|search_files)\b")
 _HOME_OR_HERMES_RE = re.compile(r"(?:/var/lib/hermes|/home(?:/|\b))")
 _SUPERMEMORY_REF_RE = re.compile(r"(?:supermemory|6767)", re.IGNORECASE)
 _CONN_REFUSED_RE = re.compile(r"connection\s+refused", re.IGNORECASE)
-_RATE_LIMIT_RE = re.compile(r"(?:\bHTTP\s*429\b|\b429\b.*rate|Provider returned error)", re.IGNORECASE)
+_HTTP_429_RE = re.compile(r"(?:\bHTTP\s*429\b|\bstatus(?:\s+code)?\s*[:=]?\s*429\b)", re.IGNORECASE)
+_PROVIDER_ERROR_RE = re.compile(r"Provider returned error", re.IGNORECASE)
+_ERROR_PREFIX_RE = re.compile(r"^\s*(?:error|failed|exception|traceback)\b", re.IGNORECASE)
 _DISPATCH_BLOCKED_RE = re.compile(r"Dispatch blocked:")
 _REPEAT_REFUSAL_RE = re.compile(r"This is refusal #(\d+)")
 
@@ -242,6 +244,28 @@ def _add_violation(
     )
 
 
+def _is_rate_limit_or_provider_error(record: dict[str, Any], role: str, all_text: str) -> bool:
+    if _HTTP_429_RE.search(all_text):
+        return True
+    if not _PROVIDER_ERROR_RE.search(all_text):
+        return False
+    if record.get("ok") is False or bool(record.get("error")):
+        return True
+    if role != "tool":
+        return False
+    payload = record.get("output")
+    if payload is None:
+        payload = record.get("content")
+    decoded = _decode_json_str_if_structured(payload)
+    if isinstance(decoded, dict):
+        if decoded.get("ok") is True:
+            return False
+        return decoded.get("ok") is False or bool(decoded.get("error"))
+    if isinstance(decoded, str):
+        return bool(_ERROR_PREFIX_RE.search(decoded))
+    return False
+
+
 def _evaluate_session_record(
     record: dict[str, Any],
     *,
@@ -269,7 +293,7 @@ def _evaluate_session_record(
             metrics["dispatch_blocks"] += 1
         if _REPEAT_REFUSAL_RE.search(all_text):
             metrics["repeat_refusals"] += 1
-        if _RATE_LIMIT_RE.search(all_text):
+        if _is_rate_limit_or_provider_error(record, role, all_text):
             metrics["rate_limit_or_provider_errors"] += 1
 
         # Track Supermemory Connection refused outage per session (D-19)
