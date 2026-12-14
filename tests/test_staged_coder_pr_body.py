@@ -215,6 +215,46 @@ class StagedCoderPrBodyTests(unittest.TestCase):
             self.assertEqual(rc_stdout, 0)
             self.assertEqual(stdout_buf.getvalue().startswith("## Summary\n"), True)
 
+    def test_tier1_hygiene_drops_plan_excerpt_and_redacts_commit_log(self) -> None:
+        fake_ts_key = "tskey" + "-auth-k12345CNTRL-secret999"
+        fake_ts_ip = ".".join(["100", "90", "42", "7"])
+        fake_lan_ip = ".".join(["192", "168", "1", "42"])
+        fake_mac = ":".join(["aa", "bb", "cc", "dd", "ee", "ff"])
+        fake_ts_host = "pi-node." + "example-tailnet.ts" + ".net"
+
+        body = PR_BODY.render_pr_body(
+            issue_num="87",
+            commit_log=(
+                f"- fix(net): reach {fake_lan_ip}, {fake_ts_ip}, {fake_mac}, {fake_ts_host}\n"
+                "Keep loopback 127.0.0.1 and CGNAT 100.64.0.0/10 untouched\n"
+            ),
+            plan_text=f"Step 1: use {fake_ts_key} on {fake_ts_ip}\n",
+            stage1_planner="agy:gemini-4-neon-low",
+            stage2_summary="monolithic",
+        )
+
+        self.assertNotIn("<details>", body)
+        self.assertIn("Stage 1 plan excerpt omitted (Tier 1 hygiene filter triggered).", body)
+        for leak in (fake_ts_key, fake_ts_ip, fake_lan_ip, fake_mac, fake_ts_host):
+            self.assertNotIn(leak, body)
+        self.assertIn("[REDACTED-TIER1]", body)
+        self.assertIn("127.0.0.1", body)
+        self.assertIn("100.64.0.0/10", body)
+
+    def test_verification_checkboxes_respect_gate_flags(self) -> None:
+        body = PR_BODY.render_pr_body(
+            stage3_verified=False,
+            stage4_gates_passed=False,
+        )
+        self.assertIn(
+            "- [ ] Local verification gate (`./scripts/check.sh` / `nix flake check`) passed in Stage 3",
+            body,
+        )
+        self.assertIn(
+            "- [ ] Stage 4 custody and ADR D-51 redactor/truncation gates passed",
+            body,
+        )
+
     def test_setup_hermes_runner_installs_pr_body_helper(self) -> None:
         setup_sh = (REPO_ROOT / "scripts" / "wsl" / "setup-hermes-runner.sh").read_text(encoding="utf-8")
         self.assertIn(

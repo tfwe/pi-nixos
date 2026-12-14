@@ -4,9 +4,46 @@
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess  # noqa: S404
 import sys
 from pathlib import Path
+
+_TIER1_SECRET_RE = re.compile(
+    "|".join(
+        [
+            r"tskey"
+            r"-auth-[A-Za-z0-9_-]+",
+            r"AGE-"
+            r"SECRET-KEY-[A-Z0-9]+",
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            r"BEGIN [A-Z0-9 ]*PRIVATE KEY",
+            r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})",
+            r"sk-or-"
+            r"v1-[A-Za-z0-9]{16,}",
+        ]
+    )
+)
+
+_TIER1_NET_ID_RE = re.compile(
+    "|".join(
+        [
+            r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b",
+            r"(?<!\d)100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?!\d)(?!/10\b)",
+            r"(?<!\d)192\.168\.\d{1,3}\.\d{1,3}(?!\d)",
+            r"\b[A-Za-z0-9][A-Za-z0-9.-]*\.ts\.net\b",
+        ]
+    )
+)
+
+
+def sanitize_pr_text(text: str) -> tuple[str, int]:
+    """Scrub Tier 1 secrets and private/tailnet identifiers (ADR D-03 / net-id-guard)."""
+    if not text:
+        return "", 0
+    cleaned, secret_hits = _TIER1_SECRET_RE.subn("[REDACTED-TIER1]", text)
+    cleaned, net_hits = _TIER1_NET_ID_RE.subn("[REDACTED-TIER1]", cleaned)
+    return cleaned, secret_hits + net_hits
 
 
 def _normalize_newlines(text: str) -> str:
@@ -107,40 +144,59 @@ def render_pr_body(
     stage1_planner: str = "",
     stage1_fallback_reason: str = "",
     stage2_summary: str = "",
+    stage3_verified: bool = True,
+    stage4_gates_passed: bool = True,
     max_plan_lines: int = 25,
     max_plan_chars: int = 1800,
     max_total_chars: int = 8000,
 ) -> str:
-    """Render structured PR Markdown body aligned with .github/pull_request_template.md."""
+    """Render structured PR Markdown body aligned with .github/pull_request_template.md.
+
+    staged-coder.sh invokes this helper in Stage 4 only after Stage 3 verification
+    and Stage 4 custody / ADR D-51 gates pass; callers can pass False for
+    stage3_verified or stage4_gates_passed to render unchecked boxes.
+    """
     sections: list[str] = []
 
     clean_issue = issue_num.strip()
     if clean_issue:
         sections.append(f"Closes #{clean_issue}")
 
-    summary_parts = ["## Summary", _format_commit_summary(commit_log)]
-    plan_excerpt = _format_plan_excerpt(
-        plan_text,
-        max_plan_lines=max_plan_lines,
-        max_plan_chars=max_plan_chars,
-    )
-    if plan_excerpt:
-        summary_parts.extend(["", plan_excerpt])
+    clean_commit_log, _ = sanitize_pr_text(commit_log)
+    clean_diff_stat, _ = sanitize_pr_text(diff_stat)
+    clean_plan_text, plan_hits = sanitize_pr_text(plan_text)
+    clean_stage2_raw, _ = sanitize_pr_text(stage2_summary)
+
+    summary_parts = ["## Summary", _format_commit_summary(clean_commit_log)]
+    if plan_hits > 0:
+        summary_parts.extend(
+            ["", "- Stage 1 plan excerpt omitted (Tier 1 hygiene filter triggered)."]
+        )
+    else:
+        plan_excerpt = _format_plan_excerpt(
+            clean_plan_text,
+            max_plan_lines=max_plan_lines,
+            max_plan_chars=max_plan_chars,
+        )
+        if plan_excerpt:
+            summary_parts.extend(["", plan_excerpt])
     sections.append("\n".join(summary_parts))
 
-    clean_diff = _normalize_newlines(diff_stat).strip("\n")
+    clean_diff = _normalize_newlines(clean_diff_stat).strip("\n")
     if clean_diff.strip():
         changes_body = _safe_fenced_block(clean_diff, "text")
     else:
         changes_body = "- (no diff stat available)"
     sections.append(f"## Changes\n{changes_body}")
 
+    s3_box = "x" if stage3_verified else " "
+    s4_box = "x" if stage4_gates_passed else " "
     sections.append(
         "\n".join(
             [
                 "## Verification",
-                "- [x] Local verification gate (`./scripts/check.sh` / `nix flake check`) passed in Stage 3",
-                "- [x] Stage 4 custody and ADR D-51 redactor/truncation gates passed",
+                f"- [{s3_box}] Local verification gate (`./scripts/check.sh` / `nix flake check`) passed in Stage 3",
+                f"- [{s4_box}] Stage 4 custody and ADR D-51 redactor/truncation gates passed",
                 "- [ ] Independent fresh-context semantic review of the diff completed",
                 "- [ ] Deployed via `nixos-rebuild test` and verified live on the Pi (if applicable)",
                 "- [ ] No Tier 1 secrets, IPs, or personal identifiers in tracked files or PR text",
@@ -151,7 +207,7 @@ def render_pr_body(
     planner = stage1_planner.strip() or "unknown"
     fallback = stage1_fallback_reason.strip()
     fallback_suffix = f" (fallback: {fallback})" if fallback else ""
-    stage2 = stage2_summary.strip() or "unknown"
+    stage2 = clean_stage2_raw.strip() or "unknown"
     sections.append(
         "\n".join(
             [
