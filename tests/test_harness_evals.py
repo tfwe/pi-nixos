@@ -886,6 +886,76 @@ class TraceGraderFixtureEvals(unittest.TestCase):
             self.assertEqual(proc2.returncode, 0)
             self.assertNotIn("TREND REGRESSION", proc2.stderr)
 
+    def test_rate_limit_or_provider_error_ignores_quoted_success_payloads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log_dir = tmp_path / "logs"
+            log_dir.mkdir()
+            db_path = tmp_path / "state.db"
+            now = time.time()
+
+            # False positives: successful supermemory_search quoting historical text,
+            # plain-text file read, assistant prose, and unrelated "429 ... rate".
+            self._create_state_db(
+                db_path,
+                [
+                    (
+                        "s-fp",
+                        "tool",
+                        json.dumps(
+                            {
+                                "ok": True,
+                                "results": [
+                                    {"content": "Historical Issue #40: Provider returned error during retry storm"}
+                                ],
+                            }
+                        ),
+                        None,
+                        "supermemory_search",
+                        now - 120,
+                    ),
+                    (
+                        "s-fp",
+                        "tool",
+                        "Issue #40 notes: Provider returned error in old logs",
+                        None,
+                        "read_file",
+                        now - 110,
+                    ),
+                    (
+                        "s-fp",
+                        "assistant",
+                        "Yesterday's incident mentioned Provider returned error and 429 items at a rate of 2/s.",
+                        None,
+                        None,
+                        now - 100,
+                    ),
+                ],
+            )
+            rc_fp, rep_fp = self._run_grader(log_dir, "--state-db", str(db_path), "--require-traces")
+            self.assertEqual(rc_fp, 0)
+            self.assertEqual(rep_fp["metrics"]["rate_limit_or_provider_errors"], 0)
+
+            # True positives: JSON tool failure, error-prefixed tool text, JSONL error field, HTTP 429 / status 429.
+            log_dir_tp = tmp_path / "logs-tp"
+            log_dir_tp.mkdir()
+            (log_dir_tp / "session.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps({"session_id": "s-tp", "error": "Provider returned error: upstream 502"}),
+                        json.dumps({"session_id": "s-tp", "role": "tool", "output": json.dumps({"ok": False, "error": "Provider returned error"})}),
+                        json.dumps({"session_id": "s-tp", "role": "tool", "output": "Error: Provider returned error (502)"}),
+                        json.dumps({"session_id": "s-tp", "message": "HTTP 429 Too Many Requests"}),
+                        json.dumps({"session_id": "s-tp", "role": "tool", "output": "status: 429 rate limited"}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rc_tp, rep_tp = self._run_grader(log_dir_tp, "--no-state-db", "--require-traces")
+            self.assertEqual(rc_tp, 0)
+            self.assertEqual(rep_tp["metrics"]["rate_limit_or_provider_errors"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()
