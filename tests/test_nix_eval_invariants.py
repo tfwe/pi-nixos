@@ -465,6 +465,9 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert sm["limitCore"] == 0
         assert sm["ioSchedulingClass"] == "best-effort"
         assert sm["ioSchedulingPriority"] == 7
+        assert sm["ioAccounting"] is True
+        assert sm["ioWriteBandwidthMax"] == "/mnt/ssd 2M"
+        assert sm["aiMemIngestInterval"] == "15min"
         assert any("mountpoint -q /mnt/ssd" in str(cmd) for cmd in sm["execStartPre"])
         assert "watchdog-alert@%n.service" in sm["onFailure"]
         assert "mnt-ssd.mount" in sm["wantedBy"]

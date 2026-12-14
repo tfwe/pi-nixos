@@ -126,6 +126,9 @@ in
     limitCore = cfg.systemd.services.supermemory.serviceConfig.LimitCORE or null;
     ioSchedulingClass = cfg.systemd.services.supermemory.serviceConfig.IOSchedulingClass or null;
     ioSchedulingPriority = cfg.systemd.services.supermemory.serviceConfig.IOSchedulingPriority or null;
+    ioAccounting = cfg.systemd.services.supermemory.serviceConfig.IOAccounting or null;
+    ioWriteBandwidthMax = cfg.systemd.services.supermemory.serviceConfig.IOWriteBandwidthMax or null;
+    aiMemIngestInterval = cfg.systemd.timers.ai-mem-ingest.timerConfig.OnUnitActiveSec or null;
     execStartPre = cfg.systemd.services.supermemory.serviceConfig.ExecStartPre or [ ];
     onFailure = cfg.systemd.services.supermemory.unitConfig.OnFailure or [ ];
   };

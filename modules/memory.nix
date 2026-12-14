@@ -275,6 +275,8 @@ in
       LimitCORE = 0;
       IOSchedulingClass = "best-effort";
       IOSchedulingPriority = 7;
+      IOAccounting = true;
+      IOWriteBandwidthMax = "/mnt/ssd 2M";
       OOMPolicy = "stop";
       ManagedOOMMemoryPressure = "kill";
       ManagedOOMMemoryPressureLimit = "75%";
@@ -304,11 +306,11 @@ in
   };
 
   systemd.timers.ai-mem-ingest = {
-    description = "Run AI-Memory ingest every 5 minutes";
+    description = "Run AI-Memory ingest every 15 minutes";
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnBootSec = "2min";
-      OnUnitActiveSec = "5min";
+      OnUnitActiveSec = "15min";
       Persistent = true;
       Unit = "ai-mem-ingest.service";
     };
