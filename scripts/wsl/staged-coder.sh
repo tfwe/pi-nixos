@@ -1241,19 +1241,58 @@ else
   STAGE2_SUMMARY="ephemeral headless \`hermes\` (\`--oneshot\`) via \`llm-arbiter\` (\`${ARBITER_MODEL}\`)"
 fi
 PR_BODY_FILE="$WORKDIR/pr_body.md"
-{
-  if [ -n "$ISSUE_NUM" ]; then
-    printf 'Closes #%s\n\n' "$ISSUE_NUM"
+PR_BODY_HELPER=""
+for candidate in "$SCRIPT_DIR/staged_coder_pr_body.py" "/usr/local/bin/staged_coder_pr_body.py" "$REPO_DIR/scripts/wsl/staged_coder_pr_body.py"; do
+  if [ -r "$candidate" ]; then
+    PR_BODY_HELPER="$candidate"
+    break
   fi
-  cat << EOF
+done
+PR_BODY_GENERATED=0
+if [ -n "$PR_BODY_HELPER" ]; then
+  if python3 "$PR_BODY_HELPER" \
+    --issue-num "${ISSUE_NUM:-}" \
+    --repo-dir "$REPO_DIR" \
+    --base-head "${BASE_HEAD:-HEAD~1}" \
+    --plan-md "${PLAN_MD:-}" \
+    --stage1-planner "${STAGE1_ACTUAL_PLANNER:-${AGY_PLAN_MODEL}}" \
+    --stage1-fallback-reason "${STAGE1_FALLBACK_REASON:-}" \
+    --stage2-summary "$STAGE2_SUMMARY" \
+    --output "$PR_BODY_FILE"; then
+    if [ -s "$PR_BODY_FILE" ]; then
+      PR_BODY_GENERATED=1
+    else
+      echo "WARNING: staged_coder_pr_body.py produced empty output; falling back to minimal PR body." >&2
+    fi
+  else
+    echo "WARNING: staged_coder_pr_body.py failed; falling back to minimal PR body." >&2
+  fi
+else
+  echo "WARNING: staged_coder_pr_body.py not found; falling back to minimal PR body." >&2
+fi
+if [ "$PR_BODY_GENERATED" -ne 1 ]; then
+  {
+    if [ -n "$ISSUE_NUM" ]; then
+      printf 'Closes #%s\n\n' "$ISSUE_NUM"
+    fi
+    cat << EOF
 Generated via staged WSL2 orchestrator (ADR D-59):
 - Stage 1 (Plan): \`${STAGE1_ACTUAL_PLANNER:-${AGY_PLAN_MODEL}}\`${STAGE1_FALLBACK_REASON:+ (fallback: ${STAGE1_FALLBACK_REASON})}
 - Stage 2 (Execute): ${STAGE2_SUMMARY}
 - Verification: \`./scripts/check.sh\` / \`nix flake check\` PASSED locally.
 EOF
-} > "$PR_BODY_FILE"
+  } > "$PR_BODY_FILE"
+fi
 
 PR_URL="$(gh pr create --draft --title "$PR_TITLE" --body-file "$PR_BODY_FILE")"
+# Best-effort self-assignment via REST API (ADR D-64 avoids deprecated Projects classic GraphQL)
+NEW_PR_NUM="${PR_URL##*/}"
+if printf '%s' "$NEW_PR_NUM" | grep -qE '^[0-9]+$'; then
+  GH_ME="$(gh api user --jq '.login // empty' 2>/dev/null || true)"
+  if [ -n "$GH_ME" ]; then
+    (cd "$REPO_DIR" && gh api -X POST --silent "repos/${REPO_SLUG}/issues/${NEW_PR_NUM}/assignees" -f "assignees[]=$GH_ME") >/dev/null 2>&1 || true
+  fi
+fi
 write_state_file "pr_url.txt" "$PR_URL"
 
 echo ""
