@@ -241,6 +241,20 @@ class StagedCoderPrBodyTests(unittest.TestCase):
         self.assertIn("127.0.0.1", body)
         self.assertIn("100.64.0.0/10", body)
 
+    def test_tier1_hygiene_redacts_stage1_planner_and_fallback(self) -> None:
+        fake_ts_host = "pi-node." + "example-tailnet.ts" + ".net"
+        fake_lan_ip = ".".join(["192", "168", "1", "42"])
+
+        body = PR_BODY.render_pr_body(
+            stage1_planner=f"local:{fake_ts_host}",
+            stage1_fallback_reason=f"timeout reaching {fake_lan_ip}",
+            stage2_summary="monolithic",
+        )
+
+        self.assertNotIn(fake_ts_host, body)
+        self.assertNotIn(fake_lan_ip, body)
+        self.assertIn("- Stage 1 (Plan): `local:[REDACTED-TIER1]` (fallback: timeout reaching [REDACTED-TIER1])", body)
+
     def test_verification_checkboxes_respect_gate_flags(self) -> None:
         body = PR_BODY.render_pr_body(
             stage3_verified=False,

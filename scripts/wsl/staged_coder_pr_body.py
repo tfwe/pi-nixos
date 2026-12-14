@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Deterministic, zero-LLM PR body builder for staged-coder Stage 4 (ADR D-59)."""
+"""Deterministic, zero-LLM PR body builder for staged-coder Stage 4 (ADR D-59).
+
+Enforces ADR D-03 Tier 1 secret/network-identifier hygiene (and net-id-guard parity)
+across all rendered PR text before Draft PR creation (ADR D-59).
+"""
 
 from __future__ import annotations
 
@@ -37,6 +41,7 @@ _TIER1_NET_ID_RE = re.compile(
 )
 
 
+# ADR D-03 + net-id-guard hygiene boundary for public GitHub PR descriptions (ADR D-59).
 def sanitize_pr_text(text: str) -> tuple[str, int]:
     """Scrub Tier 1 secrets and private/tailnet identifiers (ADR D-03 / net-id-guard)."""
     if not text:
@@ -204,8 +209,8 @@ def render_pr_body(
         )
     )
 
-    planner = stage1_planner.strip() or "unknown"
-    fallback = stage1_fallback_reason.strip()
+    planner = sanitize_pr_text(stage1_planner.strip())[0] or "unknown"
+    fallback = sanitize_pr_text(stage1_fallback_reason.strip())[0]
     fallback_suffix = f" (fallback: {fallback})" if fallback else ""
     stage2 = clean_stage2_raw.strip() or "unknown"
     sections.append(
