@@ -568,8 +568,25 @@ class NixEvalInvariantsTest(unittest.TestCase):
 
         hd_exec = self.cfg["hermes"]["hermes-dashboard"]["execStart"]
         assert "0.0.0.0" not in hd_exec and "HERMES_DASHBOARD_HOST" in hd_exec  # noqa: S104
-        assert self.cfg["hermesHomePermsPath"] == "/var/lib/hermes"
+        assert self.cfg["hermesHomePermsPath"] == "/var/lib/hermes/auth.json"
         _assert_hermes_group_invariants(self.cfg)
+
+    def test_hermes_home_perms_trigger_storm_guard(self) -> None:
+        """Assert ADR D-84 bounds hermes-home-perms away from /var/lib/hermes
+        directory churn by watching auth.json with trigger/start limits and
+        a 15-minute fallback timer."""
+        hp = self.cfg["hermesHomePerms"]
+        assert hp["pathChanged"] == "/var/lib/hermes/auth.json"
+        assert hp["pathChanged"] != "/var/lib/hermes"
+        assert hp["pathUnit"] == "hermes-home-perms.service"
+        assert hp["pathTriggerInterval"] == "30s"
+        assert hp["pathTriggerBurst"] == 5
+        assert hp["serviceStartLimitInterval"] == 60
+        assert hp["serviceStartLimitBurst"] == 10
+        assert "timers.target" in hp["timerWantedBy"]
+        assert hp["timerOnBoot"] == "2min"
+        assert hp["timerInterval"] == "15min"
+        assert hp["timerUnit"] == "hermes-home-perms.service"
 
     def test_watchdogs_snapshot_spend_breaker_and_trace_eval(self) -> None:
         wd = self.cfg["watchdogs"]
