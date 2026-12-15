@@ -55,6 +55,11 @@ in
 
   ssdAutoFormat = cfg.fileSystems."/mnt/ssd".autoFormat;
   ssdOptions = cfg.fileSystems."/mnt/ssd".options;
+
+  rootOptions = cfg.fileSystems."/".options;
+  tmpUseTmpfs = cfg.boot.tmp.useTmpfs;
+  tmpTmpfsSize = cfg.boot.tmp.tmpfsSize;
+  journaldJournalConf = cfg.environment.etc."systemd/journald.conf".text;
   rtlDefaultDeps = cfg.systemd.services.rtl9210-usb-reset.unitConfig.DefaultDependencies;
   rtlRestartIfChanged = cfg.systemd.services.rtl9210-usb-reset.restartIfChanged;
   rtlConditionPathIsMountPoint = cfg.systemd.services.rtl9210-usb-reset.unitConfig.ConditionPathIsMountPoint or null;
