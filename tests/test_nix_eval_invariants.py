@@ -340,6 +340,43 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert 'ATTR{idVendor}=="0bda"' in udev and 'ATTR{idProduct}=="9210"' in udev
         assert 'ATTR{power/control}="on"' in udev
 
+    def test_sd_card_wear_mitigations(self) -> None:
+        """Assert ADR D-83 SD-card write-amplification mitigations: root mount
+        options (noatime, commit=60), tmpfs-backed /tmp, and volatile journald
+        write caps exposed via ``scripts/nix-invariants.nix``."""
+        cfg = self.cfg
+
+        root_options = cfg["rootOptions"]
+        if isinstance(root_options, str):
+            root_options = root_options.split()
+        assert "noatime" in root_options, (
+            'root filesystem options must include "noatime" (ADR D-83)'
+        )
+        assert "commit=60" in root_options, (
+            'root filesystem options must include "commit=60" (ADR D-83)'
+        )
+
+        assert cfg["tmpUseTmpfs"] is True, "boot.tmp.useTmpfs must be true (ADR D-83)"
+        assert cfg["tmpTmpfsSize"] == "256M", (
+            "boot.tmp.tmpfsSize must be '256M' (ADR D-83)"
+        )
+
+        journal_cfg = cfg["journaldJournalConf"]
+        if isinstance(journal_cfg, list):
+            journal_cfg = "\n".join(str(line) for line in journal_cfg)
+        for required in (
+            "Storage=volatile",
+            "RuntimeMaxUse=64M",
+            "RuntimeMaxFileSize=8M",
+            "Compress=yes",
+            "RateLimitIntervalSec=30s",
+            "RateLimitBurst=1000",
+        ):
+            assert required in journal_cfg, (
+                f"services.journald.settings.Journal must render {required!r} "
+                "in /etc/systemd/journald.conf (ADR D-83)"
+            )
+
     def test_network_firewall_and_samba_invariants(self) -> None:
         cfg = self.cfg
         assert cfg["sambaOpenFirewall"] is False

@@ -4,15 +4,27 @@
   boot.loader.grub.enable = false;
   boot.loader.generic-extlinux-compatible.enable = true;
 
+  # ADR D-83 (SD-write wear mitigation): mount /tmp in RAM instead of on the SD card.
+  boot.tmp = {
+    useTmpfs = true;
+    tmpfsSize = "256M";
+  };
+
   boot.kernelParams = [
     # Disable UAS on the Sabrent RTL9210 NVMe bridge (falls back to BOT) to prevent
     # mainline-kernel xhci_hcd queue-depth hangs under heavy write/swap load.
     "usb-storage.quirks=0bda:9210:u"
   ];
 
+  # ADR D-83 (SD-write wear mitigation): suppress atime writes and batch ext4
+  # journal commits (default commit=5) to cut SD-card write amplification.
   fileSystems."/" = {
     device = "/dev/disk/by-label/NIXOS_SD";
     fsType = "ext4";
+    options = [
+      "noatime"
+      "commit=60"
+    ];
   };
 
   fileSystems."/mnt/ssd" = {
@@ -117,6 +129,20 @@
   systemd.oomd = {
     enable = true;
     enableSystemSlice = true;
+  };
+
+  # ADR D-83 (SD-write wear mitigation): volatile journald storage so log
+  # writes hit RAM, not the SD card; capped runtime size with compression and
+  # rate limiting to bound both write volume and runaway log spam.
+  # (services.journald.extraConfig was removed upstream in favor of
+  # services.journald.settings.Journal, rendered into /etc/systemd/journald.conf.)
+  services.journald.settings.Journal = {
+    Storage = "volatile";
+    RuntimeMaxUse = "64M";
+    RuntimeMaxFileSize = "8M";
+    Compress = "yes";
+    RateLimitIntervalSec = "30s";
+    RateLimitBurst = "1000";
   };
 
   sops = {
