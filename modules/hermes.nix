@@ -427,10 +427,16 @@ in
     '';
   };
 
+  # ADR D-84: Bound service start rate and narrow the path trigger to auth.json
+  # (written by upstream auth.py -> secure_parent_dir -> chmod 0700) with a
+  # 15-minute timer fallback, stopping the 2-3x/sec SQLite WAL trigger storm.
   systemd.services.hermes-home-perms = {
     description = "Restore 0750 group-traversal mode on /var/lib/hermes after upstream auth.py chmod 0700";
     wantedBy = [ "multi-user.target" ];
-    unitConfig.StartLimitIntervalSec = 0;
+    unitConfig = {
+      StartLimitIntervalSec = 60;
+      StartLimitBurst = 10;
+    };
     serviceConfig = {
       Type = "oneshot";
       User = "hermes";
@@ -441,9 +447,25 @@ in
   };
 
   systemd.paths.hermes-home-perms = {
-    description = "Watch /var/lib/hermes mode drift and restore 0750";
+    description = "Watch /var/lib/hermes/auth.json for upstream auth.py chmod 0700 drift and restore 0750";
     wantedBy = [ "multi-user.target" ];
-    pathConfig.PathChanged = "/var/lib/hermes";
+    pathConfig = {
+      PathChanged = "/var/lib/hermes/auth.json";
+      Unit = "hermes-home-perms.service";
+      TriggerLimitIntervalSec = "30s";
+      TriggerLimitBurst = 5;
+    };
+  };
+
+  systemd.timers.hermes-home-perms = {
+    description = "Periodic fallback check to restore 0750 mode on /var/lib/hermes";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "2min";
+      OnUnitActiveSec = "15min";
+      AccuracySec = "1min";
+      Unit = "hermes-home-perms.service";
+    };
   };
 
   systemd.services.hermes-gateway = {

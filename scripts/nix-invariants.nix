@@ -186,6 +186,18 @@ in
     }) [ "hermes-gateway" "hermes-dashboard" ]
   );
   hermesHomePermsPath = cfg.systemd.paths.hermes-home-perms.pathConfig.PathChanged;
+  hermesHomePerms = {
+    serviceStartLimitInterval = cfg.systemd.services.hermes-home-perms.unitConfig.StartLimitIntervalSec;
+    serviceStartLimitBurst = cfg.systemd.services.hermes-home-perms.unitConfig.StartLimitBurst;
+    pathChanged = cfg.systemd.paths.hermes-home-perms.pathConfig.PathChanged;
+    pathUnit = cfg.systemd.paths.hermes-home-perms.pathConfig.Unit;
+    pathTriggerInterval = cfg.systemd.paths.hermes-home-perms.pathConfig.TriggerLimitIntervalSec;
+    pathTriggerBurst = cfg.systemd.paths.hermes-home-perms.pathConfig.TriggerLimitBurst;
+    timerWantedBy = cfg.systemd.timers.hermes-home-perms.wantedBy;
+    timerOnBoot = cfg.systemd.timers.hermes-home-perms.timerConfig.OnBootSec;
+    timerInterval = cfg.systemd.timers.hermes-home-perms.timerConfig.OnUnitActiveSec;
+    timerUnit = cfg.systemd.timers.hermes-home-perms.timerConfig.Unit;
+  };
 
   watchdogs = {
     hasAntigravityDaemon = cfg.systemd.services ? antigravity-cli-daemon;
