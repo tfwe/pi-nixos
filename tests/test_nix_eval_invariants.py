@@ -55,6 +55,7 @@ EXPECTED_SERVICE_USERS: dict[str, str] = {
     "govee-lights": "govee",
     "govee-lights-off": "govee",
     "govee-lights-astral": "govee",
+    "llm-arbiter": "llm-arbiter",
 }
 
 
@@ -271,6 +272,33 @@ def assert_jobsearch_serve_service_parity(unit_name: str, svc_cfg: dict[str, Any
         )
 
 
+def assert_llm_arbiter_service_parity(unit_name: str, svc_cfg: dict[str, Any]) -> None:
+    """Assert ADR D-42/D-45/D-49/D-54/D-86 parity for the llm-arbiter Pi gateway."""
+    assert_app_flake_service_sandbox_parity(unit_name, svc_cfg, allow_private_devices_false=False)
+    assert _svc_setting(svc_cfg, "User") == "llm-arbiter", (
+        f"{unit_name}: User must be 'llm-arbiter'"
+    )
+    read_write = _svc_setting(svc_cfg, "ReadWritePaths") or []
+    assert "/var/lib/llm-arbiter" in read_write, (
+        f"{unit_name}: ReadWritePaths must include /var/lib/llm-arbiter"
+    )
+    assert "/var/lib/hermes" not in read_write, (
+        f"{unit_name}: ReadWritePaths must not include /var/lib/hermes"
+    )
+    exec_start = _svc_setting(svc_cfg, "ExecStart")
+    if exec_start is not None:
+        exec_str = exec_start if isinstance(exec_start, str) else " ".join(map(str, exec_start))
+        assert exec_str.startswith("/nix/store/"), (
+            f"{unit_name}: ExecStart must resolve to an immutable Nix store path"
+        )
+        assert "/var/lib/" not in exec_str, (
+            f"{unit_name}: ExecStart must not reference /var/lib/ app code"
+        )
+        assert "0.0.0.0" not in exec_str, (  # noqa: S104
+            f"{unit_name}: ExecStart must not bind 0.0.0.0"
+        )
+
+
 def assert_whatsapp_spike_listener_service_parity(
     unit_name: str, svc_cfg: dict[str, Any]
 ) -> None:
@@ -389,7 +417,7 @@ class NixEvalInvariantsTest(unittest.TestCase):
 
         assert "tailscale0" not in cfg["firewallTrusted"]
         assert cfg["lanTCPPorts"] == [22]
-        assert sorted(cfg["tailscalePorts"]) == [445, 2342, 8770, 8900, 9119, 9130]
+        assert sorted(cfg["tailscalePorts"]) == [445, 2342, 8081, 8770, 8900, 9119, 9130]
         assert "--netfilter-mode=nodivert" in cfg["tailscaleFlags"]
 
     def test_system_packages_cli_and_no_browsers(self) -> None:
@@ -403,7 +431,7 @@ class NixEvalInvariantsTest(unittest.TestCase):
 
     def test_service_users_and_group_isolation(self) -> None:
         users = self.cfg["users"]
-        for acct in ("hermes", "aimem", "comms", "jobsearch", "photoprism", "govee"):
+        for acct in ("hermes", "aimem", "comms", "jobsearch", "photoprism", "govee", "llm-arbiter"):
             assert users[acct]["isSystemUser"] is True, f"{acct} must be a system user"
 
         assert self.cfg["hasHermesSharedGroup"] is True
@@ -438,6 +466,8 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert sops["hermesSshKnownHostsMode"] == "0400"
         assert "8900" in self.cfg["hostManifestText"]
         assert "govee-lights" in self.cfg["hostManifestText"]
+        assert "8081" in self.cfg["hostManifestText"]
+        assert "llm-arbiter" in self.cfg["hostManifestText"]
 
         hc = sops["hermesConfigYaml"]
         for required in (
@@ -451,6 +481,8 @@ class NixEvalInvariantsTest(unittest.TestCase):
             "threshold: 0.30",
             "threshold_tokens: 18000",
             "request_timeout_seconds: 120",
+            "api: http://127.0.0.1:8081/v1",
+            "base_url: http://127.0.0.1:8081/v1",
             '- "gog gmail send*"',
             '- "*gog gmail send*"',
             '- "*gog * gmail send*"',
@@ -667,6 +699,8 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert hw["privateTmp"] is True
         assert "govee-lights" in hw["script"]
         assert ":8900/" in hw["script"]
+        assert "llm-arbiter" in hw["script"]
+        assert ":8081/health" in hw["script"]
         assert "Result" in hw["script"]
 
         scw = wd["stagedCoderWatcher"]
@@ -858,6 +892,24 @@ class NixEvalInvariantsTest(unittest.TestCase):
             "jobsearch",
             "0400",
         )
+
+    def test_llm_arbiter_live_module_parity(self) -> None:
+        la = self.cfg["llmArbiter"]
+        assert_llm_arbiter_service_parity("llm-arbiter", la)
+        assert la["user"] == "llm-arbiter" and la["group"] == "llm-arbiter"
+        assert "ARBITER_ROLE=gateway" in la["environment"]
+        assert "ARBITER_BIND_PORT=8081" in la["environment"]
+        assert "ARBITER_STATE_FILE=/var/lib/llm-arbiter/state.json" in la["environment"]
+        for fam in ("AF_UNIX", "AF_INET"):
+            assert fam in la["restrictAddressFamilies"], f"llm-arbiter missing {fam}"
+        assert any("llm-arbiter.env" in str(p) for p in la["envFiles"])
+        assert "tailscaled.service" in la["after"]
+        assert (la["sopsEnv"]["owner"], la["sopsEnv"]["group"], la["sopsEnv"]["mode"]) == (
+            "llm-arbiter",
+            "llm-arbiter",
+            "0400",
+        )
+        assert "hermes" not in self.cfg["users"]["llm-arbiter"]["extraGroups"]
 
     def test_tmpfiles_rules_invariants(self) -> None:
         rules = [str(r) for r in self.cfg["tmpfilesRules"]]
@@ -1331,6 +1383,52 @@ class WhatsappSpikeListenerFixtureParityTest(unittest.TestCase):
         for case_name, fixture in mutations:
             with self.subTest(case=case_name), self.assertRaises(AssertionError):
                 assert_whatsapp_spike_listener_service_parity("whatsapp-spike-listener", fixture)
+
+
+
+class LlmArbiterFixtureParityTest(unittest.TestCase):
+    """ADR D-54 / D-86 llm-arbiter fixture: pass mode and negative failure modes."""
+
+    @staticmethod
+    def _valid_fixture() -> dict[str, Any]:
+        return {
+            "User": "llm-arbiter",
+            "ProtectSystem": "strict",
+            "ProtectHome": True,
+            "PrivateTmp": True,
+            "PrivateDevices": True,
+            "NoNewPrivileges": True,
+            "UMask": "0027",
+            "CapabilityBoundingSet": "",
+            "AmbientCapabilities": "",
+            "RestrictNamespaces": True,
+            "RestrictRealtime": True,
+            "ProtectKernelLogs": True,
+            "ProtectClock": True,
+            "ProtectHostname": True,
+            "SystemCallArchitectures": "native",
+            "OnFailure": ["watchdog-alert@%n.service"],
+            "ReadWritePaths": ["/var/lib/llm-arbiter"],
+            "ExecStart": "/nix/store/00000000000000000000000000000000-llm-arbiter/bin/llm-arbiter",
+        }
+
+    def test_valid_fixture_passes(self) -> None:
+        assert_llm_arbiter_service_parity("llm-arbiter", self._valid_fixture())
+
+    def test_regressions_rejected(self) -> None:
+        for name, key, val in (
+            ("user_carlo", "User", "carlo"),
+            ("wrong_user", "User", "hermes"),
+            ("private_devices_false", "PrivateDevices", False),
+            ("missing_on_failure", "OnFailure", []),
+            ("missing_state_rw", "ReadWritePaths", []),
+            ("hermes_rw", "ReadWritePaths", ["/var/lib/llm-arbiter", "/var/lib/hermes"]),
+            ("imperative_execstart", "ExecStart", "/nix/store/00000000000000000000000000000000-python3/bin/python3 /var/lib/llm-arbiter/server.py"),
+        ):
+            fx = self._valid_fixture()
+            fx[key] = val
+            with self.subTest(case=name), self.assertRaises(AssertionError):
+                assert_llm_arbiter_service_parity("llm-arbiter", fx)
 
 
 if __name__ == "__main__":

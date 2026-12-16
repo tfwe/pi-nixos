@@ -2,10 +2,10 @@
 
 Canonical contract for extracting `tfwe/*` Pi services into standalone app
 flakes: `digest-board`, `jobsearch-serve`, `whatsapp-spike-listener`, and
-`govee-lights`. `tests/test_structural_invariants.py` checks that this contract doc exists and
+`govee-lights`, and `llm-arbiter`. `tests/test_structural_invariants.py` checks that this contract doc exists and
 contains the required clauses; `tests/test_nix_eval_invariants.py` validates
 composed `nixosConfigurations.pi.config` evals for imported app flakes
-(`govee-lights`, `digest-board`, `jobsearch-serve`) plus fixture baselines
+(`govee-lights`, `digest-board`, `jobsearch-serve`, `llm-arbiter`) plus fixture baselines
 for unextracted apps (`whatsapp-spike-listener`).
 
 ## 1. Required flake outputs
@@ -85,7 +85,7 @@ on each app unit.
 - Small Pi-specific glue and watchdog scripts stay inline in `tfwe/pi-nixos`
   via `pkgs.writers` (e.g. `hermes-state-snapshot.py`, `watchdog-alert@.service`).
 - Standalone multi-file services extract into app flakes (`digest-board`,
-  `jobsearch-serve`, `whatsapp-spike-listener`, `govee-lights`).
+  `jobsearch-serve`, `whatsapp-spike-listener`, `govee-lights`, `llm-arbiter`).
 
 Rejected alternatives: monorepo bundling of private/standalone apps into
 `tfwe/pi-nixos`; unverified external `nixosModules` bypassing
