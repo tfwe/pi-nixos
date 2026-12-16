@@ -89,6 +89,7 @@
         allowedTCPPorts = [
           445  # Samba SMB3 (tailnet-only; D-10 POINTOPOINT TUN quirk)
           2342 # PhotoPrism
+          8081 # llm-arbiter (Pi WoL gateway + cloud failover)
           8770 # jobsearch-serve
           8900 # govee-lights
           9119 # hermes-dashboard

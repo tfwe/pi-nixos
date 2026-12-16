@@ -20,9 +20,13 @@
       url = "github:tfwe/jobsearch-serve";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    llm-arbiter = {
+      url = "github:tfwe/llm-arbiter/feat/pi-gateway-wol-sleep";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { self, nixpkgs, sops-nix, hermes-agent, govee-lights, digest-board, jobsearch-serve, ... }@inputs:
+  outputs = { self, nixpkgs, sops-nix, hermes-agent, govee-lights, digest-board, jobsearch-serve, llm-arbiter, ... }@inputs:
     let
       adminPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHNx18NSj3eSyULkt6szSC8a7Binsdon+SbCf9rOZRc2 carlo@pc";
     in {
@@ -66,6 +70,8 @@
           jobsearch-serve.nixosModules.default
           govee-lights.nixosModules.default
           ./modules/govee-lights.nix
+          llm-arbiter.nixosModules.default
+          ./modules/llm-arbiter.nix
         ];
       };
 

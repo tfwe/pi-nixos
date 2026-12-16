@@ -125,6 +125,27 @@
         "type": "github"
       }
     },
+    "llm-arbiter": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797390030,
+        "narHash": "sha256-ZuY4/Uxd7G7cOvz47rE563UcrsE6TKDq5NACLvHzzyY=",
+        "owner": "tfwe",
+        "repo": "llm-arbiter",
+        "rev": "c35f6a8d51e7bbd8bb48ba409c04e29116a23232",
+        "type": "github"
+      },
+      "original": {
+        "owner": "tfwe",
+        "ref": "feat/pi-gateway-wol-sleep",
+        "repo": "llm-arbiter",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1792502884,
@@ -213,6 +234,7 @@
         "govee-lights": "govee-lights",
         "hermes-agent": "hermes-agent",
         "jobsearch-serve": "jobsearch-serve",
+        "llm-arbiter": "llm-arbiter",
         "nixpkgs": "nixpkgs_2",
         "sops-nix": "sops-nix"
       }

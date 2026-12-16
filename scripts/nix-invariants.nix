@@ -28,6 +28,7 @@ let
     "govee-lights"
     "govee-lights-off"
     "govee-lights-astral"
+    "llm-arbiter"
   ];
   systemUserNames = [
     "hermes"
@@ -36,6 +37,7 @@ let
     "jobsearch"
     "photoprism"
     "govee"
+    "llm-arbiter"
   ];
   aimemUnits = [
     "supermemory"
@@ -466,6 +468,36 @@ in
     execStart = cfg.systemd.services.jobsearch-serve.serviceConfig.ExecStart or "";
     sopsEnv = {
       inherit (cfg.sops.templates."jobsearch-serve.env") owner group mode;
+    };
+  };
+
+  llmArbiter = {
+    user = cfg.systemd.services.llm-arbiter.serviceConfig.User;
+    group = cfg.systemd.services.llm-arbiter.serviceConfig.Group;
+    supplementaryGroups = cfg.systemd.services.llm-arbiter.serviceConfig.SupplementaryGroups or [ ];
+    protectSystem = cfg.systemd.services.llm-arbiter.serviceConfig.ProtectSystem;
+    protectHome = cfg.systemd.services.llm-arbiter.serviceConfig.ProtectHome;
+    privateTmp = cfg.systemd.services.llm-arbiter.serviceConfig.PrivateTmp;
+    privateDevices = cfg.systemd.services.llm-arbiter.serviceConfig.PrivateDevices;
+    noNewPrivileges = cfg.systemd.services.llm-arbiter.serviceConfig.NoNewPrivileges;
+    umask = cfg.systemd.services.llm-arbiter.serviceConfig.UMask;
+    capabilityBoundingSet = cfg.systemd.services.llm-arbiter.serviceConfig.CapabilityBoundingSet;
+    ambientCapabilities = cfg.systemd.services.llm-arbiter.serviceConfig.AmbientCapabilities;
+    restrictNamespaces = cfg.systemd.services.llm-arbiter.serviceConfig.RestrictNamespaces;
+    restrictRealtime = cfg.systemd.services.llm-arbiter.serviceConfig.RestrictRealtime;
+    protectKernelLogs = cfg.systemd.services.llm-arbiter.serviceConfig.ProtectKernelLogs;
+    protectClock = cfg.systemd.services.llm-arbiter.serviceConfig.ProtectClock;
+    protectHostname = cfg.systemd.services.llm-arbiter.serviceConfig.ProtectHostname;
+    systemCallArchitectures = cfg.systemd.services.llm-arbiter.serviceConfig.SystemCallArchitectures;
+    restrictAddressFamilies = cfg.systemd.services.llm-arbiter.serviceConfig.RestrictAddressFamilies or [ ];
+    onFailure = cfg.systemd.services.llm-arbiter.unitConfig.OnFailure or [ ];
+    after = cfg.systemd.services.llm-arbiter.after;
+    envFiles = cfg.systemd.services.llm-arbiter.serviceConfig.EnvironmentFile or [ ];
+    environment = cfg.systemd.services.llm-arbiter.serviceConfig.Environment or [ ];
+    readWritePaths = cfg.systemd.services.llm-arbiter.serviceConfig.ReadWritePaths;
+    execStart = cfg.systemd.services.llm-arbiter.serviceConfig.ExecStart or "";
+    sopsEnv = {
+      inherit (cfg.sops.templates."llm-arbiter.env") owner group mode;
     };
   };
 
