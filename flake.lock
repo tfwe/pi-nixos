@@ -48,11 +48,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796935576,
-        "narHash": "sha256-VGECnHXtSV2xc3UAt2lUA6tCL5HbK9xBxT4okcxspgI=",
+        "lastModified": 1797390814,
+        "narHash": "sha256-3P1NY30aXr7Gj6u4zlO7Se/CH5Jz34xd05rX7cO4TNc=",
         "owner": "tfwe",
         "repo": "govee-lights",
-        "rev": "b818ac069a12482a59cf9aef2546623f8030c111",
+        "rev": "2f153c9b1b10b64c7f3912c5bc8fbffb10d9a278",
         "type": "github"
       },
       "original": {

@@ -810,6 +810,8 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert cfg["hasBluetoothGroup"] is True
         gl = cfg["goveeLights"]
         assert_govee_lights_service_parity("govee-lights", gl)
+        assert "bluetooth.service" in gl["after"]
+        assert "bluetooth.service" in gl["wants"]
         assert gl["privateNetwork"] is False
         for fam in ("AF_BLUETOOTH", "AF_UNIX", "AF_INET"):
             assert fam in gl["restrictAddressFamilies"], f"govee-lights missing {fam}"
