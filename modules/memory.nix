@@ -294,7 +294,10 @@ in
     description = "AI-Memory ingest: Drive inbox -> Supermemory";
     after = [ "network-online.target" "supermemory.service" ];
     wants = [ "network-online.target" ];
-    unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
+    unitConfig = {
+      OnFailure = [ "watchdog-alert@%n.service" ];
+      ConditionPathIsMountPoint = "/mnt/ssd";
+    };
     serviceConfig = aimemSandboxBase // {
       Type = "oneshot";
       User = "aimem";
@@ -320,7 +323,10 @@ in
     description = "AI-Memory publish: Supermemory -> Drive published/ (<=8 md)";
     after = [ "network-online.target" "supermemory.service" ];
     wants = [ "network-online.target" ];
-    unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
+    unitConfig = {
+      OnFailure = [ "watchdog-alert@%n.service" ];
+      ConditionPathIsMountPoint = "/mnt/ssd";
+    };
     serviceConfig = aimemSandboxBase // {
       Type = "oneshot";
       User = "aimem";
