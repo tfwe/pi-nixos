@@ -132,11 +132,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797390760,
-        "narHash": "sha256-ZuY4/Uxd7G7cOvz47rE563UcrsE6TKDq5NACLvHzzyY=",
+        "lastModified": 1797393346,
+        "narHash": "sha256-UecMG5Il0lK8GnkkCWUMo892LpwgBlKegpRYQxtcoww=",
         "owner": "tfwe",
         "repo": "llm-arbiter",
-        "rev": "00ca467e6a64b67d9da1a4c059a1ad5499a0876e",
+        "rev": "a26e277486c2bedade553144ee44c89fea385fd0",
         "type": "github"
       },
       "original": {
