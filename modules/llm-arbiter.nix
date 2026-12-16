@@ -4,7 +4,6 @@
   sops.secrets = {
     strata_arbiter_tailscale_ip = { };
     arbiter_hopscotch_api_key = { };
-    arbiter_openrouter_api_key = { };
     arbiter_control_token = { };
   };
 
@@ -21,7 +20,7 @@
       ARBITER_WOL_SLEEP_ON_IDLE=true
       ARBITER_CONTROL_TOKEN=${config.sops.placeholder.arbiter_control_token}
       HOPSCOTCH_API_KEY=${config.sops.placeholder.arbiter_hopscotch_api_key}
-      OPENROUTER_API_KEY=${config.sops.placeholder.arbiter_openrouter_api_key}
+      OPENROUTER_API_KEY=${config.sops.placeholder.supermemory_openai_api_key}
     '';
   };
 

@@ -21,7 +21,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     llm-arbiter = {
-      url = "github:tfwe/llm-arbiter/feat/pi-gateway-wol-sleep";
+      url = "github:tfwe/llm-arbiter";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
