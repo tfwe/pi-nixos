@@ -273,7 +273,7 @@ def assert_jobsearch_serve_service_parity(unit_name: str, svc_cfg: dict[str, Any
 
 
 def assert_llm_arbiter_service_parity(unit_name: str, svc_cfg: dict[str, Any]) -> None:
-    """Assert ADR D-42/D-45/D-49/D-54/D-85 parity for the llm-arbiter Pi gateway."""
+    """Assert ADR D-42/D-45/D-49/D-54/D-86 parity for the llm-arbiter Pi gateway."""
     assert_app_flake_service_sandbox_parity(unit_name, svc_cfg, allow_private_devices_false=False)
     assert _svc_setting(svc_cfg, "User") == "llm-arbiter", (
         f"{unit_name}: User must be 'llm-arbiter'"
@@ -844,6 +844,8 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert cfg["hasBluetoothGroup"] is True
         gl = cfg["goveeLights"]
         assert_govee_lights_service_parity("govee-lights", gl)
+        assert "bluetooth.service" in gl["after"]
+        assert "bluetooth.service" in gl["wants"]
         assert gl["privateNetwork"] is False
         for fam in ("AF_BLUETOOTH", "AF_UNIX", "AF_INET"):
             assert fam in gl["restrictAddressFamilies"], f"govee-lights missing {fam}"
@@ -1385,7 +1387,7 @@ class WhatsappSpikeListenerFixtureParityTest(unittest.TestCase):
 
 
 class LlmArbiterFixtureParityTest(unittest.TestCase):
-    """ADR D-54 / D-85 llm-arbiter fixture: pass mode and negative failure modes."""
+    """ADR D-54 / D-86 llm-arbiter fixture: pass mode and negative failure modes."""
 
     @staticmethod
     def _valid_fixture() -> dict[str, Any]:

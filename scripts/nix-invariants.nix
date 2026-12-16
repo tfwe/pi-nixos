@@ -380,6 +380,8 @@ in
   hasBluetoothGroup = cfg.users.groups ? bluetooth;
 
   goveeLights = {
+    after = cfg.systemd.services.govee-lights.after or [ ];
+    wants = cfg.systemd.services.govee-lights.wants or [ ];
     user = cfg.systemd.services.govee-lights.serviceConfig.User;
     group = cfg.systemd.services.govee-lights.serviceConfig.Group;
     supplementaryGroups = cfg.systemd.services.govee-lights.serviceConfig.SupplementaryGroups or [ ];
