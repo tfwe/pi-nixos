@@ -837,6 +837,10 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert pp["systemCallArchitectures"] == "native"
         for rw in ("/mnt/ssd/photos", "/mnt/ssd/photoprism-storage"):
             assert rw in pp["readWritePaths"]
+        assert pp["timeoutStartSec"] == 300
+        assert pp["importPathEnv"] == "/mnt/ssd/photoprism-storage/import"
+        assert all(str(p).startswith("/") for p in pp["readWritePaths"])
+        assert "/mnt/ssd/photoprism-storage/import" in pp["readWritePaths"]
 
     def test_govee_lights_live_module_parity(self) -> None:
         cfg = self.cfg

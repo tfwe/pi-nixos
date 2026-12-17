@@ -353,7 +353,9 @@ in
     inherit (cfg.systemd.services.photoprism) after wantedBy;
     dynamicUser = cfg.systemd.services.photoprism.serviceConfig.DynamicUser;
     hostEnv = cfg.systemd.services.photoprism.environment.PHOTOPRISM_HTTP_HOST or null;
+    importPathEnv = cfg.systemd.services.photoprism.environment.PHOTOPRISM_IMPORT_PATH or null;
     envFiles = cfg.systemd.services.photoprism.serviceConfig.EnvironmentFile or [ ];
+    timeoutStartSec = cfg.systemd.services.photoprism.serviceConfig.TimeoutStartSec or null;
     onFailure = cfg.systemd.services.photoprism.unitConfig.OnFailure or [ ];
     noNewPrivileges = cfg.systemd.services.photoprism.serviceConfig.NoNewPrivileges or false;
     protectSystem = cfg.systemd.services.photoprism.serviceConfig.ProtectSystem or null;
