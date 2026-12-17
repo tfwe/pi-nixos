@@ -93,10 +93,14 @@
       ${pkgs.systemd}/bin/systemctl stop supermemory.service photoprism.service samba-smbd.service || true
 
       if [ ! -b "$DEV" ]; then
-        if ! ${pkgs.uhubctl}/bin/uhubctl 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q "2109:3431"; then
-          echo "ssd-usb-recover: expected Pi 4B VIA hub 2109:3431 not found; skipping uhubctl" >&2
-          exit 1
-        fi
+        hubs="$(${pkgs.uhubctl}/bin/uhubctl 2>/dev/null || true)"
+        case "$hubs" in
+          *"2109:3431"*) ;;
+          *)
+            echo "ssd-usb-recover: expected Pi 4B VIA hub 2109:3431 not found; skipping uhubctl" >&2
+            exit 1
+            ;;
+        esac
         echo "ssd-usb-recover: $DEV absent; power-cycling Pi 4B VIA 2109:3431 USB hubs via uhubctl"
         ${pkgs.uhubctl}/bin/uhubctl -l 2 -a off || true
         ${pkgs.uhubctl}/bin/uhubctl -l 1-1 -a off || true

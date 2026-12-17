@@ -710,7 +710,6 @@ class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
         assert m_chars is not None, "modules/hermes.nix missing file_read_max_chars"
         assert int(m_chars.group(1)) <= 16000, f"file_read_max_chars={m_chars.group(1)} exceeds 16000"
 
-
     def test_trip_resilience_ssd_usb_recover_and_watchdog(self) -> None:
         dec_text = (REPO_ROOT / "docs/DECISIONS.md").read_text(encoding="utf-8")
         assert "**D-87**" in dec_text, "docs/DECISIONS.md must record ADR D-87"
