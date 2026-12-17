@@ -125,6 +125,7 @@ in
 
     systemd.tmpfiles.rules = [
       "d /mnt/ssd/photoprism-storage 0770 photoprism photoprism -"
+      "d /mnt/ssd/photoprism-storage/import 0770 photoprism photoprism -"
       "d /var/lib/hermes/scripts 0750 hermes hermes -"
       "d /var/lib/hermes/skills/productivity 0750 hermes hermes -"
       "d /var/lib/comms 0750 comms comms -"
@@ -219,6 +220,7 @@ in
       port = 2342;
       originalsPath = "/mnt/ssd/photos";
       storagePath = "/mnt/ssd/photoprism-storage";
+      importPath = "/mnt/ssd/photoprism-storage/import";
       settings = {
         PHOTOPRISM_ADMIN_USER = "carlo";
         PHOTOPRISM_PUBLIC = "false";
@@ -265,8 +267,10 @@ in
         EnvironmentFile = [
           config.sops.templates."photoprism.env".path
         ];
+        TimeoutStartSec = 300;
         ExecStartPre = [
           "${pkgs.util-linux}/bin/mountpoint -q /mnt/ssd"
+          "${pkgs.coreutils}/bin/mkdir -p /mnt/ssd/photoprism-storage/import"
         ];
       };
     };
