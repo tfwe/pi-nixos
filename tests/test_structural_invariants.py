@@ -711,5 +711,39 @@ class PrivateFlakePrefetchCustodyTest(unittest.TestCase):
         assert int(m_chars.group(1)) <= 16000, f"file_read_max_chars={m_chars.group(1)} exceeds 16000"
 
 
+    def test_trip_resilience_ssd_usb_recover_and_watchdog(self) -> None:
+        dec_text = (REPO_ROOT / "docs/DECISIONS.md").read_text(encoding="utf-8")
+        assert "**D-87**" in dec_text, "docs/DECISIONS.md must record ADR D-87"
+
+        cfg = (REPO_ROOT / "hosts/pi/configuration.nix").read_text(encoding="utf-8")
+        assert 'systemd.settings.Manager.RuntimeWatchdogSec = "30s";' in cfg
+        # Respect ADR D-81: never disable coredumps host-wide
+        assert "systemd.coredump.settings.Coredump.Storage" not in cfg
+        assert "systemd.coredump.extraConfig" not in cfg
+
+        m = re.search(
+            r"systemd\.services\.ssd-usb-recover\s*=\s*\{(.*?)\n  \};",
+            cfg,
+            re.DOTALL,
+        )
+        assert m is not None, "hosts/pi/configuration.nix missing ssd-usb-recover service"
+        block = m.group(1)
+
+        for required in (
+            "restartIfChanged = false;",
+            'unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];',
+            "mountpoint -q /mnt/ssd",
+            "2109:3431",
+            "e2fsck -p",
+        ):
+            assert required in block, f"ssd-usb-recover missing {required!r}"
+
+        for forbidden in ("mkfs", "wipefs", "autoFormat", "e2fsck -y", "e2fsck -f"):
+            assert forbidden not in block, f"ssd-usb-recover must not contain {forbidden!r}"
+
+        mem = (REPO_ROOT / "modules/memory.nix").read_text(encoding="utf-8")
+        assert mem.count('ConditionPathIsMountPoint = "/mnt/ssd";') >= 2
+
+
 if __name__ == "__main__":
     unittest.main()

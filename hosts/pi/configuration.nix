@@ -69,9 +69,9 @@
     '';
   };
 
-  # Unattended SSD USB power-cycle recovery (uhubctl) + hardware watchdog + coredump cap
-  systemd.watchdog.runtimeTime = "30s";
-  systemd.coredump.settings.Coredump.Storage = "none";
+  # ADR D-87: Unattended SSD USB VBUS power-cycle recovery (uhubctl) + hardware watchdog.
+  # Coredump suppression stays scoped to supermemory.service (LimitCORE = 0) per ADR D-81.
+  systemd.settings.Manager.RuntimeWatchdogSec = "30s";
 
   systemd.services.ssd-usb-recover = {
     description = "Auto-recover /mnt/ssd via uhubctl USB VBUS power-cycle if NVMe drops";
@@ -93,7 +93,11 @@
       ${pkgs.systemd}/bin/systemctl stop supermemory.service photoprism.service samba-smbd.service || true
 
       if [ ! -b "$DEV" ]; then
-        echo "ssd-usb-recover: $DEV absent; power-cycling Pi 4B USB hubs via uhubctl"
+        if ! ${pkgs.uhubctl}/bin/uhubctl 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q "2109:3431"; then
+          echo "ssd-usb-recover: expected Pi 4B VIA hub 2109:3431 not found; skipping uhubctl" >&2
+          exit 1
+        fi
+        echo "ssd-usb-recover: $DEV absent; power-cycling Pi 4B VIA 2109:3431 USB hubs via uhubctl"
         ${pkgs.uhubctl}/bin/uhubctl -l 2 -a off || true
         ${pkgs.uhubctl}/bin/uhubctl -l 1-1 -a off || true
         ${pkgs.coreutils}/bin/sleep 3
