@@ -533,5 +533,36 @@ in
     };
   };
 
+  supermemoryMcpHttp =
+    let
+      svc = cfg.systemd.services.supermemory-mcp-http;
+      sc = svc.serviceConfig;
+      execStart = sc.ExecStart or "";
+      lanPorts = cfg.networking.firewall.allowedTCPPorts;
+      envTpl = cfg.sops.templates."supermemory-mcp-http.env";
+    in
+    assert builtins.match ".*--host 127\\.0\\.0\\.1 --port 6768.*" execStart != null;
+    assert builtins.match ".*0\\.0\\.0\\.0.*" execStart == null;
+    assert (sc.DynamicUser or false);
+    assert (sc.NoNewPrivileges or false);
+    assert (sc.PrivateTmp or false);
+    assert (sc.ProtectSystem or "") == "strict";
+    assert (sc.MemoryHigh or null) == "128M";
+    assert (sc.MemoryMax or null) == "256M";
+    assert !(builtins.elem 80 lanPorts);
+    assert !(builtins.elem 443 lanPorts);
+    assert envTpl.mode == "0400";
+    {
+      enabled = cfg.services.supermemoryRemoteMcp.enable;
+      inherit execStart;
+      dynamicUser = sc.DynamicUser;
+      noNewPrivileges = sc.NoNewPrivileges;
+      privateTmp = sc.PrivateTmp;
+      protectSystem = sc.ProtectSystem;
+      memoryHigh = sc.MemoryHigh;
+      memoryMax = sc.MemoryMax;
+      envMode = envTpl.mode;
+    };
+
   tmpfilesRules = cfg.systemd.tmpfiles.rules;
 }
