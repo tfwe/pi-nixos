@@ -973,6 +973,49 @@ class NixEvalInvariantsTest(unittest.TestCase):
         bad_777 = [r for r in rules if re.search(r"(?:0777|\s777\s)", r)]
         assert not bad_777, f"world-writable tmpfiles rule found: {bad_777}"
 
+    def test_supermemory_remote_mcp_invariants(self) -> None:
+        mcp = self.cfg["supermemoryMcpHttp"]
+        assert mcp["enabled"] is True
+        assert "--host 127.0.0.1 --port 6768" in mcp["execStart"]
+        assert "0.0.0.0" not in mcp["execStart"]  # noqa: S104
+        for flag in (
+            "dynamicUser",
+            "noNewPrivileges",
+            "privateTmp",
+            "privateDevices",
+            "protectHome",
+            "protectKernelTunables",
+            "protectKernelModules",
+            "protectControlGroups",
+            "protectKernelLogs",
+            "protectClock",
+            "protectHostname",
+            "lockPersonality",
+            "restrictSUIDSGID",
+            "restrictNamespaces",
+            "restrictRealtime",
+        ):
+            assert mcp[flag] is True, f"supermemoryMcpHttp {flag} must be True"
+        assert mcp["protectSystem"] == "strict"
+        assert mcp["restrictAddressFamilies"] == ["AF_INET"]
+        assert mcp["capabilityBoundingSet"] == ""
+        assert mcp["ambientCapabilities"] == ""
+        assert mcp["systemCallArchitectures"] == "native"
+        assert mcp["umask"] == "0077"
+        assert mcp["memoryHigh"] == "128M"
+        assert mcp["memoryMax"] == "256M"
+        assert "watchdog-alert@%n.service" in mcp["onFailure"]
+        assert (mcp["envOwner"], mcp["envGroup"], mcp["envMode"]) == ("root", "root", "0400")
+        for key in (
+            "SUPERMEMORY_API_KEY=<SOPS:",
+            "SUPERMEMORY_MCP_OAUTH_CLIENT_ID=<SOPS:",
+            "SUPERMEMORY_MCP_OAUTH_CLIENT_SECRET=<SOPS:",
+        ):
+            assert key in mcp["envContent"], f"missing SOPS placeholder {key!r} in supermemory-mcp-http.env"
+        for port in (80, 443, 6768):
+            assert port not in self.cfg["lanTCPPorts"], f"port {port} must not be open on LAN"
+        assert 6768 not in self.cfg["tailscalePorts"], "port 6768 must stay loopback-only"
+
 
 
 class HermesGroupInvariantFailureModeTest(unittest.TestCase):

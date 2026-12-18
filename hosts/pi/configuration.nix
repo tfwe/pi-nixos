@@ -1,6 +1,8 @@
 { config, pkgs, adminPubKeys, ... }:
 
 {
+  imports = [ ../../modules/supermemory-remote-mcp.nix ];
+
   boot.loader.grub.enable = false;
   boot.loader.generic-extlinux-compatible.enable = true;
 
@@ -237,6 +239,9 @@
   };
 
   hardware.bluetooth.enable = true;
+
+  # ADR D-88: OAuth 2.1 remote Supermemory MCP bridge on 127.0.0.1:6768 (Tailscale Funnel).
+  services.supermemoryRemoteMcp.enable = true;
 
   environment.systemPackages = with pkgs; [ vim git htop usbutils ];
   system.stateVersion = "26.11";
