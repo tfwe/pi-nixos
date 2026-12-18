@@ -69,6 +69,79 @@
     '';
   };
 
+  # ADR D-87: Unattended SSD USB VBUS power-cycle recovery (uhubctl) + hardware watchdog.
+  # Coredump suppression stays scoped to supermemory.service (LimitCORE = 0) per ADR D-81.
+  systemd.settings.Manager.RuntimeWatchdogSec = "30s";
+
+  systemd.services.ssd-usb-recover = {
+    description = "Auto-recover /mnt/ssd via uhubctl USB VBUS power-cycle if NVMe drops";
+    restartIfChanged = false;
+    unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      TimeoutStartSec = 180;
+    };
+    script = ''
+      set -euo pipefail
+      DEV="/dev/disk/by-uuid/9a250ab5-4cb5-4ecd-bb91-4549b378cf5c"
+
+      if ${pkgs.util-linux}/bin/mountpoint -q /mnt/ssd; then
+        exit 0
+      fi
+
+      echo "ssd-usb-recover: /mnt/ssd is not mounted; stopping SSD services"
+      ${pkgs.systemd}/bin/systemctl stop supermemory.service photoprism.service samba-smbd.service || true
+
+      if [ ! -b "$DEV" ]; then
+        hubs="$(${pkgs.uhubctl}/bin/uhubctl 2>/dev/null || true)"
+        case "$hubs" in
+          *"2109:3431"*) ;;
+          *)
+            echo "ssd-usb-recover: expected Pi 4B VIA hub 2109:3431 not found; skipping uhubctl" >&2
+            exit 1
+            ;;
+        esac
+        echo "ssd-usb-recover: $DEV absent; power-cycling Pi 4B VIA 2109:3431 USB hubs via uhubctl"
+        ${pkgs.uhubctl}/bin/uhubctl -l 2 -a off || true
+        ${pkgs.uhubctl}/bin/uhubctl -l 1-1 -a off || true
+        ${pkgs.coreutils}/bin/sleep 3
+        ${pkgs.uhubctl}/bin/uhubctl -l 2 -a on || true
+        ${pkgs.uhubctl}/bin/uhubctl -l 1-1 -a on || true
+
+        for _ in $(${pkgs.coreutils}/bin/seq 1 20); do
+          [ -b "$DEV" ] && break
+          ${pkgs.coreutils}/bin/sleep 1
+        done
+      fi
+
+      if [ ! -b "$DEV" ]; then
+        echo "ssd-usb-recover: $DEV did not re-enumerate after USB power-cycle" >&2
+        exit 1
+      fi
+
+      echo "ssd-usb-recover: running non-destructive e2fsck -p on $DEV"
+      rc=0
+      ${pkgs.e2fsprogs}/bin/e2fsck -p "$DEV" || rc=$?
+      if [ "$rc" -ge 2 ]; then
+        echo "ssd-usb-recover: e2fsck returned $rc (needs manual check); aborting mount" >&2
+        exit "$rc"
+      fi
+
+      echo "ssd-usb-recover: mounting /mnt/ssd and restarting SSD services"
+      ${pkgs.systemd}/bin/systemctl start mnt-ssd.mount supermemory.service photoprism.service samba-smbd.service
+    '';
+  };
+
+  systemd.timers.ssd-usb-recover = {
+    description = "Check /mnt/ssd every 15 minutes and auto-recover via uhubctl if dropped";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "10min";
+      OnUnitActiveSec = "15min";
+      Unit = "ssd-usb-recover.service";
+    };
+  };
+
   # Migrated from Debian 13 /etc/udev/rules.d/99-usb-storage-no-autosuspend.rules:
   # keep the Pi 4 VIA VL805 hub and Sabrent RTL9210 enclosure from autosuspending.
   services.udev.extraRules = ''
