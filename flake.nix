@@ -28,7 +28,10 @@
 
   outputs = { self, nixpkgs, sops-nix, hermes-agent, govee-lights, digest-board, jobsearch-serve, llm-arbiter, ... }@inputs:
     let
-      adminPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHNx18NSj3eSyULkt6szSC8a7Binsdon+SbCf9rOZRc2 carlo@pc";
+      adminPubKeys = [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHNx18NSj3eSyULkt6szSC8a7Binsdon+SbCf9rOZRc2 carlo@pc"
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAsSWCDkWxwQE+oSMKQph1g3dl/iy6Mx4zQCYbae9tun carlo@xps"
+      ];
     in {
       nixosConfigurations.pi-bootstrap = nixpkgs.lib.nixosSystem {
         system = "aarch64-linux";
@@ -47,7 +50,7 @@
             users.users.carlo = {
               isNormalUser = true;
               extraGroups = [ "wheel" ];
-              openssh.authorizedKeys.keys = [ adminPubKey ];
+              openssh.authorizedKeys.keys = adminPubKeys;
             };
             security.sudo.wheelNeedsPassword = false;
             system.stateVersion = "26.11";
@@ -57,7 +60,7 @@
 
       nixosConfigurations.pi = nixpkgs.lib.nixosSystem {
         system = "aarch64-linux";
-        specialArgs = { inherit adminPubKey inputs; };
+        specialArgs = { inherit adminPubKeys inputs; };
         modules = [
           sops-nix.nixosModules.sops
           ./hosts/pi/configuration.nix

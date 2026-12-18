@@ -1,4 +1,4 @@
-{ config, pkgs, adminPubKey, ... }:
+{ config, pkgs, adminPubKeys, ... }:
 
 {
   boot.loader.grub.enable = false;
@@ -103,7 +103,7 @@
   users.users.carlo = {
     isNormalUser = true;
     extraGroups = [ "wheel" ];
-    openssh.authorizedKeys.keys = [ adminPubKey ];
+    openssh.authorizedKeys.keys = adminPubKeys;
   };
   security.sudo.wheelNeedsPassword = false;
 
