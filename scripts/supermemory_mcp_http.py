@@ -17,6 +17,7 @@ import binascii
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -26,7 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -81,12 +82,31 @@ class ServerConfig:
     code_ttl_seconds: int = 300
     max_body_bytes: int = 1_048_576
     timeout_seconds: float = 10.0
-    max_store_entries: int = 1024
+    max_code_entries: int = 64
+    max_token_entries: int = 1024
+    authorize_rate_limit: int = 20
+    token_rate_limit: int = 20
+    rate_window_seconds: float = 60.0
+    token_failure_threshold: int = 5
+    token_backoff_base_seconds: float = 5.0
+    token_backoff_max_seconds: float = 300.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "token_ttl_seconds", _clamp_int(self.token_ttl_seconds, 60, 86_400))
         object.__setattr__(self, "code_ttl_seconds", _clamp_int(self.code_ttl_seconds, 30, 600))
-        object.__setattr__(self, "max_store_entries", max(1, self.max_store_entries))
+        object.__setattr__(self, "max_code_entries", max(1, self.max_code_entries))
+        object.__setattr__(self, "max_token_entries", max(1, self.max_token_entries))
+        object.__setattr__(self, "authorize_rate_limit", max(1, self.authorize_rate_limit))
+        object.__setattr__(self, "token_rate_limit", max(1, self.token_rate_limit))
+        object.__setattr__(self, "rate_window_seconds", max(1.0, float(self.rate_window_seconds)))
+        object.__setattr__(self, "token_failure_threshold", max(1, self.token_failure_threshold))
+        backoff_base = max(0.1, float(self.token_backoff_base_seconds))
+        object.__setattr__(self, "token_backoff_base_seconds", backoff_base)
+        object.__setattr__(
+            self,
+            "token_backoff_max_seconds",
+            max(backoff_base, float(self.token_backoff_max_seconds)),
+        )
 
 
 def load_config_from_env() -> ServerConfig:
@@ -188,7 +208,9 @@ class TokenRecord:
 class OAuthStore:
     """Thread-safe bounded in-memory OAuth authorization code and token store.
 
-    Access tokens are stored exclusively as SHA-256 hex digests.
+    Authorization codes and access tokens have independent caps; pending codes
+    are never evicted by flooding. Access tokens are stored exclusively as
+    SHA-256 hex digests.
     """
 
     def __init__(
@@ -196,12 +218,14 @@ class OAuthStore:
         *,
         code_ttl_seconds: int = 300,
         token_ttl_seconds: int = 3600,
-        max_entries: int = 1024,
+        max_code_entries: int = 64,
+        max_token_entries: int = 1024,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._code_ttl = _clamp_int(code_ttl_seconds, 30, 600)
         self._token_ttl = _clamp_int(token_ttl_seconds, 60, 86_400)
-        self._max_entries = max(1, max_entries)
+        self._max_code_entries = max(1, max_code_entries)
+        self._max_token_entries = max(1, max_token_entries)
         self._clock = clock
         self._lock = threading.Lock()
         self._codes: OrderedDict[str, AuthCodeRecord] = OrderedDict()
@@ -216,8 +240,8 @@ class OAuthStore:
         for key in expired:
             store.pop(key, None)
 
-    def _evict_overflow(self, store: OrderedDict[str, Any]) -> None:
-        while len(store) >= self._max_entries:
+    def _evict_overflow(self, store: OrderedDict[str, Any], max_entries: int) -> None:
+        while len(store) >= max_entries:
             store.popitem(last=False)
 
     def issue_code(
@@ -226,7 +250,7 @@ class OAuthStore:
         redirect_uri: str,
         code_challenge: str,
         scope: str = DEFAULT_SCOPE,
-    ) -> str:
+    ) -> str | None:
         code = secrets.token_urlsafe(32)
         code_key = _sha256_hex(code)
         now = self._clock()
@@ -239,7 +263,8 @@ class OAuthStore:
         )
         with self._lock:
             self._prune_expired(self._codes, now)
-            self._evict_overflow(self._codes)
+            if len(self._codes) >= self._max_code_entries:
+                return None
             self._codes[code_key] = record
         return code
 
@@ -266,7 +291,7 @@ class OAuthStore:
         )
         with self._lock:
             self._prune_expired(self._tokens, now)
-            self._evict_overflow(self._tokens)
+            self._evict_overflow(self._tokens, self._max_token_entries)
             self._tokens[token_hash] = record
         return access_token, self._token_ttl
 
@@ -281,6 +306,167 @@ class OAuthStore:
         if record is None or record.expires_at <= now:
             return None
         return record
+
+
+_GLOBAL_BUCKET_KEY = "__global__"
+
+
+def _extract_client_key(headers: Mapping[str, str], client_address: tuple[Any, ...]) -> str:
+    """Derive a rate-limit source key from X-Forwarded-For or peer address."""
+    raw_xff = headers.get("X-Forwarded-For", "")
+    if raw_xff:
+        first = raw_xff.split(",", 1)[0].strip()
+        if first:
+            return first[:128]
+    return str(client_address[0])[:128] if client_address else "unknown"
+
+
+@dataclass
+class _FailureRecord:
+    count: int
+    last_failure: float
+    locked_until: float = 0.0
+
+
+class RateLimiter:
+    """Thread-safe per-source + global sliding-window rate limiter with backoff."""
+
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        max_buckets: int = 1024,
+    ) -> None:
+        self._clock = clock
+        self._max_buckets = max(2, max_buckets)
+        self._lock = threading.Lock()
+        self._windows: OrderedDict[tuple[str, str], deque[float]] = OrderedDict()
+        self._failures: OrderedDict[str, _FailureRecord] = OrderedDict()
+
+    def _prune_window(self, bucket: deque[float], cutoff: float) -> None:
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+
+    def _evict_window_overflow(self) -> None:
+        while len(self._windows) > self._max_buckets:
+            victim = next(
+                (key for key in self._windows if key[1] != _GLOBAL_BUCKET_KEY),
+                None,
+            )
+            if victim is None:
+                break
+            self._windows.pop(victim, None)
+
+    def _prune_stale_failures(self, cutoff: float) -> None:
+        stale = [
+            key
+            for key, rec in self._failures.items()
+            if rec.last_failure <= cutoff and rec.locked_until <= cutoff
+        ]
+        for key in stale:
+            self._failures.pop(key, None)
+
+    def check_rate(
+        self,
+        bucket: str,
+        source_key: str,
+        limit: int,
+        window_seconds: float,
+    ) -> int | None:
+        """Return Retry-After seconds if rate-limited, else record and return None."""
+        now = self._clock()
+        cutoff = now - window_seconds
+        source_id = (bucket, source_key)
+        global_id = (bucket, _GLOBAL_BUCKET_KEY)
+        global_limit = max(limit * 4, limit)
+
+        with self._lock:
+            # Prune expired timestamps in both target buckets.
+            source_q = self._windows.get(source_id)
+            if source_q is not None:
+                self._prune_window(source_q, cutoff)
+                if not source_q:
+                    self._windows.pop(source_id, None)
+                    source_q = None
+            global_q = self._windows.get(global_id)
+            if global_q is not None:
+                self._prune_window(global_q, cutoff)
+                if not global_q:
+                    self._windows.pop(global_id, None)
+                    global_q = None
+
+            if source_q is not None and len(source_q) >= limit:
+                retry_after = (source_q[0] + window_seconds) - now
+                return max(1, math.ceil(retry_after))
+            if global_q is not None and len(global_q) >= global_limit:
+                retry_after = (global_q[0] + window_seconds) - now
+                return max(1, math.ceil(retry_after))
+
+            if source_q is None:
+                source_q = deque()
+                self._windows[source_id] = source_q
+            else:
+                self._windows.move_to_end(source_id)
+            source_q.append(now)
+
+            if global_q is None:
+                global_q = deque()
+                self._windows[global_id] = global_q
+            else:
+                self._windows.move_to_end(global_id)
+            global_q.append(now)
+
+            if len(self._windows) > self._max_buckets:
+                empty_keys: list[tuple[str, str]] = []
+                for key, q in self._windows.items():
+                    self._prune_window(q, cutoff)
+                    if not q:
+                        empty_keys.append(key)
+                for key in empty_keys:
+                    self._windows.pop(key, None)
+                self._evict_window_overflow()
+        return None
+
+    def check_lockout(self, source_key: str) -> int | None:
+        now = self._clock()
+        with self._lock:
+            rec = self._failures.get(source_key)
+            if rec is None:
+                return None
+            if rec.locked_until > now:
+                return max(1, math.ceil(rec.locked_until - now))
+        return None
+
+    def record_token_failure(
+        self,
+        source_key: str,
+        threshold: int,
+        base_seconds: float,
+        max_seconds: float,
+    ) -> int | None:
+        now = self._clock()
+        with self._lock:
+            self._prune_stale_failures(now - max_seconds * 2.0)
+            rec = self._failures.get(source_key)
+            if rec is None:
+                rec = _FailureRecord(count=1, last_failure=now)
+                self._failures[source_key] = rec
+            else:
+                rec.count += 1
+                rec.last_failure = now
+                self._failures.move_to_end(source_key)
+            while len(self._failures) > self._max_buckets:
+                self._failures.popitem(last=False)
+            if rec.count >= threshold:
+                exponent = min(rec.count - threshold, 20)
+                delay = min(max_seconds, base_seconds * (2**exponent))
+                rec.locked_until = now + delay
+                return max(1, math.ceil(delay))
+        return None
+
+    def reset_token_failures(self, source_key: str) -> None:
+        with self._lock:
+            self._failures.pop(source_key, None)
 
 
 class BackendError(Exception):
@@ -549,14 +735,19 @@ class SupermemoryMCPServer(ThreadingHTTPServer):
         config: ServerConfig,
         *,
         oauth_store: OAuthStore | None = None,
+        rate_limiter: RateLimiter | None = None,
         backend_post: BackendPostFn | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.config = config
         self.oauth_store = oauth_store or OAuthStore(
             code_ttl_seconds=config.code_ttl_seconds,
             token_ttl_seconds=config.token_ttl_seconds,
-            max_entries=config.max_store_entries,
+            max_code_entries=config.max_code_entries,
+            max_token_entries=config.max_token_entries,
+            clock=clock,
         )
+        self.rate_limiter = rate_limiter or RateLimiter(clock=clock)
         self.backend_post = backend_post or _make_default_backend_post(config)
         super().__init__((config.host, config.port), SupermemoryMCPHandler)
 
@@ -754,8 +945,33 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 
+    def _client_key(self) -> str:
+        header_map = {"X-Forwarded-For": self.headers.get("X-Forwarded-For", "")}
+        return _extract_client_key(header_map, self.client_address)
+
+    def _send_rate_limited(self, retry_after: int, description: str) -> None:
+        self._send_json(
+            HTTPStatus.TOO_MANY_REQUESTS,
+            {"error": "temporarily_unavailable", "error_description": description},
+            extra_headers={
+                "Retry-After": str(max(1, retry_after)),
+                "Cache-Control": "no-store",
+            },
+        )
+
     def _handle_oauth_authorize(self, query_string: str) -> None:
         cfg = self.mcp_server.config
+        source_key = self._client_key()
+        retry_after = self.mcp_server.rate_limiter.check_rate(
+            "authorize",
+            source_key,
+            cfg.authorize_rate_limit,
+            cfg.rate_window_seconds,
+        )
+        if retry_after is not None:
+            self._send_rate_limited(retry_after, "Too many authorization requests")
+            return
+
         qs = urllib.parse.parse_qs(query_string, keep_blank_values=False)
 
         def _first(key: str) -> str:
@@ -808,6 +1024,12 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
             code_challenge=code_challenge,
             scope=scope,
         )
+        if code is None:
+            self._send_rate_limited(
+                cfg.code_ttl_seconds,
+                "Too many pending authorization requests",
+            )
+            return
         redirect_params = {"code": code}
         if state:
             redirect_params["state"] = state
@@ -819,6 +1041,22 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
 
     def _handle_oauth_token(self) -> None:
         cfg = self.mcp_server.config
+        source_key = self._client_key()
+        limiter = self.mcp_server.rate_limiter
+        lockout_retry = limiter.check_lockout(source_key)
+        if lockout_retry is not None:
+            self._send_rate_limited(lockout_retry, "Too many failed token attempts")
+            return
+        rate_retry = limiter.check_rate(
+            "token",
+            source_key,
+            cfg.token_rate_limit,
+            cfg.rate_window_seconds,
+        )
+        if rate_retry is not None:
+            self._send_rate_limited(rate_retry, "Too many token requests")
+            return
+
         raw_body = self._read_body()
         if raw_body is None:
             return
@@ -864,11 +1102,11 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
         basic_creds: tuple[str, str] | None = None
         if auth_header:
             if not auth_header.lower().startswith("basic "):
-                self._send_invalid_client()
+                self._send_invalid_client(source_key)
                 return
             basic_creds = _parse_basic_auth(auth_header)
             if basic_creds is None:
-                self._send_invalid_client()
+                self._send_invalid_client(source_key)
                 return
 
         body_client_id = params.get("client_id", "")
@@ -877,10 +1115,10 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
         if basic_creds is not None:
             client_id, client_secret = basic_creds
             if body_client_id and not hmac.compare_digest(body_client_id, client_id):
-                self._send_invalid_client()
+                self._send_invalid_client(source_key)
                 return
             if body_client_secret and not hmac.compare_digest(body_client_secret, client_secret):
-                self._send_invalid_client()
+                self._send_invalid_client(source_key)
                 return
         else:
             client_id = body_client_id
@@ -891,7 +1129,7 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
             client_secret, cfg.oauth_client_secret
         )
         if not (valid_id and valid_secret):
-            self._send_invalid_client()
+            self._send_invalid_client(source_key)
             return
 
         if params.get("grant_type") != "authorization_code":
@@ -909,6 +1147,7 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
         redirect_uri = params.get("redirect_uri", "")
         code_verifier = params.get("code_verifier", "")
         if not code or not _CODE_VERIFIER_RE.match(code_verifier):
+            self._record_token_failure(source_key)
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
                 {"error": "invalid_grant", "error_description": "Invalid authorization grant"},
@@ -922,6 +1161,7 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
             or not hmac.compare_digest(record.client_id, client_id)
             or not hmac.compare_digest(record.redirect_uri, redirect_uri)
         ):
+            self._record_token_failure(source_key)
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
                 {"error": "invalid_grant", "error_description": "Invalid authorization grant"},
@@ -931,6 +1171,7 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
 
         computed_challenge = _pkce_s256_challenge(code_verifier)
         if not hmac.compare_digest(computed_challenge, record.code_challenge):
+            self._record_token_failure(source_key)
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
                 {"error": "invalid_grant", "error_description": "PKCE verification failed"},
@@ -938,6 +1179,7 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
             )
             return
 
+        limiter.reset_token_failures(source_key)
         access_token, expires_in = self.mcp_server.oauth_store.issue_token(
             client_id=client_id,
             scope=record.scope,
@@ -953,7 +1195,17 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
             extra_headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
 
-    def _send_invalid_client(self) -> None:
+    def _record_token_failure(self, source_key: str) -> None:
+        cfg = self.mcp_server.config
+        self.mcp_server.rate_limiter.record_token_failure(
+            source_key,
+            cfg.token_failure_threshold,
+            cfg.token_backoff_base_seconds,
+            cfg.token_backoff_max_seconds,
+        )
+
+    def _send_invalid_client(self, source_key: str) -> None:
+        self._record_token_failure(source_key)
         self._send_json(
             HTTPStatus.UNAUTHORIZED,
             {"error": "invalid_client", "error_description": "Invalid client credentials"},

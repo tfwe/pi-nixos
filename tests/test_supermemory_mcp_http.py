@@ -41,32 +41,79 @@ def _load_module() -> Any:
     return mod
 
 
+class FakeClock:
+    """Thread-safe deterministic monotonic clock for OAuth expiry and rate-limit tests."""
+
+    def __init__(self, start: float = 1000.0) -> None:
+        self._lock = threading.Lock()
+        self._now = start
+
+    def __call__(self) -> float:
+        with self._lock:
+            return self._now
+
+    def advance(self, seconds: float) -> None:
+        with self._lock:
+            self._now += seconds
+
+
 class SupermemoryMCPHttpTests(unittest.TestCase):
     def setUp(self) -> None:
         self.mod = _load_module()
         self.backend_calls: list[tuple[str, dict[str, Any]]] = []
         self.backend_handler: Any = self._default_backend
-
-        config = self.mod.ServerConfig(
-            host="127.0.0.1",
-            port=0,
-            supermemory_base_url="http://127.0.0.1:6767",
-            container_tag="drive-ai-memory",
-            supermemory_api_key=_TEST_BACKEND_KEY,
-            oauth_client_id=_TEST_CLIENT_ID,
-            oauth_client_secret=_TEST_CLIENT_VALUE,
-            token_ttl_seconds=3600,
-            code_ttl_seconds=300,
-        )
-        self.server = self.mod.SupermemoryMCPServer(config, backend_post=self._dispatch_backend)
+        self.server, self.thread, self.clock = self._start_server()
         self.port = self.server.server_port
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
 
-    def tearDown(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=2)
+    def _start_server(self, **config_overrides: Any) -> tuple[Any, threading.Thread, FakeClock]:
+        clock = FakeClock()
+        defaults: dict[str, Any] = {
+            "host": "127.0.0.1",
+            "port": 0,
+            "supermemory_base_url": "http://127.0.0.1:6767",
+            "container_tag": "drive-ai-memory",
+            "supermemory_api_key": _TEST_BACKEND_KEY,
+            "oauth_client_id": _TEST_CLIENT_ID,
+            "oauth_client_secret": _TEST_CLIENT_VALUE,
+            "token_ttl_seconds": 3600,
+            "code_ttl_seconds": 300,
+        }
+        defaults.update(config_overrides)
+        config = self.mod.ServerConfig(**defaults)
+        server = self.mod.SupermemoryMCPServer(
+            config,
+            backend_post=self._dispatch_backend,
+            clock=clock,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def _cleanup() -> None:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+        self.addCleanup(_cleanup)
+        return server, thread, clock
+
+    def _request_port(
+        self,
+        port: int,
+        method: str,
+        path: str,
+        *,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            data = resp.read()
+            resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+            return resp.status, resp_headers, data
+        finally:
+            conn.close()
 
     def _default_backend(self, path: str, payload: dict[str, Any], timeout: float) -> Any:
         if path == "/v4/search":
@@ -519,6 +566,276 @@ class SupermemoryMCPHttpTests(unittest.TestCase):
         assert _TEST_BACKEND_KEY not in str(ctx.exception)
         assert _TEST_CLIENT_VALUE not in str(ctx.exception)
         assert str(ctx.exception) == "supermemory backend unavailable"
+
+    def test_expired_code_and_expired_token_rejected(self) -> None:
+        server, _, clock = self._start_server(code_ttl_seconds=60, token_ttl_seconds=120)
+        port = server.server_port
+        query = urllib.parse.urlencode(
+            {
+                "response_type": "code",
+                "client_id": _TEST_CLIENT_ID,
+                "redirect_uri": _TEST_REDIRECT,
+                "code_challenge": _TEST_CHALLENGE,
+                "code_challenge_method": "S256",
+            }
+        )
+        s_auth, h_auth, _ = self._request_port(port, "GET", f"/oauth/authorize?{query}")
+        assert s_auth == 302
+        expired_code = urllib.parse.parse_qs(urllib.parse.urlsplit(h_auth["location"]).query)[
+            "code"
+        ][0]
+        clock.advance(61)
+        body_exp = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": expired_code,
+                "redirect_uri": _TEST_REDIRECT,
+                "code_verifier": _TEST_VERIFIER,
+                "client_id": _TEST_CLIENT_ID,
+                "client_secret": _TEST_CLIENT_VALUE,
+            }
+        ).encode("utf-8")
+        s_tok, _, raw_tok = self._request_port(
+            port,
+            "POST",
+            "/oauth/token",
+            body=body_exp,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert s_tok == 400
+        assert json.loads(raw_tok.decode("utf-8"))["error"] == "invalid_grant"
+
+        # Fresh code -> valid token -> expires after token_ttl_seconds
+        s_auth2, h_auth2, _ = self._request_port(port, "GET", f"/oauth/authorize?{query}")
+        assert s_auth2 == 302
+        fresh_code = urllib.parse.parse_qs(urllib.parse.urlsplit(h_auth2["location"]).query)[
+            "code"
+        ][0]
+        body_ok = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": fresh_code,
+                "redirect_uri": _TEST_REDIRECT,
+                "code_verifier": _TEST_VERIFIER,
+                "client_id": _TEST_CLIENT_ID,
+                "client_secret": _TEST_CLIENT_VALUE,
+            }
+        ).encode("utf-8")
+        s_ok, _, raw_ok = self._request_port(
+            port,
+            "POST",
+            "/oauth/token",
+            body=body_ok,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert s_ok == 200
+        token = json.loads(raw_ok.decode("utf-8"))["access_token"]
+        ping_body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode("utf-8")
+        s_ping, _, _ = self._request_port(
+            port,
+            "POST",
+            "/mcp",
+            body=ping_body,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+        )
+        assert s_ping == 200
+        clock.advance(121)
+        s_ping_exp, _, _ = self._request_port(
+            port,
+            "POST",
+            "/mcp",
+            body=ping_body,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+        )
+        assert s_ping_exp == 401
+
+    def test_redirect_uri_mismatch_rejected_and_consumes_code(self) -> None:
+        cb1 = "https://client.example.invalid/cb1"
+        cb2 = "https://client.example.invalid/cb2"
+        status, headers, _ = self._issue_auth_code(redirect_uri=cb1)
+        assert status == 302
+        code = urllib.parse.parse_qs(urllib.parse.urlsplit(headers["location"]).query)["code"][0]
+
+        mismatch_body = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": cb2,
+                "code_verifier": _TEST_VERIFIER,
+                "client_id": _TEST_CLIENT_ID,
+                "client_secret": _TEST_CLIENT_VALUE,
+            }
+        ).encode("utf-8")
+        s_bad, _, raw_bad = self._request(
+            "POST",
+            "/oauth/token",
+            body=mismatch_body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert s_bad == 400
+        assert json.loads(raw_bad.decode("utf-8"))["error"] == "invalid_grant"
+
+        # Original redirect_uri must also fail because the code was consumed.
+        orig_body = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": cb1,
+                "code_verifier": _TEST_VERIFIER,
+                "client_id": _TEST_CLIENT_ID,
+                "client_secret": _TEST_CLIENT_VALUE,
+            }
+        ).encode("utf-8")
+        s_orig, _, raw_orig = self._request(
+            "POST",
+            "/oauth/token",
+            body=orig_body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert s_orig == 400
+        assert json.loads(raw_orig.decode("utf-8"))["error"] == "invalid_grant"
+
+    def test_pending_code_cap_preserves_inflight_code_and_returns_429(self) -> None:
+        server, _, _ = self._start_server(max_code_entries=2, authorize_rate_limit=20)
+        port = server.server_port
+        query = urllib.parse.urlencode(
+            {
+                "response_type": "code",
+                "client_id": _TEST_CLIENT_ID,
+                "redirect_uri": _TEST_REDIRECT,
+                "code_challenge": _TEST_CHALLENGE,
+                "code_challenge_method": "S256",
+            }
+        )
+        s1, h1, _ = self._request_port(port, "GET", f"/oauth/authorize?{query}")
+        s2, _, _ = self._request_port(port, "GET", f"/oauth/authorize?{query}")
+        assert s1 == 302 and s2 == 302
+        code1 = urllib.parse.parse_qs(urllib.parse.urlsplit(h1["location"]).query)["code"][0]
+
+        s3, h3, _ = self._request_port(port, "GET", f"/oauth/authorize?{query}")
+        assert s3 == 429
+        assert int(h3["retry-after"]) >= 1
+
+        # Code #1 must still be intact (never evicted by flooding).
+        body = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": code1,
+                "redirect_uri": _TEST_REDIRECT,
+                "code_verifier": _TEST_VERIFIER,
+                "client_id": _TEST_CLIENT_ID,
+                "client_secret": _TEST_CLIENT_VALUE,
+            }
+        ).encode("utf-8")
+        s_tok, _, _ = self._request_port(
+            port,
+            "POST",
+            "/oauth/token",
+            body=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert s_tok == 200
+
+    def test_authorize_rate_limiting_returns_429_and_recovers(self) -> None:
+        server, _, clock = self._start_server(
+            authorize_rate_limit=2,
+            rate_window_seconds=60.0,
+            max_code_entries=10,
+        )
+        port = server.server_port
+        query = urllib.parse.urlencode(
+            {
+                "response_type": "code",
+                "client_id": _TEST_CLIENT_ID,
+                "redirect_uri": _TEST_REDIRECT,
+                "code_challenge": _TEST_CHALLENGE,
+                "code_challenge_method": "S256",
+            }
+        )
+        s1, _, _ = self._request_port(port, "GET", f"/oauth/authorize?{query}")
+        s2, _, _ = self._request_port(port, "GET", f"/oauth/authorize?{query}")
+        s3, h3, _ = self._request_port(port, "GET", f"/oauth/authorize?{query}")
+        assert s1 == 302 and s2 == 302 and s3 == 429
+        assert int(h3["retry-after"]) >= 1
+
+        clock.advance(61)
+        s4, _, _ = self._request_port(port, "GET", f"/oauth/authorize?{query}")
+        assert s4 == 302
+
+    def test_token_failed_attempts_trigger_backoff_lockout_and_recover(self) -> None:
+        server, _, clock = self._start_server(
+            token_failure_threshold=3,
+            token_backoff_base_seconds=5.0,
+            token_rate_limit=50,
+        )
+        port = server.server_port
+        query = urllib.parse.urlencode(
+            {
+                "response_type": "code",
+                "client_id": _TEST_CLIENT_ID,
+                "redirect_uri": _TEST_REDIRECT,
+                "code_challenge": _TEST_CHALLENGE,
+                "code_challenge_method": "S256",
+            }
+        )
+        s_auth, h_auth, _ = self._request_port(port, "GET", f"/oauth/authorize?{query}")
+        assert s_auth == 302
+        valid_code = urllib.parse.parse_qs(urllib.parse.urlsplit(h_auth["location"]).query)["code"][
+            0
+        ]
+
+        bad_body = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": "bad-code",
+                "redirect_uri": _TEST_REDIRECT,
+                "code_verifier": _TEST_VERIFIER,
+                "client_id": _TEST_CLIENT_ID,
+                "client_secret": "wrong-value",
+            }
+        ).encode("utf-8")
+        for _ in range(3):
+            s_bad, _, _ = self._request_port(
+                port,
+                "POST",
+                "/oauth/token",
+                body=bad_body,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            assert s_bad == 401
+
+        good_body = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": valid_code,
+                "redirect_uri": _TEST_REDIRECT,
+                "code_verifier": _TEST_VERIFIER,
+                "client_id": _TEST_CLIENT_ID,
+                "client_secret": _TEST_CLIENT_VALUE,
+            }
+        ).encode("utf-8")
+        # 4th request must hit lockout before consuming valid_code.
+        s_lock, h_lock, _ = self._request_port(
+            port,
+            "POST",
+            "/oauth/token",
+            body=good_body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert s_lock == 429
+        assert int(h_lock["retry-after"]) >= 1
+
+        # After backoff window elapses, valid_code is still intact and succeeds.
+        clock.advance(6)
+        s_ok, _, _ = self._request_port(
+            port,
+            "POST",
+            "/oauth/token",
+            body=good_body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert s_ok == 200
+        assert server.rate_limiter.check_lockout("127.0.0.1") is None
 
 
 if __name__ == "__main__":
