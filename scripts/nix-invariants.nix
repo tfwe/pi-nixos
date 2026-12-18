@@ -9,6 +9,7 @@ let
   ];
   serviceUsers = [
     "supermemory"
+    "supermemory-tailscale-proxy"
     "ai-mem-ingest"
     "ai-mem-publish"
     "skills-mutable-drive-sync"
@@ -41,6 +42,7 @@ let
   ];
   aimemUnits = [
     "supermemory"
+    "supermemory-tailscale-proxy"
     "ai-mem-ingest"
     "ai-mem-publish"
     "supermemory-backup"
@@ -100,6 +102,9 @@ in
     smServerEnvContent = cfg.sops.templates."supermemory-server.env".content;
     smClientEnvMode = cfg.sops.templates."supermemory-client.env".mode;
     smClientEnvContent = cfg.sops.templates."supermemory-client.env".content;
+    smProxyEnv = {
+      inherit (cfg.sops.templates."supermemory-proxy.env") owner group mode content;
+    };
     hermesSupermemoryEnv = {
       inherit (cfg.sops.templates."hermes-supermemory.env") owner group mode;
     };
@@ -119,6 +124,29 @@ in
       value = cfg.systemd.services.${name}.serviceConfig.User or null;
     }) serviceUsers
   );
+
+  supermemoryTailscaleProxy = {
+    inherit (cfg.systemd.services.supermemory-tailscale-proxy) after wants wantedBy;
+    onFailure = cfg.systemd.services.supermemory-tailscale-proxy.unitConfig.OnFailure or [ ];
+    user = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.User or null;
+    group = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.Group or null;
+    type = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.Type or null;
+    restart = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.Restart or null;
+    restartSec = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.RestartSec or null;
+    environmentFile = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.EnvironmentFile or null;
+    execStart = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.ExecStart or "";
+    protectSystem = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.ProtectSystem or null;
+    protectHome = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.ProtectHome or false;
+    privateTmp = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.PrivateTmp or false;
+    privateDevices = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.PrivateDevices or false;
+    noNewPrivileges = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.NoNewPrivileges or false;
+    protectKernelTunables = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.ProtectKernelTunables or false;
+    protectKernelModules = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.ProtectKernelModules or false;
+    protectControlGroups = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.ProtectControlGroups or false;
+    lockPersonality = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.LockPersonality or false;
+    restrictSUIDSGID = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.RestrictSUIDSGID or false;
+    readWritePaths = cfg.systemd.services.supermemory-tailscale-proxy.serviceConfig.ReadWritePaths or [ ];
+  };
 
   supermemory = {
     wantedBy = cfg.systemd.services.supermemory.wantedBy or [ ];

@@ -126,7 +126,7 @@ in
         FAILED=1
       fi
 
-      for unit in supermemory samba-smbd hermes-gateway hermes-dashboard photoprism digest-board jobsearch-serve govee-lights llm-arbiter; do
+      for unit in supermemory supermemory-tailscale-proxy samba-smbd hermes-gateway hermes-dashboard photoprism digest-board jobsearch-serve govee-lights llm-arbiter; do
         if ! ${pkgs.systemd}/bin/systemctl is-active --quiet "$unit"; then
           echo "WATCHDOG FAIL: $unit is not active" >&2
           FAILED=1
@@ -199,6 +199,7 @@ in
         check_http_health "jobsearch-serve" "http://''${PI_TAILSCALE_IP}:8770/"
         check_http_health "govee-lights" "http://''${PI_TAILSCALE_IP}:8900/"
         check_http_health "llm-arbiter" "http://''${PI_TAILSCALE_IP}:8081/health"
+        check_http_health "supermemory-tailscale-proxy" "http://''${PI_TAILSCALE_IP}:6767/"
       else
         echo "WATCHDOG FAIL: pi_tailscale_ip secret unreadable; cannot probe tailnet HTTP services" >&2
         FAILED=1

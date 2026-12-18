@@ -36,6 +36,7 @@ COMMS_SANDBOX_RW_PATHS: dict[str, list[str]] = {
 
 EXPECTED_SERVICE_USERS: dict[str, str] = {
     "supermemory": "aimem",
+    "supermemory-tailscale-proxy": "aimem",
     "ai-mem-ingest": "aimem",
     "ai-mem-publish": "aimem",
     "skills-mutable-drive-sync": "aimem",
@@ -417,7 +418,7 @@ class NixEvalInvariantsTest(unittest.TestCase):
 
         assert "tailscale0" not in cfg["firewallTrusted"]
         assert cfg["lanTCPPorts"] == [22]
-        assert sorted(cfg["tailscalePorts"]) == [445, 2342, 8081, 8770, 8900, 9119, 9130]
+        assert sorted(cfg["tailscalePorts"]) == [445, 2342, 6767, 8081, 8770, 8900, 9119, 9130]
         assert "--netfilter-mode=nodivert" in cfg["tailscaleFlags"]
 
     def test_system_packages_cli_and_no_browsers(self) -> None:
@@ -521,6 +522,14 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert "provider: openrouter" not in aux_block
         assert "gemma-4" not in aux_block
 
+        proxy_env = self.cfg["sops"]["smProxyEnv"]
+        assert (proxy_env["owner"], proxy_env["group"], proxy_env["mode"]) == ("aimem", "aimem", "0400")
+        assert "PI_TAILSCALE_IP=<SOPS:" in proxy_env["content"]
+        assert "100." not in proxy_env["content"]
+        assert "6767" in self.cfg["hostManifestText"]
+        assert "tailscale0:6767" in self.cfg["hostManifestText"]
+        assert "supermemory-tailscale-proxy.service" in self.cfg["hostManifestText"]
+
     def test_supermemory_and_drive_mirrors(self) -> None:
         sm = self.cfg["supermemory"]
         assert sm["timeoutStop"] == 60
@@ -542,9 +551,39 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert "mnt-ssd.mount" in sm["wantedBy"]
         assert "multi-user.target" in sm["wantedBy"]
 
+        proxy = self.cfg["supermemoryTailscaleProxy"]
+        assert (proxy["user"], proxy["group"]) == ("aimem", "aimem")
+        assert proxy["type"] == "simple"
+        assert proxy["restart"] == "on-failure"
+        assert proxy["restartSec"] == 5
+        assert {"network-online.target", "tailscaled.service", "supermemory.service"}.issubset(proxy["after"])
+        assert {"network-online.target", "tailscaled.service", "supermemory.service"}.issubset(proxy["wants"])
+        assert "multi-user.target" in proxy["wantedBy"]
+        assert "watchdog-alert@%n.service" in proxy["onFailure"]
+        assert "supermemory-proxy.env" in str(proxy["environmentFile"])
+        assert "/bin/socat " in proxy["execStart"]
+        assert "TCP-LISTEN:6767,bind=${PI_TAILSCALE_IP},reuseaddr,fork" in proxy["execStart"]
+        assert "TCP:127.0.0.1:6767" in proxy["execStart"]
+        assert "0.0.0.0" not in proxy["execStart"]  # noqa: S104
+        assert proxy["protectSystem"] == "strict"
+        assert proxy["readWritePaths"] == []
+        for flag in (
+            "protectHome",
+            "privateTmp",
+            "privateDevices",
+            "noNewPrivileges",
+            "protectKernelTunables",
+            "protectKernelModules",
+            "protectControlGroups",
+            "lockPersonality",
+            "restrictSUIDSGID",
+        ):
+            assert proxy[flag] is True, f"supermemoryTailscaleProxy {flag} is not True"
+
         aimem = self.cfg["aimemServices"]
         assert set(aimem.keys()) == {
             "supermemory",
+            "supermemory-tailscale-proxy",
             "ai-mem-ingest",
             "ai-mem-publish",
             "supermemory-backup",
@@ -697,6 +736,8 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert hw["protectSystem"] == "strict"
         assert hw["protectHome"] is True
         assert hw["privateTmp"] is True
+        assert "supermemory-tailscale-proxy" in hw["script"]
+        assert ":6767/" in hw["script"]
         assert "govee-lights" in hw["script"]
         assert ":8900/" in hw["script"]
         assert "llm-arbiter" in hw["script"]

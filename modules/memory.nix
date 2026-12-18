@@ -229,6 +229,15 @@ in
           SUPERMEMORY_API_KEY=${config.sops.placeholder.supermemory_api_key}
         '';
       };
+
+      "supermemory-proxy.env" = {
+        owner = "aimem";
+        group = "aimem";
+        mode = "0400";
+        content = ''
+          PI_TAILSCALE_IP=${config.sops.placeholder.pi_tailscale_ip}
+        '';
+      };
     };
   };
 
@@ -287,6 +296,23 @@ in
       BindReadOnlyPaths = [
         "${config.sops.secrets.supermemory_legacy_machine_id.path}:/etc/machine-id"
       ];
+    };
+  };
+
+  systemd.services.supermemory-tailscale-proxy = {
+    description = "Hardened TCP proxy exposing Supermemory (127.0.0.1:6767) on tailscale0:6767";
+    after = [ "network-online.target" "tailscaled.service" "supermemory.service" ];
+    wants = [ "network-online.target" "tailscaled.service" "supermemory.service" ];
+    wantedBy = [ "multi-user.target" ];
+    unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
+    serviceConfig = aimemSandboxBase // {
+      Type = "simple";
+      User = "aimem";
+      Group = "aimem";
+      EnvironmentFile = config.sops.templates."supermemory-proxy.env".path;
+      ExecStart = "${pkgs.socat}/bin/socat TCP-LISTEN:6767,bind=\${PI_TAILSCALE_IP},reuseaddr,fork TCP:127.0.0.1:6767";
+      Restart = "on-failure";
+      RestartSec = 5;
     };
   };
 
