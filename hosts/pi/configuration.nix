@@ -1,7 +1,10 @@
 { config, pkgs, adminPubKeys, ... }:
 
 {
-  imports = [ ../../modules/supermemory-remote-mcp.nix ];
+  imports = [
+    ../../modules/supermemory-remote-mcp.nix
+    ../../modules/wsl-swe-remote-mcp.nix
+  ];
 
   boot.loader.grub.enable = false;
   boot.loader.generic-extlinux-compatible.enable = true;
@@ -242,6 +245,9 @@
 
   # ADR D-88: OAuth 2.1 remote Supermemory MCP bridge on 127.0.0.1:6768 (Tailscale Funnel).
   services.supermemoryRemoteMcp.enable = true;
+
+  # ADR D-89: OAuth 2.1 remote WSL2 SWE MCP bridge on 127.0.0.1:6769 (/swe/mcp); enable after adding wsl_swe_mcp_oauth_client_id/_secret to secrets/pi.yaml.
+  services.wslSweRemoteMcp.enable = false;
 
   environment.systemPackages = with pkgs; [ vim git htop usbutils ];
   system.stateVersion = "26.11";

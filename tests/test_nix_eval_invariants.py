@@ -1016,6 +1016,28 @@ class NixEvalInvariantsTest(unittest.TestCase):
             assert port not in self.cfg["lanTCPPorts"], f"port {port} must not be open on LAN"
         assert 6768 not in self.cfg["tailscalePorts"], "port 6768 must stay loopback-only"
 
+    def test_wsl_swe_remote_mcp_invariants(self) -> None:
+        mcp = self.cfg["wslSweMcpHttp"]
+        assert 6769 not in self.cfg["lanTCPPorts"], "port 6769 must not be open on LAN"
+        assert 6769 not in self.cfg["tailscalePorts"], "port 6769 must stay loopback-only"
+        if not mcp["enabled"]:
+            assert mcp["unitDefined"] is False
+            return
+        assert mcp["unitDefined"] is True
+        assert mcp["user"] == "hermes"
+        assert mcp["group"] == "hermes"
+        assert "--host 127.0.0.1 --port 6769 --base-path /swe" in mcp["execStart"]
+        assert "0.0.0.0" not in mcp["execStart"]  # noqa: S104
+        assert mcp["restrictAddressFamilies"] == ["AF_INET", "AF_INET6"]
+        assert mcp["readWritePaths"] == []
+        assert "watchdog-alert@%n.service" in mcp["onFailure"]
+        assert (mcp["envOwner"], mcp["envGroup"], mcp["envMode"]) == ("root", "root", "0400")
+        for key in (
+            "WSL_SWE_MCP_OAUTH_CLIENT_ID=<SOPS:",
+            "WSL_SWE_MCP_OAUTH_CLIENT_SECRET=<SOPS:",
+        ):
+            assert key in mcp["envContent"], f"missing SOPS placeholder {key!r} in wsl-swe-mcp-http.env"
+
 
 
 class HermesGroupInvariantFailureModeTest(unittest.TestCase):
@@ -1517,6 +1539,29 @@ class LlmArbiterFixtureParityTest(unittest.TestCase):
             fx[key] = val
             with self.subTest(case=name), self.assertRaises(AssertionError):
                 assert_llm_arbiter_service_parity("llm-arbiter", fx)
+
+
+class WslSweRemoteMcpModuleSourceTest(unittest.TestCase):
+    """ADR D-89 static module source checks (run even when disabled / SKIP_NIX_EVAL=1)."""
+
+    def test_module_declares_hardened_loopback_unit(self) -> None:
+        mod_text = (REPO_ROOT / "modules" / "wsl-swe-remote-mcp.nix").read_text(encoding="utf-8")
+        for required in (
+            "systemd.services.wsl-swe-mcp-http",
+            'User = "hermes";',
+            'Group = "hermes";',
+            "--host 127.0.0.1 --port 6769 --base-path /swe",
+            'mode = "0400";',
+            'watchdog-alert@%n.service',
+            'ProtectSystem = "strict";',
+            "ProtectHome = true;",
+            "NoNewPrivileges = true;",
+            'MemoryMax = "256M";',
+            'RestrictAddressFamilies = [ "AF_INET" "AF_INET6" ];',
+        ):
+            assert required in mod_text, f"modules/wsl-swe-remote-mcp.nix missing {required!r}"
+        assert "0.0.0.0" not in mod_text  # noqa: S104
+        assert "ReadWritePaths" not in mod_text
 
 
 if __name__ == "__main__":

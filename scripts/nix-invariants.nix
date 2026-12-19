@@ -608,5 +608,70 @@ in
       envContent = envTpl.content;
     };
 
+  wslSweMcpHttp =
+    let
+      enabled = cfg.services.wslSweRemoteMcp.enable;
+      lanPorts = cfg.networking.firewall.allowedTCPPorts;
+      tsPorts = cfg.networking.firewall.interfaces.tailscale0.allowedTCPPorts;
+    in
+    assert !(builtins.elem 6769 lanPorts);
+    assert !(builtins.elem 6769 tsPorts);
+    if !enabled then
+      {
+        inherit enabled;
+        unitDefined = cfg.systemd.services ? wsl-swe-mcp-http;
+      }
+    else
+      let
+        svc = cfg.systemd.services.wsl-swe-mcp-http;
+        sc = svc.serviceConfig;
+        execStart = sc.ExecStart or "";
+        onFailure = svc.unitConfig.OnFailure or [ ];
+        envTpl = cfg.sops.templates."wsl-swe-mcp-http.env";
+      in
+      assert builtins.match ".*--host 127\\.0\\.0\\.1 --port 6769 --base-path /swe.*" execStart != null;
+      assert builtins.match ".*0\\.0\\.0\\.0.*" execStart == null;
+      assert (sc.User or "") == "hermes";
+      assert (sc.Group or "") == "hermes";
+      assert (sc.NoNewPrivileges or false);
+      assert (sc.PrivateTmp or false);
+      assert (sc.PrivateDevices or false);
+      assert (sc.ProtectSystem or "") == "strict";
+      assert (sc.ProtectHome or false);
+      assert (sc.ProtectKernelTunables or false);
+      assert (sc.ProtectKernelModules or false);
+      assert (sc.ProtectControlGroups or false);
+      assert (sc.ProtectKernelLogs or false);
+      assert (sc.ProtectClock or false);
+      assert (sc.ProtectHostname or false);
+      assert (sc.LockPersonality or false);
+      assert (sc.RestrictSUIDSGID or false);
+      assert (sc.RestrictNamespaces or false);
+      assert (sc.RestrictRealtime or false);
+      assert (sc.RestrictAddressFamilies or [ ]) == [ "AF_INET" "AF_INET6" ];
+      assert (sc.CapabilityBoundingSet or null) == "";
+      assert (sc.AmbientCapabilities or null) == "";
+      assert (sc.SystemCallArchitectures or "") == "native";
+      assert (sc.UMask or "") == "0077";
+      assert (sc.MemoryHigh or null) == "128M";
+      assert (sc.MemoryMax or null) == "256M";
+      assert (sc.ReadWritePaths or [ ]) == [ ];
+      assert builtins.elem "watchdog-alert@%n.service" onFailure;
+      assert envTpl.owner == "root";
+      assert envTpl.group == "root";
+      assert envTpl.mode == "0400";
+      {
+        inherit enabled execStart onFailure;
+        unitDefined = true;
+        user = sc.User;
+        group = sc.Group;
+        restrictAddressFamilies = sc.RestrictAddressFamilies;
+        readWritePaths = sc.ReadWritePaths or [ ];
+        envOwner = envTpl.owner;
+        envGroup = envTpl.group;
+        envMode = envTpl.mode;
+        envContent = envTpl.content;
+      };
+
   tmpfilesRules = cfg.systemd.tmpfiles.rules;
 }
