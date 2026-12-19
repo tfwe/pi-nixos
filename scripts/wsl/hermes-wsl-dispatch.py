@@ -792,6 +792,53 @@ def start_staged_job(
         return meta
 
 
+_ATTEMPT_RE = re.compile(r"\(attempt (\d+)\)")
+_ERROR_LINE_RE = re.compile(r"^(?:ERROR|WARNING|FAIL-CLOSED):")
+
+
+def _summarize_run_log(job_dir: Path, state: str) -> dict[str, Any]:
+    log_path = job_dir / "run.log"
+    if not log_path.is_file():
+        return {
+            "attempt": None,
+            "log_idle_s": None,
+            "tests_passed": None,
+            "last_error_tail": None,
+        }
+
+    stat = log_path.stat()
+    log_idle_s = max(0, int(dt.datetime.now(dt.UTC).timestamp() - stat.st_mtime))
+    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+
+    attempt: int | None = None
+    tests_passed: bool | None = None
+    last_err: str | None = None
+
+    for line in lines:
+        match = _ATTEMPT_RE.search(line)
+        if match:
+            attempt = int(match.group(1))
+        if "Verification PASSED" in line:
+            tests_passed = True
+        elif "Verification FAILED" in line:
+            tests_passed = False
+        stripped = line.strip()
+        if _ERROR_LINE_RE.match(stripped):
+            last_err = stripped
+
+    if last_err is None and state == "failed" and lines:
+        last_err = "\n".join(lines[-5:])[-400:]
+    elif last_err is not None:
+        last_err = last_err[:400]
+
+    return {
+        "attempt": attempt,
+        "log_idle_s": log_idle_s,
+        "tests_passed": tests_passed,
+        "last_error_tail": last_err,
+    }
+
+
 def get_staged_status(job_id: str, *, state_root: Path | None = None) -> dict[str, Any]:
     root = (state_root if state_root is not None else _staged_state_root()).resolve()
     resolved_id, job_dir = _resolve_job_dir(root, job_id)
@@ -833,10 +880,18 @@ def get_staged_status(job_id: str, *, state_root: Path | None = None) -> dict[st
         except ValueError:
             elapsed_s = None
 
+    planner = _read_optional_text(job_dir / "planner.txt") or None
+    summary = _summarize_run_log(job_dir, state)
+
     return {
         "job_id": resolved_id,
         "state": state,
         "stage": stage,
+        "planner": planner,
+        "attempt": summary["attempt"],
+        "log_idle_s": summary["log_idle_s"],
+        "tests_passed": summary["tests_passed"],
+        "last_error_tail": summary["last_error_tail"],
         "repo": meta.get("repo"),
         "branch": meta.get("branch"),
         "title": meta.get("title"),
