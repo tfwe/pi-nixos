@@ -1026,7 +1026,8 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert mcp["unitDefined"] is True
         assert mcp["user"] == "hermes"
         assert mcp["group"] == "hermes"
-        assert "--host 127.0.0.1 --port 6769 --base-path /swe" in mcp["execStart"]
+        assert "--host 127.0.0.1 --port 6769" in mcp["execStart"]
+        assert "--base-path" not in mcp["execStart"]
         assert "0.0.0.0" not in mcp["execStart"]  # noqa: S104
         assert mcp["restrictAddressFamilies"] == ["AF_INET", "AF_INET6"]
         assert mcp["readWritePaths"] == []
@@ -1550,7 +1551,7 @@ class WslSweRemoteMcpModuleSourceTest(unittest.TestCase):
             "systemd.services.wsl-swe-mcp-http",
             'User = "hermes";',
             'Group = "hermes";',
-            "--host 127.0.0.1 --port 6769 --base-path /swe",
+            "--host 127.0.0.1 --port 6769",
             'mode = "0400";',
             'watchdog-alert@%n.service',
             'ProtectSystem = "strict";',
@@ -1562,6 +1563,7 @@ class WslSweRemoteMcpModuleSourceTest(unittest.TestCase):
             assert required in mod_text, f"modules/wsl-swe-remote-mcp.nix missing {required!r}"
         assert "0.0.0.0" not in mod_text  # noqa: S104
         assert "ReadWritePaths" not in mod_text
+        assert "--base-path" not in mod_text
 
 
 if __name__ == "__main__":
