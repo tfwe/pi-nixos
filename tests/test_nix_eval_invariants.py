@@ -1016,7 +1016,11 @@ class NixEvalInvariantsTest(unittest.TestCase):
             assert port not in self.cfg["lanTCPPorts"], f"port {port} must not be open on LAN"
         assert 6768 not in self.cfg["tailscalePorts"], "port 6768 must stay loopback-only"
         if self.cfg["wslSweMcpHttp"]["enabled"]:
-            assert "SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY=/swe:mcp:swe" in mcp["environment"]
+            assert "SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY=/swe:mcp:swe" not in mcp["environment"]
+            assert "WSL_SWE_MCP_UPSTREAM_URL=http://127.0.0.1:6769/mcp" in mcp["envContent"]
+            assert "WSL_SWE_MCP_INTERNAL_TOKEN=<SOPS:" in mcp["envContent"]
+            assert "wsl-swe-mcp-http.service" in mcp["after"]
+            assert "wsl-swe-mcp-http.service" in mcp["wants"]
 
     def test_wsl_swe_remote_mcp_invariants(self) -> None:
         mcp = self.cfg["wslSweMcpHttp"]
@@ -1028,8 +1032,9 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert mcp["unitDefined"] is True
         assert mcp["user"] == "hermes"
         assert mcp["group"] == "hermes"
-        assert "--host 127.0.0.1 --port 6769 --base-path /swe" in mcp["execStart"]
-        assert "WSL_SWE_MCP_BASE_PATH=/swe" in mcp["environment"]
+        assert "--host 127.0.0.1 --port 6769" in mcp["execStart"]
+        assert "--base-path" not in mcp["execStart"]
+        assert "WSL_SWE_MCP_BASE_PATH=/swe" not in mcp["environment"]
         assert "0.0.0.0" not in mcp["execStart"]  # noqa: S104
         assert mcp["restrictAddressFamilies"] == ["AF_INET", "AF_INET6"]
         assert mcp["readWritePaths"] == []
@@ -1038,6 +1043,7 @@ class NixEvalInvariantsTest(unittest.TestCase):
         for key in (
             "WSL_SWE_MCP_OAUTH_CLIENT_ID=<SOPS:",
             "WSL_SWE_MCP_OAUTH_CLIENT_SECRET=<SOPS:",
+            "WSL_SWE_MCP_INTERNAL_TOKEN=<SOPS:",
         ):
             assert key in mcp["envContent"], f"missing SOPS placeholder {key!r} in wsl-swe-mcp-http.env"
 
@@ -1553,8 +1559,8 @@ class WslSweRemoteMcpModuleSourceTest(unittest.TestCase):
             "systemd.services.wsl-swe-mcp-http",
             'User = "hermes";',
             'Group = "hermes";',
-            "--host 127.0.0.1 --port 6769 --base-path /swe",
-            "WSL_SWE_MCP_BASE_PATH=/swe",
+            "--host 127.0.0.1 --port 6769",
+            "WSL_SWE_MCP_INTERNAL_TOKEN=",
             'mode = "0400";',
             'watchdog-alert@%n.service',
             'ProtectSystem = "strict";',
@@ -1566,10 +1572,15 @@ class WslSweRemoteMcpModuleSourceTest(unittest.TestCase):
             assert required in mod_text, f"modules/wsl-swe-remote-mcp.nix missing {required!r}"
         assert "0.0.0.0" not in mod_text  # noqa: S104
         assert "ReadWritePaths" not in mod_text
+        assert "--base-path /swe" not in mod_text
+        assert "WSL_SWE_MCP_BASE_PATH=/swe" not in mod_text
         sm_text = (REPO_ROOT / "modules" / "supermemory-remote-mcp.nix").read_text(encoding="utf-8")
-        assert "SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY=/swe:mcp:swe" in sm_text
+        assert "SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY=/swe:mcp:swe" not in sm_text
+        assert "WSL_SWE_MCP_UPSTREAM_URL=http://127.0.0.1:6769/mcp" in sm_text
+        assert "WSL_SWE_MCP_INTERNAL_TOKEN=" in sm_text
+        assert "wsl-swe-mcp-http.service" in sm_text
         decisions_text = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
-        assert "| **D-91** |" in decisions_text
+        assert "| **D-92** |" in decisions_text
 
 
 if __name__ == "__main__":

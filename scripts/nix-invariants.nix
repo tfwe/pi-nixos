@@ -573,14 +573,20 @@ in
     assert !(builtins.elem 443 lanPorts);
     assert !(builtins.elem 6768 lanPorts);
     assert !(builtins.elem 6768 tsPorts);
+    assert !(builtins.elem "SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY=/swe:mcp:swe" (sc.Environment or [ ]));
     assert (!cfg.services.wslSweRemoteMcp.enable)
-      || builtins.elem "SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY=/swe:mcp:swe" (sc.Environment or [ ]);
+      || (
+        builtins.elem "wsl-swe-mcp-http.service" (svc.after or [ ])
+        && builtins.elem "wsl-swe-mcp-http.service" (svc.wants or [ ])
+      );
     assert envTpl.owner == "root";
     assert envTpl.group == "root";
     assert envTpl.mode == "0400";
     {
       enabled = cfg.services.supermemoryRemoteMcp.enable;
       inherit execStart onFailure;
+      after = svc.after or [ ];
+      wants = svc.wants or [ ];
       dynamicUser = sc.DynamicUser;
       noNewPrivileges = sc.NoNewPrivileges;
       privateTmp = sc.PrivateTmp;
@@ -632,8 +638,9 @@ in
         onFailure = svc.unitConfig.OnFailure or [ ];
         envTpl = cfg.sops.templates."wsl-swe-mcp-http.env";
       in
-      assert builtins.match ".*--host 127\\.0\\.0\\.1 --port 6769 --base-path /swe.*" execStart != null;
-      assert builtins.elem "WSL_SWE_MCP_BASE_PATH=/swe" (sc.Environment or [ ]);
+      assert builtins.match ".*--host 127\\.0\\.0\\.1 --port 6769.*" execStart != null;
+      assert builtins.match ".*--base-path.*" execStart == null;
+      assert !(builtins.elem "WSL_SWE_MCP_BASE_PATH=/swe" (sc.Environment or [ ]));
       assert builtins.match ".*0\\.0\\.0\\.0.*" execStart == null;
       assert (sc.User or "") == "hermes";
       assert (sc.Group or "") == "hermes";

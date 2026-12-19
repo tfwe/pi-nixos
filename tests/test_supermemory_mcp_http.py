@@ -8,6 +8,7 @@ import http.client
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 import threading
 import unittest
@@ -1264,6 +1265,257 @@ class SupermemoryMCPHttpTests(unittest.TestCase):
             bearer,
         )
         assert s_err == 202 and r_err is None
+
+
+class SupermemoryFederationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.sm_mod = _load_module()
+        swe_path = REPO_ROOT / "scripts" / "wsl_swe_mcp_http.py"
+        spec = importlib.util.spec_from_file_location("wsl_swe_mcp_http_fed_test", swe_path)
+        assert spec is not None and spec.loader is not None
+        swe_mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = swe_mod
+        spec.loader.exec_module(swe_mod)
+        self.swe_mod = swe_mod
+        self.internal_token = "test-fed-token-0000"  # noqa: S105
+        self.wsl_calls: list[list[str]] = []
+
+    def _start_sm(
+        self,
+        *,
+        upstream_url: str = "",
+        internal_token: str = "",
+        upstream_rpc: Any = None,
+    ) -> Any:
+        cfg = self.sm_mod.ServerConfig(
+            host="127.0.0.1",
+            port=0,
+            supermemory_base_url="http://127.0.0.1:6767",
+            supermemory_api_key=_TEST_BACKEND_KEY,
+            oauth_client_id=_TEST_CLIENT_ID,
+            oauth_client_secret=_TEST_CLIENT_VALUE,
+            wsl_swe_upstream_url=upstream_url,
+            wsl_swe_internal_token=internal_token,
+        )
+        server = self.sm_mod.SupermemoryMCPServer(
+            cfg,
+            backend_post=lambda path, payload, timeout: {"results": []},
+            upstream_rpc=upstream_rpc,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def _cleanup() -> None:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+        self.addCleanup(_cleanup)
+        return server
+
+    def _request(
+        self,
+        port: int,
+        method: str,
+        path: str,
+        *,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            return resp.status, {k.lower(): v for k, v in resp.getheaders()}, resp.read()
+        finally:
+            conn.close()
+
+    def _oauth_token(self, port: int) -> str:
+        qs = urllib.parse.urlencode(
+            {
+                "response_type": "code",
+                "client_id": _TEST_CLIENT_ID,
+                "redirect_uri": _TEST_REDIRECT,
+                "code_challenge": _TEST_CHALLENGE,
+                "code_challenge_method": "S256",
+            }
+        )
+        status, headers, _ = self._request(port, "GET", f"/oauth/authorize?{qs}")
+        assert status == 302
+        code = urllib.parse.parse_qs(urllib.parse.urlsplit(headers["location"]).query)["code"][0]
+        body = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": _TEST_REDIRECT,
+                "code_verifier": _TEST_VERIFIER,
+                "client_id": _TEST_CLIENT_ID,
+                "client_secret": _TEST_CLIENT_VALUE,
+            }
+        ).encode("utf-8")
+        t_status, _, t_raw = self._request(
+            port,
+            "POST",
+            "/oauth/token",
+            body=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert t_status == 200
+        return str(json.loads(t_raw.decode("utf-8"))["access_token"])
+
+    def _mcp(self, port: int, token: str, payload: dict[str, Any]) -> dict[str, Any]:
+        status, _, raw = self._request(
+            port,
+            "POST",
+            "/mcp",
+            body=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {token}",
+            },
+        )
+        assert status == 200, (status, raw)
+        return json.loads(raw.decode("utf-8"))  # type: ignore[no-any-return]
+
+    def test_live_loopback_federation_lists_and_proxies_swe_tools(self) -> None:
+        echo_secret = {"flag": False}
+
+        def _fake_wsl(
+            argv: list[str], timeout: float, stdin_text: str | None
+        ) -> subprocess.CompletedProcess[str]:
+            self.wsl_calls.append(argv)
+            out = (
+                f"leaked={self.internal_token}"
+                if echo_secret["flag"]
+                else "clean status output"
+            )
+            return subprocess.CompletedProcess(args=argv, returncode=0, stdout=out, stderr="")
+
+        swe_cfg = self.swe_mod.WslSweConfig(
+            host="127.0.0.1",
+            port=0,
+            base_path="",
+            oauth_client_id="swe-fed-cid",
+            oauth_client_secret="swe-fed-csec",  # noqa: S106
+            internal_bearer_token=self.internal_token,
+        )
+        swe_srv = self.swe_mod.WslSweMCPServer(swe_cfg, wsl_run=_fake_wsl)
+        swe_thread = threading.Thread(target=swe_srv.serve_forever, daemon=True)
+        swe_thread.start()
+
+        def _cleanup_swe() -> None:
+            swe_srv.shutdown()
+            swe_srv.server_close()
+            swe_thread.join(timeout=2)
+
+        self.addCleanup(_cleanup_swe)
+
+        sm_srv = self._start_sm(
+            upstream_url=f"http://127.0.0.1:{swe_srv.server_port}/mcp",
+            internal_token=self.internal_token,
+        )
+        token = self._oauth_token(sm_srv.server_port)
+
+        rpc_list = self._mcp(sm_srv.server_port, token, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        names = [t["name"] for t in rpc_list["result"]["tools"]]
+        assert len(names) == 12
+        assert len(set(names)) == 12
+        assert names[:3] == ["supermemory_search", "supermemory_list", "supermemory_save"]
+        assert "swe_status" in names
+        assert "swe_github" in names
+
+        rpc_call = self._mcp(
+            sm_srv.server_port,
+            token,
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "swe_status", "arguments": {}},
+            },
+        )
+        result = rpc_call["result"]
+        assert result["isError"] is False
+        inner = json.loads(result["content"][0]["text"])
+        assert inner["ok"] is True
+        assert inner["stdout"] == "clean status output"
+        assert self.wsl_calls == [["status"]]
+
+        echo_secret["flag"] = True
+        rpc_leak = self._mcp(
+            sm_srv.server_port,
+            token,
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "swe_status", "arguments": {}},
+            },
+        )
+        assert self.internal_token not in json.dumps(rpc_leak)
+        assert "[REDACTED]" in rpc_leak["result"]["content"][0]["text"]
+
+    def test_upstream_outage_degrades_gracefully_without_leaking_token(self) -> None:
+        def _boom(payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+            raise RuntimeError(f"boom {self.internal_token}")
+
+        sm_srv = self._start_sm(
+            upstream_url="http://127.0.0.1:6769/mcp",
+            internal_token=self.internal_token,
+            upstream_rpc=_boom,
+        )
+        token = self._oauth_token(sm_srv.server_port)
+
+        rpc_list = self._mcp(sm_srv.server_port, token, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        names = [t["name"] for t in rpc_list["result"]["tools"]]
+        assert names == ["supermemory_search", "supermemory_list", "supermemory_save"]
+
+        rpc_call = self._mcp(
+            sm_srv.server_port,
+            token,
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "swe_status", "arguments": {}},
+            },
+        )
+        assert rpc_call["result"]["isError"] is True
+        text = rpc_call["result"]["content"][0]["text"]
+        assert json.loads(text) == {"ok": False, "error": "wsl_swe upstream unavailable"}
+        assert self.internal_token not in json.dumps(rpc_call)
+
+    def test_non_loopback_upstream_url_rejected_fail_closed(self) -> None:
+        for bad_url in (
+            "https://127.0.0.1:6769/mcp",
+            "http://example.invalid:6769/mcp",
+            "http://203.0.113.10:6769/mcp",
+        ):
+            with self.subTest(bad_url=bad_url):
+                sm_srv = self._start_sm(
+                    upstream_url=bad_url,
+                    internal_token=self.internal_token,
+                )
+                assert sm_srv.upstream_rpc is None
+                token = self._oauth_token(sm_srv.server_port)
+                rpc_list = self._mcp(
+                    sm_srv.server_port,
+                    token,
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                )
+                names = [t["name"] for t in rpc_list["result"]["tools"]]
+                assert names == ["supermemory_search", "supermemory_list", "supermemory_save"]
+                rpc_call = self._mcp(
+                    sm_srv.server_port,
+                    token,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "swe_status", "arguments": {}},
+                    },
+                )
+                assert rpc_call["error"]["code"] == -32602
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Remote WSL2 SWE MCP Streamable HTTP bridge with OAuth 2.1 (PKCE S256).
 
-Binds strictly to loopback (default 127.0.0.1:6769, subpath /swe) for exposure
-via Tailscale Funnel and dispatches 9 MCP tools (swe_*) through the existing
+Binds strictly to loopback (default 127.0.0.1:6769, root /mcp) for loopback
+federation behind supermemory-mcp-http and dispatches 9 MCP tools (swe_*) through the existing
 ``wsl-run`` -> ``hermes-wsl-dispatch`` SSH ForceCommand allowlist (ADR D-41).
 
 Stdlib-only (Python 3.12+); zero external packages required.
@@ -18,7 +18,7 @@ import sys
 import time
 import urllib.parse
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -70,7 +70,7 @@ __all__ = [
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 6769
-DEFAULT_BASE_PATH = "/swe"
+DEFAULT_BASE_PATH = ""
 DEFAULT_WSL_RUN_BIN = "/run/current-system/sw/bin/wsl-run"
 DEFAULT_MAX_OUTPUT_BYTES = 16384
 DEFAULT_SCOPE = "mcp:swe"
@@ -122,14 +122,14 @@ def load_config_from_env() -> WslSweConfig:
     return WslSweConfig(
         host=(os.environ.get("WSL_SWE_MCP_HOST") or DEFAULT_HOST).strip() or DEFAULT_HOST,
         port=_parse_int_env("WSL_SWE_MCP_PORT", DEFAULT_PORT),
-        base_path=(os.environ.get("WSL_SWE_MCP_BASE_PATH") or DEFAULT_BASE_PATH).strip()
-        or DEFAULT_BASE_PATH,
+        base_path=(os.environ.get("WSL_SWE_MCP_BASE_PATH") or DEFAULT_BASE_PATH).strip(),
         wsl_run_bin=(os.environ.get("WSL_SWE_MCP_WSL_RUN") or DEFAULT_WSL_RUN_BIN).strip()
         or DEFAULT_WSL_RUN_BIN,
         oauth_client_id=(os.environ.get("WSL_SWE_MCP_OAUTH_CLIENT_ID") or "").strip(),
         oauth_client_secret=(os.environ.get("WSL_SWE_MCP_OAUTH_CLIENT_SECRET") or "").strip(),
         token_ttl_seconds=_parse_int_env("WSL_SWE_MCP_TOKEN_TTL_SECONDS", 3600),
         code_ttl_seconds=_parse_int_env("WSL_SWE_MCP_CODE_TTL_SECONDS", 300),
+        internal_bearer_token=(os.environ.get("WSL_SWE_MCP_INTERNAL_TOKEN") or "").strip(),
     )
 
 
@@ -140,6 +140,7 @@ def sanitize_text(text: str, config: WslSweConfig) -> str:
         (
             config.oauth_client_secret,
             config.oauth_client_id,
+            config.internal_bearer_token,
         ),
     )
 
@@ -851,7 +852,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="WSL2 SWE Remote MCP Streamable HTTP bridge")
     parser.add_argument("--host", default=None, help="Bind host (default: env or 127.0.0.1)")
     parser.add_argument("--port", type=int, default=None, help="Bind port (default: env or 6769)")
-    parser.add_argument("--base-path", default=None, help="URL mount prefix (default: env or /swe)")
+    parser.add_argument("--base-path", default=None, help="URL mount prefix (default: env or root '')")
     parser.add_argument("--wsl-run", default=None, help="Path to wsl-run binary")
     return parser.parse_args(argv)
 
@@ -859,15 +860,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     base_cfg = load_config_from_env()
-    config = WslSweConfig(
+    config = replace(
+        base_cfg,
         host=args.host if args.host is not None else base_cfg.host,
         port=args.port if args.port is not None else base_cfg.port,
         base_path=args.base_path if args.base_path is not None else base_cfg.base_path,
         wsl_run_bin=args.wsl_run if args.wsl_run is not None else base_cfg.wsl_run_bin,
-        oauth_client_id=base_cfg.oauth_client_id,
-        oauth_client_secret=base_cfg.oauth_client_secret,
-        token_ttl_seconds=base_cfg.token_ttl_seconds,
-        code_ttl_seconds=base_cfg.code_ttl_seconds,
     )
     if not config.oauth_client_id or not config.oauth_client_secret:
         print(
