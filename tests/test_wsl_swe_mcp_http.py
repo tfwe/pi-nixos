@@ -396,6 +396,18 @@ class WslSweMCPHttpTests(unittest.TestCase):
         self.wsl_calls.clear()
         _, is_err = self._call_tool(bearer, "swe_check", {"mode": "py-compile", "target": "a.txt"})
         assert is_err and self.wsl_calls == []
+        for bad_target in ("--basetemp=/tmp/x", "-p evil"):
+            data, is_err = self._call_tool(
+                bearer, "swe_check", {"mode": "pytest", "target": bad_target}
+            )
+            assert is_err is True and not data["ok"]
+        data, is_err = self._call_tool(bearer, "swe_read_file", {"path": "-v"})
+        assert is_err is True and not data["ok"]
+        data, is_err = self._call_tool(
+            bearer, "swe_branch", {"action": "checkout", "branch": "--help"}
+        )
+        assert is_err is True and not data["ok"]
+        assert self.wsl_calls == []
 
         # swe_staged_run (with and without issue)
         self.wsl_calls.clear()

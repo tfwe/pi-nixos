@@ -521,6 +521,8 @@ def _run_tool_read_file(
     if not isinstance(raw_path, str) or not raw_path.strip():
         return {"ok": False, "error": "path is required"}, True
     path = raw_path.strip()
+    if path.startswith("-"):
+        return {"ok": False, "error": "path must be a repo-relative path"}, True
 
     start_line = _parse_optional_int(args.get("start_line"), 1)
     end_line = _parse_optional_int(args.get("end_line"), 200)
@@ -576,6 +578,8 @@ def _run_tool_branch(
         if not isinstance(raw_branch, str) or not raw_branch.strip():
             return {"ok": False, "error": "branch is required for checkout"}, True
         branch = raw_branch.strip()
+        if branch.startswith("-"):
+            return {"ok": False, "error": "branch must not start with '-'"}, True
         branch_err = _validate_argv([branch])
         if branch_err is not None:
             return {"ok": False, "error": branch_err}, True
@@ -613,6 +617,8 @@ def _run_tool_check(
             return {"ok": False, "error": "py-compile requires a non-empty .py target path"}, True
         return _run_wsl_command(["py-compile", target], 20.0, config, wsl_run)
     if mode == "pytest":
+        if target and target.startswith("-"):
+            return {"ok": False, "error": "pytest target must be a repo-relative path"}, True
         argv = ["pytest", target] if target else ["pytest"]
         return _run_wsl_command(argv, 45.0, config, wsl_run)
     if mode == "check-fast":
@@ -639,6 +645,9 @@ def _run_tool_staged_run(
         return {"ok": False, "error": "title is required"}, True
     if not isinstance(raw_task, str) or not raw_task.strip():
         return {"ok": False, "error": "task is required"}, True
+    branch = raw_branch.strip()
+    if repo.startswith("-") or branch.startswith("-"):
+        return {"ok": False, "error": "repo and branch must not start with '-'"}, True
 
     issue_val: int | None = None
     if args.get("issue") is not None:
@@ -649,7 +658,7 @@ def _run_tool_staged_run(
     argv = ["staged-run", "--repo", repo]
     if issue_val is not None:
         argv.extend(["--issue", str(issue_val)])
-    argv.extend([raw_branch.strip(), raw_title.strip()])
+    argv.extend([branch, raw_title.strip()])
     return _run_wsl_command(argv, 20.0, config, wsl_run, stdin_text=raw_task)
 
 
@@ -661,6 +670,8 @@ def _run_tool_staged_job(
     action = str(args.get("action") or "").strip()
     raw_job_id = args.get("job_id")
     job_id = raw_job_id.strip() if isinstance(raw_job_id, str) else ""
+    if job_id and job_id.startswith("-"):
+        return {"ok": False, "error": "job_id must not start with '-'"}, True
 
     if action == "status":
         argv = ["staged-status", job_id] if job_id else ["staged-status"]
