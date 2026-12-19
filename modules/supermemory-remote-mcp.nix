@@ -58,6 +58,8 @@ in
           "SUPERMEMORY_MCP_PORT=6768"
           "PYTHONUNBUFFERED=1"
           "PYTHONPATH=${mcpCoreDir}"
+        ] ++ lib.optionals config.services.wslSweRemoteMcp.enable [
+          "SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY=/swe:mcp:swe"
         ];
         EnvironmentFile = config.sops.templates."supermemory-mcp-http.env".path;
         ExecStart = "${pkgs.python3}/bin/python3 ${../scripts/supermemory_mcp_http.py} --host 127.0.0.1 --port 6768";

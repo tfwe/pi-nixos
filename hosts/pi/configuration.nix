@@ -246,7 +246,7 @@
   # ADR D-88: OAuth 2.1 remote Supermemory MCP bridge on 127.0.0.1:6768 (Tailscale Funnel).
   services.supermemoryRemoteMcp.enable = true;
 
-  # ADR D-89: OAuth 2.1 remote WSL2 SWE MCP bridge on 127.0.0.1:6769 (Tailscale Funnel :8443 /mcp; requires wsl_swe_mcp_oauth_client_id and wsl_swe_mcp_oauth_client_secret in secrets/pi.yaml).
+  # ADR D-89: OAuth 2.1 remote WSL2 SWE MCP bridge on 127.0.0.1:6769 (Tailscale Funnel :443 subpath /swe/mcp, prefix-stripped; requires wsl_swe_mcp_oauth_client_id and wsl_swe_mcp_oauth_client_secret in secrets/pi.yaml).
   services.wslSweRemoteMcp.enable = true;
 
   environment.systemPackages = with pkgs; [ vim git htop usbutils ];

@@ -602,6 +602,7 @@ in
       umask = sc.UMask;
       memoryHigh = sc.MemoryHigh;
       memoryMax = sc.MemoryMax;
+      environment = sc.Environment or [ ];
       envOwner = envTpl.owner;
       envGroup = envTpl.group;
       envMode = envTpl.mode;
@@ -629,8 +630,7 @@ in
         onFailure = svc.unitConfig.OnFailure or [ ];
         envTpl = cfg.sops.templates."wsl-swe-mcp-http.env";
       in
-      assert builtins.match ".*--host 127\\.0\\.0\\.1 --port 6769.*" execStart != null;
-      assert builtins.match ".*--base-path.*" execStart == null;
+      assert builtins.match ".*--host 127\\.0\\.0\\.1 --port 6769 --base-path /swe.*" execStart != null;
       assert builtins.match ".*0\\.0\\.0\\.0.*" execStart == null;
       assert (sc.User or "") == "hermes";
       assert (sc.Group or "") == "hermes";

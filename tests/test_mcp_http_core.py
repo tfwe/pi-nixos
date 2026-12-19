@@ -17,6 +17,7 @@ import unittest
 import urllib.parse
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -154,7 +155,8 @@ class SubpathMCPCoreTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def _full_oauth_bearer(self) -> str:
+    def _full_oauth_bearer(self, *, stripped: bool = False) -> str:
+        prefix = "" if stripped else "/swe"
         qs = urllib.parse.urlencode(
             {
                 "response_type": "code",
@@ -165,7 +167,7 @@ class SubpathMCPCoreTests(unittest.TestCase):
                 "state": "xyz",
             }
         )
-        s_auth, h_auth, _ = self._request("GET", f"/swe/oauth/authorize?{qs}")
+        s_auth, h_auth, _ = self._request("GET", f"{prefix}/oauth/authorize?{qs}")
         assert s_auth == 302
         loc_qs = urllib.parse.parse_qs(urllib.parse.urlsplit(h_auth["location"]).query)
         code = loc_qs["code"][0]
@@ -183,7 +185,7 @@ class SubpathMCPCoreTests(unittest.TestCase):
         ).encode("utf-8")
         s_tok, _, b_tok = self._request(
             "POST",
-            "/swe/oauth/token",
+            f"{prefix}/oauth/token",
             body=form,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
@@ -219,39 +221,106 @@ class SubpathMCPCoreTests(unittest.TestCase):
         for pr_path in (
             "/.well-known/oauth-protected-resource/swe/mcp",
             "/swe/.well-known/oauth-protected-resource",
+            "/swe/.well-known/oauth-protected-resource/mcp",
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-protected-resource/mcp",
         ):
             status, _, raw = self._request("GET", pr_path, headers=hdrs)
             assert status == 200, (pr_path, status)
             data = json.loads(raw.decode("utf-8"))
             assert data["resource"] == f"https://{_TEST_HOST}/swe/mcp"
             assert data["authorization_servers"] == [f"https://{_TEST_HOST}/swe"]
+            h_status, _, h_body = self._request("HEAD", pr_path, headers=hdrs)
+            assert h_status == 200, (pr_path, h_status)
+            assert h_body == b""
 
-        status_as, _, raw_as = self._request(
-            "GET",
+        for as_path in (
             "/swe/.well-known/oauth-authorization-server",
-            headers=hdrs,
-        )
-        assert status_as == 200
-        as_data = json.loads(raw_as.decode("utf-8"))
-        assert as_data["issuer"] == f"https://{_TEST_HOST}/swe"
-        assert as_data["authorization_endpoint"] == f"https://{_TEST_HOST}/swe/oauth/authorize"
-        assert as_data["token_endpoint"] == f"https://{_TEST_HOST}/swe/oauth/token"
+            "/.well-known/oauth-authorization-server/swe",
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/openid-configuration/swe",
+            "/.well-known/openid-configuration",
+        ):
+            status_as, _, raw_as = self._request("GET", as_path, headers=hdrs)
+            assert status_as == 200, (as_path, status_as)
+            as_data = json.loads(raw_as.decode("utf-8"))
+            assert as_data["issuer"] == f"https://{_TEST_HOST}/swe"
+            assert as_data["authorization_endpoint"] == f"https://{_TEST_HOST}/swe/oauth/authorize"
+            assert as_data["token_endpoint"] == f"https://{_TEST_HOST}/swe/oauth/token"
+            h_status, _, h_body = self._request("HEAD", as_path, headers=hdrs)
+            assert h_status == 200, (as_path, h_status)
+            assert h_body == b""
 
         expected_www_auth = (
-            f'Bearer resource_metadata="https://{_TEST_HOST}/.well-known/oauth-protected-resource/swe/mcp"'
+            f'Bearer resource_metadata="https://{_TEST_HOST}/swe/.well-known/oauth-protected-resource"'
         )
-        s_post, h_post, _ = self._request("POST", "/swe/mcp", body=b"{}", headers=hdrs)
-        assert s_post == 401
-        assert h_post.get("www-authenticate") == expected_www_auth
+        for mcp_path in ("/swe/mcp", "/mcp"):
+            s_post, h_post, _ = self._request("POST", mcp_path, body=b"{}", headers=hdrs)
+            assert s_post == 401, (mcp_path, s_post)
+            assert h_post.get("www-authenticate") == expected_www_auth
 
-        s_head, h_head, b_head = self._request("HEAD", "/swe/mcp", headers=hdrs)
-        assert s_head == 401
+            s_head, h_head, b_head = self._request("HEAD", mcp_path, headers=hdrs)
+            assert s_head == 401, (mcp_path, s_head)
+            assert b_head == b""
+            assert h_head.get("www-authenticate") == expected_www_auth
+
+        # Unrelated subpaths must still 404.
+        s_other, _, _ = self._request("POST", "/other/mcp", body=b"{}", headers=hdrs)
+        assert s_other == 404
+
+    def test_subpath_accepts_tailscale_stripped_oauth_and_mcp_verbs(self) -> None:
+        bearer = self._full_oauth_bearer(stripped=True)
+
+        s_init, init_resp = self._chunked_post(
+            "/mcp",
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25"},
+            },
+            bearer,
+        )
+        assert s_init == 200
+        assert init_resp["result"]["serverInfo"] == {
+            "name": "subpath-test-mcp",
+            "version": "1.0.0",
+        }
+
+        s_call, call_resp = self._chunked_post(
+            "/mcp",
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "echo_tool", "arguments": {"stripped": True}},
+            },
+            bearer,
+        )
+        assert s_call == 200
+        assert call_resp["result"]["isError"] is False
+        assert json.loads(call_resp["result"]["content"][0]["text"]) == {
+            "ok": True,
+            "echo": {"stripped": True},
+        }
+
+        auth_hdr = {"Authorization": f"Bearer {bearer}"}
+        s_head, h_head, b_head = self._request("HEAD", "/mcp", headers=auth_hdr)
+        assert s_head == 200
         assert b_head == b""
-        assert h_head.get("www-authenticate") == expected_www_auth
+        assert "POST" in h_head.get("allow", "")
 
-        # Root /mcp must not be served when base_path is /swe.
-        s_root, _, _ = self._request("POST", "/mcp", body=b"{}", headers=hdrs)
-        assert s_root == 404
+        s_get, _, _ = self._request("GET", "/mcp", headers=auth_hdr)
+        assert s_get == 405
+
+        s_del, _, b_del = self._request("DELETE", "/mcp", headers=auth_hdr)
+        assert s_del == 204
+        assert b_del == b""
+
+        s_opt, h_opt, b_opt = self._request("OPTIONS", "/oauth/token")
+        assert s_opt == 204
+        assert b_opt == b""
+        assert h_opt.get("access-control-allow-origin") == "*"
 
     def test_subpath_oauth_pkce_chunked_mcp_and_verbs(self) -> None:
         bearer = self._full_oauth_bearer()
@@ -332,6 +401,121 @@ class SubpathMCPCoreTests(unittest.TestCase):
         assert s_opt == 204
         assert b_opt == b""
         assert h_opt.get("access-control-allow-origin") == "*"
+
+
+class ExtraSubpathDiscoveryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.core = _load_core()
+        cfg = self.core.MCPHttpConfig(
+            host="127.0.0.1",
+            port=0,
+            base_path="",
+            oauth_client_id=_TEST_CLIENT_ID,
+            oauth_client_secret=_TEST_CLIENT_VALUE,
+            extra_subpath_discovery=(("/swe", "mcp:swe"),),
+        )
+        self.server = self.core.BaseMCPServer(cfg, server_name="root-test-mcp")
+        self.port = self.server.server_port
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+        def _cleanup() -> None:
+            self.server.shutdown()
+            self.server.server_close()
+            self.thread.join(timeout=2)
+
+        self.addCleanup(_cleanup)
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            data = resp.read()
+            resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+            return resp.status, resp_headers, data
+        finally:
+            conn.close()
+
+    def test_root_server_serves_extra_subpath_discovery_only(self) -> None:
+        hdrs = {"Host": _TEST_HOST, "X-Forwarded-Proto": "https"}
+
+        pr_path = "/.well-known/oauth-protected-resource/swe/mcp"
+        s_pr, _, b_pr = self._request("GET", pr_path, headers=hdrs)
+        assert s_pr == 200
+        pr_data = json.loads(b_pr.decode("utf-8"))
+        assert pr_data == {
+            "resource": f"https://{_TEST_HOST}/swe/mcp",
+            "authorization_servers": [f"https://{_TEST_HOST}/swe"],
+            "bearer_methods_supported": ["header"],
+            "scopes_supported": ["mcp:swe"],
+        }
+        hs_pr, _, hb_pr = self._request("HEAD", pr_path, headers=hdrs)
+        assert hs_pr == 200 and hb_pr == b""
+
+        as_path = "/.well-known/oauth-authorization-server/swe"
+        s_as, _, b_as = self._request("GET", as_path, headers=hdrs)
+        assert s_as == 200
+        as_data = json.loads(b_as.decode("utf-8"))
+        assert as_data["issuer"] == f"https://{_TEST_HOST}/swe"
+        assert as_data["authorization_endpoint"] == f"https://{_TEST_HOST}/swe/oauth/authorize"
+        assert as_data["token_endpoint"] == f"https://{_TEST_HOST}/swe/oauth/token"
+        assert as_data["scopes_supported"] == ["mcp:swe"]
+        hs_as, _, hb_as = self._request("HEAD", as_path, headers=hdrs)
+        assert hs_as == 200 and hb_as == b""
+
+        # Root server's own discovery remains root-scoped with DEFAULT_SCOPE.
+        s_root_pr, _, b_root_pr = self._request(
+            "GET", "/.well-known/oauth-protected-resource", headers=hdrs
+        )
+        assert s_root_pr == 200
+        root_pr = json.loads(b_root_pr.decode("utf-8"))
+        assert root_pr["resource"] == f"https://{_TEST_HOST}/mcp"
+        assert root_pr["authorization_servers"] == [f"https://{_TEST_HOST}"]
+        assert root_pr["scopes_supported"] == [self.core.DEFAULT_SCOPE]
+
+        s_root_as, _, b_root_as = self._request(
+            "GET", "/.well-known/oauth-authorization-server", headers=hdrs
+        )
+        assert s_root_as == 200
+        root_as = json.loads(b_root_as.decode("utf-8"))
+        assert root_as["issuer"] == f"https://{_TEST_HOST}"
+        assert root_as["authorization_endpoint"] == f"https://{_TEST_HOST}/oauth/authorize"
+        assert root_as["token_endpoint"] == f"https://{_TEST_HOST}/oauth/token"
+        assert root_as["scopes_supported"] == [self.core.DEFAULT_SCOPE]
+
+        # Root server does not serve /swe/mcp itself.
+        s_swe_mcp, _, _ = self._request("POST", "/swe/mcp", body=b"{}", headers=hdrs)
+        assert s_swe_mcp == 404
+
+        with self.assertRaises(ValueError):
+            self.core.MCPHttpConfig(extra_subpath_discovery=(("", "mcp:swe"),))
+
+    def test_supermemory_env_parses_extra_subpath_discovery(self) -> None:
+        spec = importlib.util.spec_from_file_location("supermemory_mcp_http_env_test", WRAPPER_PATH)
+        assert spec is not None and spec.loader is not None
+        wrap_mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = wrap_mod
+        spec.loader.exec_module(wrap_mod)
+
+        with mock.patch.dict(
+            os.environ,
+            {"SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY": "/swe:mcp:swe"},
+            clear=True,
+        ):
+            cfg = wrap_mod.load_config_from_env()
+            assert cfg.extra_subpath_discovery == (("/swe", "mcp:swe"),)
+
+        with mock.patch.dict(os.environ, {}, clear=True):
+            cfg_empty = wrap_mod.load_config_from_env()
+            assert cfg_empty.extra_subpath_discovery == ()
 
 
 class PythonPathIsolationTests(unittest.TestCase):

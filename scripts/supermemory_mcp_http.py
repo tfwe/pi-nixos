@@ -88,6 +88,20 @@ class ServerConfig(MCPHttpConfig):
     timeout_seconds: float = 10.0
 
 
+def _parse_extra_subpath_discovery(raw: str) -> tuple[tuple[str, str], ...]:
+    entries: list[tuple[str, str]] = []
+    for item in raw.split(","):
+        part = item.strip()
+        if not part:
+            continue
+        if ":" in part:
+            subpath, scope = part.split(":", 1)
+            entries.append((subpath.strip(), scope.strip() or DEFAULT_SCOPE))
+        else:
+            entries.append((part, DEFAULT_SCOPE))
+    return tuple(entries)
+
+
 def load_config_from_env() -> ServerConfig:
     return ServerConfig(
         host=(os.environ.get("SUPERMEMORY_MCP_HOST") or DEFAULT_HOST).strip() or DEFAULT_HOST,
@@ -104,6 +118,9 @@ def load_config_from_env() -> ServerConfig:
         oauth_client_secret=(os.environ.get("SUPERMEMORY_MCP_OAUTH_CLIENT_SECRET") or "").strip(),
         token_ttl_seconds=_parse_int_env("SUPERMEMORY_MCP_TOKEN_TTL_SECONDS", 3600),
         code_ttl_seconds=_parse_int_env("SUPERMEMORY_MCP_CODE_TTL_SECONDS", 300),
+        extra_subpath_discovery=_parse_extra_subpath_discovery(
+            os.environ.get("SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY") or ""
+        ),
     )
 
 
@@ -439,6 +456,7 @@ def main(argv: list[str] | None = None) -> int:
         oauth_client_secret=base_cfg.oauth_client_secret,
         token_ttl_seconds=base_cfg.token_ttl_seconds,
         code_ttl_seconds=base_cfg.code_ttl_seconds,
+        extra_subpath_discovery=base_cfg.extra_subpath_discovery,
     )
     if not config.oauth_client_id or not config.oauth_client_secret:
         print(
