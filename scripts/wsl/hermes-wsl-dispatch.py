@@ -106,9 +106,41 @@ def _staged_state_root() -> Path:
     return Path(os.environ.get("HERMES_STAGED_STATE_DIR", str(default))).resolve()
 
 
+DEFAULT_STAGED_ENV_FILE = Path("/etc/hermes-runner/staged-coder.env")
+
+
+def _read_host_staged_repos_env() -> str:
+    env_path = Path(
+        os.environ.get("STAGED_CODER_ENV_FILE", str(DEFAULT_STAGED_ENV_FILE))
+    )
+    try:
+        raw = env_path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("export "):
+            stripped = stripped[len("export ") :].strip()
+        if not stripped.startswith("HERMES_STAGED_REPOS="):
+            continue
+        val_raw = stripped.split("=", 1)[1].strip()
+        if not val_raw:
+            return ""
+        try:
+            tokens = shlex.split(val_raw, comments=True)
+        except ValueError:
+            return ""
+        return tokens[0].strip() if tokens else ""
+    return ""
+
+
 def _allowed_staged_repos(repo_root: Path) -> dict[str, Path]:
     repos: dict[str, Path] = {"pi-nixos": repo_root.resolve()}
     extra = os.environ.get("HERMES_STAGED_REPOS", "").strip()
+    if not extra:
+        extra = _read_host_staged_repos_env()
     if extra:
         for entry in extra.split(","):
             entry = entry.strip()
