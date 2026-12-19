@@ -1545,7 +1545,7 @@ class LlmArbiterFixtureParityTest(unittest.TestCase):
 
 
 class WslSweRemoteMcpModuleSourceTest(unittest.TestCase):
-    """ADR D-89 static module source checks (run even when disabled / SKIP_NIX_EVAL=1)."""
+    """ADR D-89 / D-91 / D-92 static module source checks (run even when disabled / SKIP_NIX_EVAL=1)."""
 
     def test_module_declares_hardened_loopback_unit(self) -> None:
         mod_text = (REPO_ROOT / "modules" / "wsl-swe-remote-mcp.nix").read_text(encoding="utf-8")
@@ -1570,6 +1570,14 @@ class WslSweRemoteMcpModuleSourceTest(unittest.TestCase):
         assert "SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY=/swe:mcp:swe" in sm_text
         decisions_text = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
         assert "| **D-91** |" in decisions_text
+        assert "| **D-92** |" in decisions_text
+        arch_text = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+        assert "D-92" in arch_text
+        assert "/.well-known/oauth-protected-resource/swe/mcp" in arch_text
+        core_text = (REPO_ROOT / "scripts" / "mcp_http_core.py").read_text(encoding="utf-8")
+        assert 'f"{base}/.well-known/oauth-protected-resource{bp}/mcp"' in core_text
+        assert 'f"/.well-known/oauth-protected-resource{subpath}/mcp"' in core_text
+        assert 'f"{base}{bp}/.well-known/oauth-protected-resource"' not in core_text
 
 
 if __name__ == "__main__":

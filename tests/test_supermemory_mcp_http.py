@@ -8,6 +8,7 @@ import http.client
 import importlib.util
 import io
 import json
+import os
 import sys
 import threading
 import unittest
@@ -1264,6 +1265,51 @@ class SupermemoryMCPHttpTests(unittest.TestCase):
             bearer,
         )
         assert s_err == 202 and r_err is None
+
+
+    def test_extra_subpath_discovery_serves_rfc9728_swe_protected_resource_metadata(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {"SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY": "/swe:mcp:swe"},
+            clear=False,
+        ):
+            cfg = self.mod.load_config_from_env()
+        assert cfg.extra_subpath_discovery == (("/swe", "mcp:swe"),)
+
+        server, _, _ = self._start_server(extra_subpath_discovery=cfg.extra_subpath_discovery)
+        port = server.server_port
+        hdrs = {"Host": _TEST_HOST, "X-Forwarded-Proto": "https"}
+
+        s_pr, _, b_pr = self._request_port(
+            port, "GET", "/.well-known/oauth-protected-resource/swe/mcp", headers=hdrs
+        )
+        assert s_pr == 200
+        assert json.loads(b_pr.decode("utf-8")) == {
+            "resource": f"https://{_TEST_HOST}/swe/mcp",
+            "authorization_servers": [f"https://{_TEST_HOST}/swe"],
+            "bearer_methods_supported": ["header"],
+            "scopes_supported": ["mcp:swe"],
+        }
+
+        hs_pr, _, hb_pr = self._request_port(
+            port, "HEAD", "/.well-known/oauth-protected-resource/swe/mcp", headers=hdrs
+        )
+        assert hs_pr == 200
+        assert hb_pr == b""
+
+        s_as, _, b_as = self._request_port(
+            port, "GET", "/.well-known/oauth-authorization-server/swe", headers=hdrs
+        )
+        assert s_as == 200
+        as_data = json.loads(b_as.decode("utf-8"))
+        assert as_data["issuer"] == f"https://{_TEST_HOST}/swe"
+        assert as_data["scopes_supported"] == ["mcp:swe"]
+
+        s_root, _, b_root = self._request_port(
+            port, "GET", "/.well-known/oauth-protected-resource", headers=hdrs
+        )
+        assert s_root == 200
+        assert json.loads(b_root.decode("utf-8"))["resource"] == f"https://{_TEST_HOST}/mcp"
 
 
 if __name__ == "__main__":
