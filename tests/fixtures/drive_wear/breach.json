@@ -1,0 +1,13 @@
+{
+  "device": "/dev/sda",
+  "model_name": "TEST-BREACH-NVME",
+  "serial_number": "TESTBREACH001",
+  "nvme_attributes": [
+    { "id": 1, "name": "Percentage Used", "value": 85 },
+    { "id": 2, "name": "Available Spare", "value": 5 },
+    { "id": 3, "name": "Available Spare Threshold", "value": 10 },
+    { "id": 4, "name": "Temperature", "value": 75 },
+    { "id": 5, "name": "Media and Data Integrity Errors", "value": 2 },
+    { "id": 8, "name": "Critical Warning", "value": 1 }
+  ]
+}

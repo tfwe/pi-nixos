@@ -342,6 +342,49 @@ def assert_whatsapp_spike_listener_service_parity(
         )
 
 
+DRIVE_WEAR_ALERT_UNIT = "watchdog-alert@%n.service"
+DRIVE_WEAR_TIMER_ON_CALENDAR = "*-*-* 04:30:00"
+
+
+def assert_drive_wear_monitor_invariants(dwm: dict[str, Any]) -> None:
+    """Assert the Issue #91 drive-wear-monitor invariants exported by the
+    ``driveWearMonitor`` key of ``scripts/nix-invariants.nix``: oneshot unit
+    with strict sandboxing, /mnt/ssd-scoped writes, a daily 04:30 persistent
+    timer wired to timers.target, watchdog-alert failure routing, and
+    smartmontools in the system closure."""
+    assert dwm["enabled"] is True, (
+        "services.drive-wear-monitor.enable must be true on the Pi (Issue #91)"
+    )
+    assert dwm["type"] == "oneshot", (
+        "drive-wear-monitor.service Type must be 'oneshot'"
+    )
+    assert dwm["protectSystem"] == "strict", (
+        "drive-wear-monitor ProtectSystem must be 'strict'"
+    )
+    assert dwm["privateTmp"] is True, "drive-wear-monitor PrivateTmp must be true"
+    assert dwm["noNewPrivileges"] is True, (
+        "drive-wear-monitor NoNewPrivileges must be true"
+    )
+    assert "/mnt/ssd" in (dwm["readWritePaths"] or []), (
+        "drive-wear-monitor ReadWritePaths must include /mnt/ssd"
+    )
+    assert "timers.target" in (dwm["timerWantedBy"] or []), (
+        "drive-wear-monitor timer wantedBy must include 'timers.target'"
+    )
+    assert dwm["timerPersistent"] is True, (
+        "drive-wear-monitor timer Persistent must be true"
+    )
+    assert dwm["timerOnCalendar"] == DRIVE_WEAR_TIMER_ON_CALENDAR, (
+        f"drive-wear-monitor timer OnCalendar must be {DRIVE_WEAR_TIMER_ON_CALENDAR!r}"
+    )
+    assert DRIVE_WEAR_ALERT_UNIT in (dwm["onFailure"] or []), (
+        f"drive-wear-monitor OnFailure must include {DRIVE_WEAR_ALERT_UNIT!r}"
+    )
+    assert dwm["smartmontools"] is True, (
+        "smartmontools must be present in environment.systemPackages"
+    )
+
+
 class NixEvalInvariantsTest(unittest.TestCase):
     cfg: dict[str, Any]
 
@@ -405,6 +448,14 @@ class NixEvalInvariantsTest(unittest.TestCase):
                 f"services.journald.settings.Journal must render {required!r} "
                 "in /etc/systemd/journald.conf (ADR D-83)"
             )
+
+    def test_drive_wear_monitor_invariants(self) -> None:
+        """Assert the Issue #91 drive-wear-monitor invariants exposed via the
+        ``driveWearMonitor`` key of ``scripts/nix-invariants.nix``."""
+        assert "driveWearMonitor" in self.cfg, (
+            "scripts/nix-invariants.nix must export a driveWearMonitor key"
+        )
+        assert_drive_wear_monitor_invariants(self.cfg["driveWearMonitor"])
 
     def test_network_firewall_and_samba_invariants(self) -> None:
         cfg = self.cfg
@@ -1570,6 +1621,101 @@ class WslSweRemoteMcpModuleSourceTest(unittest.TestCase):
         assert "SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY=/swe:mcp:swe" in sm_text
         decisions_text = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
         assert "| **D-91** |" in decisions_text
+
+
+class DriveWearMonitorFixtureParityTest(unittest.TestCase):
+    """Issue #91 drive-wear-monitor eval-dict fixture: pass mode and negative
+    failure modes mirroring ``scripts/nix-invariants.nix`` driveWearMonitor."""
+
+    @staticmethod
+    def _valid_fixture() -> dict[str, Any]:
+        return {
+            "enabled": True,
+            "onFailure": [DRIVE_WEAR_ALERT_UNIT],
+            "type": "oneshot",
+            "protectSystem": "strict",
+            "privateTmp": True,
+            "noNewPrivileges": True,
+            "readWritePaths": ["/mnt/ssd"],
+            "timerWantedBy": ["timers.target"],
+            "timerPersistent": True,
+            "timerOnCalendar": DRIVE_WEAR_TIMER_ON_CALENDAR,
+            "smartmontools": True,
+        }
+
+    def test_valid_fixture_passes(self) -> None:
+        assert_drive_wear_monitor_invariants(self._valid_fixture())
+
+    def test_regressions_rejected(self) -> None:
+        for name, key, val in (
+            ("disabled_service", "enabled", False),
+            ("wrong_type", "type", "simple"),
+            ("protect_system_not_strict", "protectSystem", "yes"),
+            ("private_tmp_false", "privateTmp", False),
+            ("no_new_privileges_false", "noNewPrivileges", False),
+            ("missing_ssd_rw", "readWritePaths", ["/var/lib"]),
+            ("timer_not_wanted", "timerWantedBy", []),
+            ("timer_not_persistent", "timerPersistent", False),
+            ("timer_on_calendar_null", "timerOnCalendar", None),
+            ("wrong_on_calendar", "timerOnCalendar", "*-*-* 05:00:00"),
+            ("missing_watchdog_alert", "onFailure", []),
+            ("smartmontools_missing", "smartmontools", False),
+        ):
+            fx = self._valid_fixture()
+            fx[key] = val
+            with self.subTest(case=name), self.assertRaises(AssertionError):
+                assert_drive_wear_monitor_invariants(fx)
+
+
+class DriveWearMonitorModuleSourceTest(unittest.TestCase):
+    """Issue #91 static module/host source checks (run even when
+    SKIP_NIX_EVAL=1): option defaults, script env contract, and unit/timer
+    wiring declared in modules/drive-wear-monitor.nix."""
+
+    def test_module_declares_contract(self) -> None:
+        mod_text = (REPO_ROOT / "modules" / "drive-wear-monitor.nix").read_text(
+            encoding="utf-8"
+        )
+        for required in (
+            'default = "/dev/sda";',
+            'default = "sntrealtek";',
+            "default = 80;",
+            "default = 70;",
+            "default = 2.0;",
+            'default = "/mnt/ssd/state/drive-wear-monitor";',
+            "history.jsonl",
+            'Type = "oneshot";',
+            f'OnFailure = [ "{DRIVE_WEAR_ALERT_UNIT}" ];',
+            f'OnCalendar = "{DRIVE_WEAR_TIMER_ON_CALENDAR}";',
+            "Persistent = true;",
+            'RandomizedDelaySec = "10min";',
+            'wantedBy = [ "timers.target" ];',
+            'ReadWritePaths = [ "/mnt/ssd" ];',
+            "pkgs.smartmontools",
+            "../pkgs/drive-wear-monitor.py",
+            "DRIVE_WEAR_SMARTCTL=",
+            "DRIVE_WEAR_DEVICE=",
+            "DRIVE_WEAR_SAT=",
+            "DRIVE_WEAR_PCT_MAX=",
+            "DRIVE_WEAR_TEMP_MAX=",
+            "DRIVE_WEAR_MMC_GB_MAX=",
+            "DRIVE_WEAR_STATE_DIR=",
+            "DRIVE_WEAR_HISTORY=",
+        ):
+            assert required in mod_text, (
+                f"modules/drive-wear-monitor.nix missing {required!r}"
+            )
+
+    def test_host_enables_service(self) -> None:
+        host_text = (REPO_ROOT / "hosts" / "pi" / "configuration.nix").read_text(
+            encoding="utf-8"
+        )
+        assert "../../modules/drive-wear-monitor.nix" in host_text, (
+            "hosts/pi/configuration.nix must import modules/drive-wear-monitor.nix"
+        )
+        assert "services.drive-wear-monitor.enable = true;" in host_text, (
+            "hosts/pi/configuration.nix must enable services.drive-wear-monitor"
+        )
 
 
 if __name__ == "__main__":

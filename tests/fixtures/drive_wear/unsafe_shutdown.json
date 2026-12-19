@@ -1,0 +1,8 @@
+{
+  "device": "/dev/sda",
+  "model_name": "TEST-UNSAFE-SHUTDOWN-NVME",
+  "serial_number": "TESTUNSAFE001",
+  "nvme_attributes": [
+    { "id": 6, "name": "Unsafe Shutdowns", "value": 320 }
+  ]
+}

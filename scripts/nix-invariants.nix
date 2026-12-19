@@ -678,5 +678,45 @@ in
         envContent = envTpl.content;
       };
 
+  driveWearMonitor =
+    let
+      enabled = cfg.services.drive-wear-monitor.enable;
+    in
+    if !enabled then
+      {
+        inherit enabled;
+        unitDefined = cfg.systemd.services ? drive-wear-monitor;
+      }
+    else
+      let
+        svc = cfg.systemd.services.drive-wear-monitor;
+        sc = svc.serviceConfig;
+        timer = cfg.systemd.timers.drive-wear-monitor;
+        tc = timer.timerConfig;
+        onFailure = svc.unitConfig.OnFailure or [ ];
+      in
+      assert (sc.Type or "") == "oneshot";
+      assert (sc.ProtectSystem or "") == "strict";
+      assert (sc.PrivateTmp or false);
+      assert (sc.NoNewPrivileges or false);
+      assert builtins.elem "/mnt/ssd" (sc.ReadWritePaths or [ ]);
+      assert builtins.elem "timers.target" (timer.wantedBy or [ ]);
+      assert (tc.Persistent or false);
+      assert tc.OnCalendar != null;
+      assert builtins.elem "watchdog-alert@%n.service" onFailure;
+      assert builtins.elem "smartmontools" (map (p: p.pname or p.name or "") cfg.environment.systemPackages);
+      {
+        inherit enabled onFailure;
+        type = sc.Type;
+        protectSystem = sc.ProtectSystem or null;
+        privateTmp = sc.PrivateTmp or false;
+        noNewPrivileges = sc.NoNewPrivileges or false;
+        readWritePaths = sc.ReadWritePaths or [ ];
+        timerWantedBy = timer.wantedBy or [ ];
+        timerPersistent = tc.Persistent or null;
+        timerOnCalendar = tc.OnCalendar or null;
+        smartmontools = builtins.elem "smartmontools" (map (p: p.pname or p.name or "") cfg.environment.systemPackages);
+      };
+
   tmpfilesRules = cfg.systemd.tmpfiles.rules;
 }

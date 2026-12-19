@@ -4,6 +4,7 @@
   imports = [
     ../../modules/supermemory-remote-mcp.nix
     ../../modules/wsl-swe-remote-mcp.nix
+    ../../modules/drive-wear-monitor.nix
   ];
 
   boot.loader.grub.enable = false;
@@ -248,6 +249,9 @@
 
   # ADR D-89 / D-91: OAuth 2.1 remote WSL2 SWE MCP bridge on 127.0.0.1:6769 (Tailscale Funnel :443 subpath /swe/mcp, prefix-stripped; requires wsl_swe_mcp_oauth_client_id and wsl_swe_mcp_oauth_client_secret in secrets/pi.yaml).
   services.wslSweRemoteMcp.enable = true;
+
+  # Issue #91: daily zero-token drive-wear-monitor oneshot timer (NVMe SMART + SD/SSD write rates); history JSONL on /mnt/ssd only.
+  services.drive-wear-monitor.enable = true;
 
   environment.systemPackages = with pkgs; [ vim git htop usbutils ];
   system.stateVersion = "26.11";
