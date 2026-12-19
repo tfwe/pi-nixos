@@ -2,6 +2,12 @@
 
 let
   cfg = config.services.supermemoryRemoteMcp;
+  mcpCoreDir = pkgs.linkFarm "mcp-http-core" [
+    {
+      name = "mcp_http_core.py";
+      path = ../scripts/mcp_http_core.py;
+    }
+  ];
 in
 {
   options.services.supermemoryRemoteMcp = {
@@ -51,6 +57,7 @@ in
           "SUPERMEMORY_MCP_HOST=127.0.0.1"
           "SUPERMEMORY_MCP_PORT=6768"
           "PYTHONUNBUFFERED=1"
+          "PYTHONPATH=${mcpCoreDir}"
         ];
         EnvironmentFile = config.sops.templates."supermemory-mcp-http.env".path;
         ExecStart = "${pkgs.python3}/bin/python3 ${../scripts/supermemory_mcp_http.py} --host 127.0.0.1 --port 6768";
