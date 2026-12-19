@@ -230,7 +230,7 @@ class WslSweMCPHttpTests(unittest.TestCase):
             assert as_data["scopes_supported"] == ["mcp:swe"]
 
         expected_www_auth = (
-            f'Bearer resource_metadata="https://{_TEST_HOST}/swe/.well-known/oauth-protected-resource"'
+            f'Bearer resource_metadata="https://{_TEST_HOST}/.well-known/oauth-protected-resource/swe/mcp"'
         )
         for mcp_path in ("/swe/mcp", "/mcp"):
             s_unauth_head, h_unauth_head, b_unauth_head = self._request(
@@ -259,7 +259,7 @@ class WslSweMCPHttpTests(unittest.TestCase):
     def test_funnel_port_443_stripped_paths_oauth_and_mcp_flow(self) -> None:
         hdrs = {"Host": _TEST_HOST, "X-Forwarded-Proto": "https"}
         expected_www_auth = (
-            f'Bearer resource_metadata="https://{_TEST_HOST}/swe/.well-known/oauth-protected-resource"'
+            f'Bearer resource_metadata="https://{_TEST_HOST}/.well-known/oauth-protected-resource/swe/mcp"'
         )
 
         s_unauth_post, h_unauth_post, _ = self._request("POST", "/mcp", body=b"{}", headers=hdrs)

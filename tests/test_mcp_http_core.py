@@ -252,7 +252,7 @@ class SubpathMCPCoreTests(unittest.TestCase):
             assert h_body == b""
 
         expected_www_auth = (
-            f'Bearer resource_metadata="https://{_TEST_HOST}/swe/.well-known/oauth-protected-resource"'
+            f'Bearer resource_metadata="https://{_TEST_HOST}/.well-known/oauth-protected-resource/swe/mcp"'
         )
         for mcp_path in ("/swe/mcp", "/mcp"):
             s_post, h_post, _ = self._request("POST", mcp_path, body=b"{}", headers=hdrs)

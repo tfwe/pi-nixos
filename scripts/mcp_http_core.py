@@ -862,7 +862,7 @@ class BaseMCPHandler(BaseHTTPRequestHandler):
             metadata_url = (
                 f"{base}/.well-known/oauth-protected-resource"
                 if not bp
-                else f"{base}{bp}/.well-known/oauth-protected-resource"
+                else f"{base}/.well-known/oauth-protected-resource{bp}/mcp"
             )
             extra_headers = {
                 "WWW-Authenticate": f'Bearer resource_metadata="{metadata_url}"',
