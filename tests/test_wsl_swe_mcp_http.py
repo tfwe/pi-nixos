@@ -1,4 +1,4 @@
-"""Unit tests for scripts/wsl_swe_mcp_http.py (OAuth 2.1 root /mcp + 9 swe_* tools)."""
+"""Unit tests for scripts/wsl_swe_mcp_http.py (OAuth 2.1 subpath /swe + 9 swe_* tools)."""
 
 from __future__ import annotations
 
@@ -128,7 +128,8 @@ class WslSweMCPHttpTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def _full_oauth_token(self) -> tuple[str, str]:
+    def _full_oauth_token(self, *, stripped: bool = False) -> tuple[str, str]:
+        prefix = "" if stripped else "/swe"
         qs = urllib.parse.urlencode(
             {
                 "response_type": "code",
@@ -139,7 +140,7 @@ class WslSweMCPHttpTests(unittest.TestCase):
                 "state": "swe-state",
             }
         )
-        status, headers, _ = self._request("GET", f"/oauth/authorize?{qs}")
+        status, headers, _ = self._request("GET", f"{prefix}/oauth/authorize?{qs}")
         assert status == 302
         parsed_qs = urllib.parse.parse_qs(urllib.parse.urlsplit(headers["location"]).query)
         assert parsed_qs["state"] == ["swe-state"]
@@ -157,7 +158,7 @@ class WslSweMCPHttpTests(unittest.TestCase):
         ).encode("utf-8")
         t_status, t_headers, t_raw = self._request(
             "POST",
-            "/oauth/token",
+            f"{prefix}/oauth/token",
             body=body,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
@@ -173,6 +174,8 @@ class WslSweMCPHttpTests(unittest.TestCase):
         name: str,
         arguments: dict[str, Any],
         req_id: int = 1,
+        *,
+        path: str = "/swe/mcp",
     ) -> tuple[dict[str, Any], bool]:
         payload = {
             "jsonrpc": "2.0",
@@ -182,7 +185,7 @@ class WslSweMCPHttpTests(unittest.TestCase):
         }
         status, _, raw = self._request(
             "POST",
-            "/mcp",
+            path,
             body=json.dumps(payload).encode("utf-8"),
             headers={
                 "Content-Type": "application/json",
@@ -195,103 +198,120 @@ class WslSweMCPHttpTests(unittest.TestCase):
         result = rpc["result"]
         return json.loads(result["content"][0]["text"]), bool(result["isError"])
 
-    def test_oauth_root_discovery_head_and_pkce_flow(self) -> None:
-        assert self.mod.DEFAULT_BASE_PATH == ""
-        assert self.server.config.base_path == ""
+    def test_oauth_subpath_discovery_head_and_pkce_flow(self) -> None:
+        assert self.mod.DEFAULT_BASE_PATH == "/swe"
+        assert self.server.config.base_path == "/swe"
         hdrs = {"Host": _TEST_HOST, "X-Forwarded-Proto": "https"}
 
         for pr_path in (
-            "/.well-known/oauth-protected-resource/mcp",
+            "/.well-known/oauth-protected-resource/swe/mcp",
+            "/swe/.well-known/oauth-protected-resource",
             "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-protected-resource/mcp",
         ):
             status, _, raw = self._request("GET", pr_path, headers=hdrs)
             assert status == 200, (pr_path, status)
             data = json.loads(raw.decode("utf-8"))
-            assert data["resource"] == f"https://{_TEST_HOST}/mcp"
-            assert data["authorization_servers"] == [f"https://{_TEST_HOST}"]
+            assert data["resource"] == f"https://{_TEST_HOST}/swe/mcp"
+            assert data["authorization_servers"] == [f"https://{_TEST_HOST}/swe"]
             assert data["scopes_supported"] == ["mcp:swe"]
 
-        status_as, _, raw_as = self._request(
-            "GET",
+        for as_path in (
+            "/swe/.well-known/oauth-authorization-server",
+            "/.well-known/oauth-authorization-server/swe",
             "/.well-known/oauth-authorization-server",
-            headers=hdrs,
-        )
-        assert status_as == 200
-        as_data = json.loads(raw_as.decode("utf-8"))
-        assert as_data["issuer"] == f"https://{_TEST_HOST}"
-        assert as_data["authorization_endpoint"] == f"https://{_TEST_HOST}/oauth/authorize"
-        assert as_data["token_endpoint"] == f"https://{_TEST_HOST}/oauth/token"
-        assert as_data["scopes_supported"] == ["mcp:swe"]
+        ):
+            status_as, _, raw_as = self._request("GET", as_path, headers=hdrs)
+            assert status_as == 200, (as_path, status_as)
+            as_data = json.loads(raw_as.decode("utf-8"))
+            assert as_data["issuer"] == f"https://{_TEST_HOST}/swe"
+            assert as_data["authorization_endpoint"] == f"https://{_TEST_HOST}/swe/oauth/authorize"
+            assert as_data["token_endpoint"] == f"https://{_TEST_HOST}/swe/oauth/token"
+            assert as_data["scopes_supported"] == ["mcp:swe"]
 
-        # Unauthenticated HEAD /mcp -> 401 empty body with RFC 9728 metadata link.
-        s_unauth_head, h_unauth_head, b_unauth_head = self._request(
-            "HEAD", "/mcp", headers=hdrs
+        expected_www_auth = (
+            f'Bearer resource_metadata="https://{_TEST_HOST}/swe/.well-known/oauth-protected-resource"'
         )
-        assert s_unauth_head == 401
-        assert b_unauth_head == b""
-        assert (
-            h_unauth_head.get("www-authenticate")
-            == f'Bearer resource_metadata="https://{_TEST_HOST}/.well-known/oauth-protected-resource"'
-        )
+        for mcp_path in ("/swe/mcp", "/mcp"):
+            s_unauth_head, h_unauth_head, b_unauth_head = self._request(
+                "HEAD", mcp_path, headers=hdrs
+            )
+            assert s_unauth_head == 401, (mcp_path, s_unauth_head)
+            assert b_unauth_head == b""
+            assert h_unauth_head.get("www-authenticate") == expected_www_auth
 
-        # Subpath /swe/mcp must not be served under default root base_path="".
-        s_subpath, _, _ = self._request("POST", "/swe/mcp", body=b"{}", headers=hdrs)
-        assert s_subpath == 404
+        s_other, _, _ = self._request("POST", "/other/mcp", body=b"{}", headers=hdrs)
+        assert s_other == 404
 
         bearer, scope = self._full_oauth_token()
         assert scope == "mcp:swe"
 
-        # Authenticated HEAD /mcp -> 200 empty body.
-        s_auth_head, h_auth_head, b_auth_head = self._request(
-            "HEAD",
-            "/mcp",
-            headers={**hdrs, "Authorization": f"Bearer {bearer}"},
-        )
-        assert s_auth_head == 200
-        assert b_auth_head == b""
-        assert "POST" in h_auth_head.get("allow", "")
+        for mcp_path in ("/swe/mcp", "/mcp"):
+            s_auth_head, h_auth_head, b_auth_head = self._request(
+                "HEAD",
+                mcp_path,
+                headers={**hdrs, "Authorization": f"Bearer {bearer}"},
+            )
+            assert s_auth_head == 200, (mcp_path, s_auth_head)
+            assert b_auth_head == b""
+            assert "POST" in h_auth_head.get("allow", "")
 
-    def test_funnel_port_8443_host_reflected_in_discovery_and_www_authenticate(self) -> None:
-        host_8443 = f"{_TEST_HOST}:8443"
-        hdrs = {"Host": host_8443, "X-Forwarded-Proto": "https"}
+    def test_funnel_port_443_stripped_paths_oauth_and_mcp_flow(self) -> None:
+        hdrs = {"Host": _TEST_HOST, "X-Forwarded-Proto": "https"}
+        expected_www_auth = (
+            f'Bearer resource_metadata="https://{_TEST_HOST}/swe/.well-known/oauth-protected-resource"'
+        )
+
+        s_unauth_post, h_unauth_post, _ = self._request("POST", "/mcp", body=b"{}", headers=hdrs)
+        assert s_unauth_post == 401
+        assert h_unauth_post.get("www-authenticate") == expected_www_auth
 
         s_unauth_head, h_unauth_head, b_unauth_head = self._request(
             "HEAD", "/mcp", headers=hdrs
         )
         assert s_unauth_head == 401
         assert b_unauth_head == b""
-        assert (
-            h_unauth_head.get("www-authenticate")
-            == f'Bearer resource_metadata="https://{host_8443}/.well-known/oauth-protected-resource"'
-        )
+        assert h_unauth_head.get("www-authenticate") == expected_www_auth
 
-        for pr_path in (
-            "/.well-known/oauth-protected-resource/mcp",
-            "/.well-known/oauth-protected-resource",
-        ):
-            status, _, raw = self._request("GET", pr_path, headers=hdrs)
-            assert status == 200, (pr_path, status)
-            data = json.loads(raw.decode("utf-8"))
-            assert data["resource"] == f"https://{host_8443}/mcp"
-            assert data["authorization_servers"] == [f"https://{host_8443}"]
+        bearer, scope = self._full_oauth_token(stripped=True)
+        assert scope == "mcp:swe"
 
-        status_as, _, raw_as = self._request(
-            "GET",
-            "/.well-known/oauth-authorization-server",
-            headers=hdrs,
+        auth_hdrs = {**hdrs, "Authorization": f"Bearer {bearer}"}
+        s_init, _, raw_init = self._request(
+            "POST",
+            "/mcp",
+            body=json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2025-03-26"},
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", **auth_hdrs},
         )
-        assert status_as == 200
-        as_data = json.loads(raw_as.decode("utf-8"))
-        assert as_data["issuer"] == f"https://{host_8443}"
-        assert as_data["authorization_endpoint"] == f"https://{host_8443}/oauth/authorize"
-        assert as_data["token_endpoint"] == f"https://{host_8443}/oauth/token"
+        assert s_init == 200
+        init_res = json.loads(raw_init.decode("utf-8"))["result"]
+        assert init_res["serverInfo"] == {"name": "wsl-swe-remote-mcp", "version": "0.1.0"}
+
+        self.wsl_calls.clear()
+        data, is_err = self._call_tool(bearer, "swe_status", {}, path="/mcp")
+        assert not is_err and data["ok"] is True
+        assert self.wsl_calls == [(["status"], 15.0, None)]
+
+        s_head, h_head, b_head = self._request("HEAD", "/mcp", headers=auth_hdrs)
+        assert s_head == 200 and b_head == b""
+        assert "POST" in h_head.get("allow", "")
+
+        s_del, _, b_del = self._request("DELETE", "/mcp", headers=auth_hdrs)
+        assert s_del == 204 and b_del == b""
 
     def test_initialize_and_tools_list_return_all_nine_tools(self) -> None:
         bearer, _ = self._full_oauth_token()
 
         status_init, _, raw_init = self._request(
             "POST",
-            "/mcp",
+            "/swe/mcp",
             body=json.dumps(
                 {
                     "jsonrpc": "2.0",
@@ -308,7 +328,7 @@ class WslSweMCPHttpTests(unittest.TestCase):
 
         status_list, _, raw_list = self._request(
             "POST",
-            "/mcp",
+            "/swe/mcp",
             body=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).encode("utf-8"),
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {bearer}"},
         )

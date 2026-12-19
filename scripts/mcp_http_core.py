@@ -195,6 +195,7 @@ class MCPHttpConfig:
     token_failure_threshold: int = 5
     token_backoff_base_seconds: float = 5.0
     token_backoff_max_seconds: float = 300.0
+    extra_subpath_discovery: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "base_path", normalize_base_path(self.base_path))
@@ -213,6 +214,21 @@ class MCPHttpConfig:
             "token_backoff_max_seconds",
             max(backoff_base, float(self.token_backoff_max_seconds)),
         )
+        normalized_extra: list[tuple[str, str]] = []
+        for entry in self.extra_subpath_discovery:
+            if not isinstance(entry, tuple) or len(entry) != 2:
+                raise ValueError(
+                    f"extra_subpath_discovery entries must be (subpath, scope) tuples: {entry!r}"
+                )
+            raw_subpath, raw_scope = entry
+            subpath = normalize_base_path(raw_subpath)
+            if not subpath:
+                raise ValueError("extra_subpath_discovery subpath must be non-empty")
+            if not isinstance(raw_scope, str):
+                raise ValueError(f"extra_subpath_discovery scope must be a string: {raw_scope!r}")
+            scope = raw_scope.strip() or DEFAULT_SCOPE
+            normalized_extra.append((subpath, scope))
+        object.__setattr__(self, "extra_subpath_discovery", tuple(normalized_extra))
 
 
 @dataclass(frozen=True)
@@ -551,24 +567,99 @@ class BaseMCPHandler(BaseHTTPRequestHandler):
     def _token_path(self) -> str:
         return f"{self._base_path()}/oauth/token"
 
+    # ADR D-91: Tailscale Funnel `--set-path <base_path>` strips the prefix before
+    # forwarding to loopback, so non-empty base_path servers intentionally accept both
+    # prefixed and stripped paths behind identical OAuth 2.1 PKCE S256 / Bearer checks.
+    def _mcp_paths(self) -> frozenset[str]:
+        bp = self._base_path()
+        return frozenset({f"{bp}/mcp", "/mcp"}) if bp else frozenset({"/mcp"})
+
+    def _authorize_paths(self) -> frozenset[str]:
+        bp = self._base_path()
+        return (
+            frozenset({f"{bp}/oauth/authorize", "/oauth/authorize"})
+            if bp
+            else frozenset({"/oauth/authorize"})
+        )
+
+    def _token_paths(self) -> frozenset[str]:
+        bp = self._base_path()
+        return (
+            frozenset({f"{bp}/oauth/token", "/oauth/token"})
+            if bp
+            else frozenset({"/oauth/token"})
+        )
+
     def _protected_resource_paths(self) -> frozenset[str]:
         bp = self._base_path()
-        return frozenset(
-            {
-                f"/.well-known/oauth-protected-resource{bp}/mcp",
-                f"{bp}/.well-known/oauth-protected-resource",
-            }
-        )
+        paths = {
+            f"/.well-known/oauth-protected-resource{bp}/mcp",
+            f"{bp}/.well-known/oauth-protected-resource",
+        }
+        if bp:
+            paths.update(
+                {
+                    f"{bp}/.well-known/oauth-protected-resource/mcp",
+                    "/.well-known/oauth-protected-resource",
+                    "/.well-known/oauth-protected-resource/mcp",
+                }
+            )
+        return frozenset(paths)
 
     def _auth_server_paths(self) -> frozenset[str]:
         bp = self._base_path()
-        return frozenset(
-            {
-                f"{bp}/.well-known/oauth-authorization-server",
-                f"{bp}/.well-known/oauth-authorization-server/mcp",
-                f"{bp}/.well-known/openid-configuration",
-            }
-        )
+        paths = {
+            f"{bp}/.well-known/oauth-authorization-server",
+            f"{bp}/.well-known/oauth-authorization-server/mcp",
+            f"{bp}/.well-known/openid-configuration",
+        }
+        if bp:
+            paths.update(
+                {
+                    f"/.well-known/oauth-authorization-server{bp}",
+                    f"/.well-known/openid-configuration{bp}",
+                    "/.well-known/oauth-authorization-server",
+                    "/.well-known/oauth-authorization-server/mcp",
+                    "/.well-known/openid-configuration",
+                }
+            )
+        return frozenset(paths)
+
+    def _protected_resource_metadata(self, subpath: str, scope: str) -> dict[str, Any]:
+        base = self._public_base_url()
+        return {
+            "resource": f"{base}{subpath}/mcp",
+            "authorization_servers": [f"{base}{subpath}"],
+            "bearer_methods_supported": ["header"],
+            "scopes_supported": [scope],
+        }
+
+    def _auth_server_metadata(self, subpath: str, scope: str) -> dict[str, Any]:
+        base = self._public_base_url()
+        return {
+            "issuer": f"{base}{subpath}",
+            "authorization_endpoint": f"{base}{subpath}/oauth/authorize",
+            "token_endpoint": f"{base}{subpath}/oauth/token",
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code"],
+            "token_endpoint_auth_methods_supported": [
+                "client_secret_post",
+                "client_secret_basic",
+            ],
+            "code_challenge_methods_supported": ["S256"],
+            "scopes_supported": [scope],
+        }
+
+    def _lookup_extra_subpath_discovery(self, path: str) -> tuple[str, str, str] | None:
+        for subpath, scope in self.mcp_server.config.extra_subpath_discovery:
+            if path == f"/.well-known/oauth-protected-resource{subpath}/mcp":
+                return ("protected_resource", subpath, scope)
+            if path in (
+                f"/.well-known/oauth-authorization-server{subpath}",
+                f"/.well-known/openid-configuration{subpath}",
+            ):
+                return ("auth_server", subpath, scope)
+        return None
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         # Suppress default access/error logs containing raw request lines or query strings.
@@ -771,7 +862,7 @@ class BaseMCPHandler(BaseHTTPRequestHandler):
             metadata_url = (
                 f"{base}/.well-known/oauth-protected-resource"
                 if not bp
-                else f"{base}/.well-known/oauth-protected-resource{bp}/mcp"
+                else f"{base}{bp}/.well-known/oauth-protected-resource"
             )
             extra_headers = {
                 "WWW-Authenticate": f'Bearer resource_metadata="{metadata_url}"',
@@ -812,43 +903,35 @@ class BaseMCPHandler(BaseHTTPRequestHandler):
         bp = self._base_path()
 
         if path in self._protected_resource_paths():
-            base = self._public_base_url()
             self._send_json(
                 HTTPStatus.OK,
-                {
-                    "resource": f"{base}{bp}/mcp",
-                    "authorization_servers": [f"{base}{bp}"],
-                    "bearer_methods_supported": ["header"],
-                    "scopes_supported": [DEFAULT_SCOPE],
-                },
+                self._protected_resource_metadata(bp, DEFAULT_SCOPE),
             )
             return
 
         if path in self._auth_server_paths():
-            base = self._public_base_url()
             self._send_json(
                 HTTPStatus.OK,
-                {
-                    "issuer": f"{base}{bp}",
-                    "authorization_endpoint": f"{base}{self._authorize_path()}",
-                    "token_endpoint": f"{base}{self._token_path()}",
-                    "response_types_supported": ["code"],
-                    "grant_types_supported": ["authorization_code"],
-                    "token_endpoint_auth_methods_supported": [
-                        "client_secret_post",
-                        "client_secret_basic",
-                    ],
-                    "code_challenge_methods_supported": ["S256"],
-                    "scopes_supported": [DEFAULT_SCOPE],
-                },
+                self._auth_server_metadata(bp, DEFAULT_SCOPE),
             )
             return
 
-        if path == self._authorize_path():
+        extra = self._lookup_extra_subpath_discovery(path)
+        if extra is not None:
+            kind, subpath, scope = extra
+            payload = (
+                self._protected_resource_metadata(subpath, scope)
+                if kind == "protected_resource"
+                else self._auth_server_metadata(subpath, scope)
+            )
+            self._send_json(HTTPStatus.OK, payload)
+            return
+
+        if path in self._authorize_paths():
             self._handle_oauth_authorize(parsed.query)
             return
 
-        if path == self._mcp_path():
+        if path in self._mcp_paths():
             if self._require_bearer_auth() is None:
                 return
             self._send_empty(
@@ -861,13 +944,17 @@ class BaseMCPHandler(BaseHTTPRequestHandler):
 
     def do_HEAD(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
-        if path in self._protected_resource_paths() or path in self._auth_server_paths():
+        if (
+            path in self._protected_resource_paths()
+            or path in self._auth_server_paths()
+            or self._lookup_extra_subpath_discovery(path) is not None
+        ):
             self._send_empty(
                 HTTPStatus.OK,
                 extra_headers={"Content-Type": "application/json"},
             )
             return
-        if path == self._mcp_path():
+        if path in self._mcp_paths():
             if self._require_bearer_auth(send_body=False) is None:
                 return
             self._send_empty(
@@ -882,7 +969,7 @@ class BaseMCPHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
-        if path == self._mcp_path():
+        if path in self._mcp_paths():
             if self._require_bearer_auth() is None:
                 return
             self._send_empty(HTTPStatus.NO_CONTENT)
@@ -893,15 +980,17 @@ class BaseMCPHandler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         bp = self._base_path()
         prefixes = (
-            (f"{bp}/oauth/", f"{bp}/.well-known/")
+            (f"{bp}/oauth/", f"{bp}/.well-known/", "/oauth/", "/.well-known/")
             if bp
             else ("/oauth/", "/.well-known/")
         )
         if (
-            path == self._mcp_path()
-            or path in (self._authorize_path(), self._token_path())
+            path in self._mcp_paths()
+            or path in self._authorize_paths()
+            or path in self._token_paths()
             or path in self._protected_resource_paths()
             or path in self._auth_server_paths()
+            or self._lookup_extra_subpath_discovery(path) is not None
             or path.startswith(prefixes)
         ):
             self._send_empty(HTTPStatus.NO_CONTENT)
@@ -910,10 +999,10 @@ class BaseMCPHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
-        if path == self._token_path():
+        if path in self._token_paths():
             self._handle_oauth_token()
             return
-        if path == self._mcp_path():
+        if path in self._mcp_paths():
             self._handle_mcp_post()
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
