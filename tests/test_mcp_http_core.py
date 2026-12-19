@@ -91,6 +91,108 @@ class NormalizeAndHelpersTests(unittest.TestCase):
         )
         assert redacted == "leak=[REDACTED] and [REDACTED]"
 
+        internal_val = "test-internal-0000"  # noqa: S105
+        cfg_secret = self.core.MCPHttpConfig(
+            oauth_client_id="cid-1",
+            oauth_client_secret="csec-1",  # noqa: S106
+            internal_bearer_token=internal_val,
+        )
+        assert internal_val in cfg_secret.secret_values()
+        assert (
+            self.core.sanitize_secrets(f"tok={internal_val}", cfg_secret.secret_values())
+            == "tok=[REDACTED]"
+        )
+
+
+class InternalBearerTokenTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.core = _load_core()
+        self.internal_token = "test-loopback-0000"  # noqa: S105
+        cfg = self.core.MCPHttpConfig(
+            host="127.0.0.1",
+            port=0,
+            base_path="",
+            oauth_client_id=_TEST_CLIENT_ID,
+            oauth_client_secret=_TEST_CLIENT_VALUE,
+            default_scope="mcp:swe",
+            internal_bearer_token=self.internal_token,
+        )
+        self.server = self.core.BaseMCPServer(
+            cfg,
+            tools_provider=lambda: [
+                {"name": "swe_ping", "description": "Ping.", "inputSchema": {"type": "object"}}
+            ],
+            tool_caller=lambda name, args: ({"ok": True, "tool": name}, False)
+            if name == "swe_ping"
+            else None,
+            server_name="internal-test-mcp",
+            server_version="1.0.0",
+        )
+        self.port = self.server.server_port
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+        def _cleanup() -> None:
+            self.server.shutdown()
+            self.server.server_close()
+            self.thread.join(timeout=2)
+
+        self.addCleanup(_cleanup)
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            return resp.status, {k.lower(): v for k, v in resp.getheaders()}, resp.read()
+        finally:
+            conn.close()
+
+    def test_internal_token_loopback_only_and_rejects_xff(self) -> None:
+        list_body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode("utf-8")
+        auth_headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.internal_token}",
+        }
+
+        status_ok, _, raw_ok = self._request("POST", "/mcp", body=list_body, headers=auth_headers)
+        assert status_ok == 200
+        tools = json.loads(raw_ok.decode("utf-8"))["result"]["tools"]
+        assert [t["name"] for t in tools] == ["swe_ping"]
+
+        status_head, _, _ = self._request(
+            "HEAD", "/mcp", headers={"Authorization": f"Bearer {self.internal_token}"}
+        )
+        assert status_head == 200
+
+        for xff in ("203.0.113.5", "127.0.0.1", ""):
+            status_xff, _, _ = self._request(
+                "POST",
+                "/mcp",
+                body=list_body,
+                headers={**auth_headers, "X-Forwarded-For": xff},
+            )
+            assert status_xff == 401, f"expected 401 for X-Forwarded-For={xff!r}"
+
+        for bad_auth in ("Bearer wrong-tok", "Bearer ébad"):
+            status_bad, _, _ = self._request(
+                "POST",
+                "/mcp",
+                body=list_body,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": bad_auth,
+                },
+            )
+            assert status_bad == 401, f"expected 401 for Authorization={bad_auth!r}"
+
 
 class SubpathMCPCoreTests(unittest.TestCase):
     def setUp(self) -> None:

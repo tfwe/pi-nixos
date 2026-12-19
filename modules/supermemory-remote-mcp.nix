@@ -41,13 +41,18 @@ in
         SUPERMEMORY_API_KEY=${config.sops.placeholder.supermemory_api_key}
         SUPERMEMORY_MCP_OAUTH_CLIENT_ID=${config.sops.placeholder.supermemory_mcp_oauth_client_id}
         SUPERMEMORY_MCP_OAUTH_CLIENT_SECRET=${config.sops.placeholder.supermemory_mcp_oauth_client_secret}
+      '' + lib.optionalString config.services.wslSweRemoteMcp.enable ''
+        WSL_SWE_MCP_UPSTREAM_URL=http://127.0.0.1:6769/mcp
+        WSL_SWE_MCP_INTERNAL_TOKEN=${config.sops.placeholder.wsl_swe_mcp_oauth_client_secret}
       '';
     };
 
     systemd.services.supermemory-mcp-http = {
       description = "Supermemory Remote MCP Streamable HTTP bridge (OAuth 2.1, loopback only)";
-      after = [ "network-online.target" "supermemory.service" ];
-      wants = [ "network-online.target" "supermemory.service" ];
+      after = [ "network-online.target" "supermemory.service" ]
+        ++ lib.optionals config.services.wslSweRemoteMcp.enable [ "wsl-swe-mcp-http.service" ];
+      wants = [ "network-online.target" "supermemory.service" ]
+        ++ lib.optionals config.services.wslSweRemoteMcp.enable [ "wsl-swe-mcp-http.service" ];
       wantedBy = [ "multi-user.target" ];
       unitConfig.OnFailure = [ "watchdog-alert@%n.service" ];
       serviceConfig = {
@@ -58,8 +63,6 @@ in
           "SUPERMEMORY_MCP_PORT=6768"
           "PYTHONUNBUFFERED=1"
           "PYTHONPATH=${mcpCoreDir}"
-        ] ++ lib.optionals config.services.wslSweRemoteMcp.enable [
-          "SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY=/swe:mcp:swe"
         ];
         EnvironmentFile = config.sops.templates."supermemory-mcp-http.env".path;
         ExecStart = "${pkgs.python3}/bin/python3 ${../scripts/supermemory_mcp_http.py} --host 127.0.0.1 --port 6768";

@@ -196,6 +196,8 @@ class MCPHttpConfig:
     token_backoff_base_seconds: float = 5.0
     token_backoff_max_seconds: float = 300.0
     extra_subpath_discovery: tuple[tuple[str, str], ...] = ()
+    default_scope: str = DEFAULT_SCOPE
+    internal_bearer_token: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "base_path", normalize_base_path(self.base_path))
@@ -229,6 +231,19 @@ class MCPHttpConfig:
             scope = raw_scope.strip() or DEFAULT_SCOPE
             normalized_extra.append((subpath, scope))
         object.__setattr__(self, "extra_subpath_discovery", tuple(normalized_extra))
+        object.__setattr__(
+            self,
+            "default_scope",
+            (self.default_scope or "").strip() or DEFAULT_SCOPE,
+        )
+
+    def secret_values(self) -> tuple[str, ...]:
+        """Return configured secret values that must never be emitted in responses or logs."""
+        return (
+            self.oauth_client_secret,
+            self.oauth_client_id,
+            self.internal_bearer_token,
+        )
 
 
 @dataclass(frozen=True)
@@ -855,6 +870,24 @@ class BaseMCPHandler(BaseHTTPRequestHandler):
             token = auth_header[7:].strip()
         record = self.mcp_server.oauth_store.verify_token(token) if token else None
         if record is None:
+            cfg = self.mcp_server.config
+            peer_ip = self.client_address[0] if self.client_address else ""
+            if (
+                token
+                and cfg.internal_bearer_token
+                and peer_ip in ("127.0.0.1", "::1")
+                and self.headers.get("X-Forwarded-For") is None
+                and hmac.compare_digest(
+                    token.encode("utf-8"),
+                    cfg.internal_bearer_token.encode("utf-8"),
+                )
+            ):
+                return TokenRecord(
+                    client_id="internal-loopback",
+                    scope=cfg.default_scope,
+                    expires_at=float("inf"),
+                )
+        if record is None:
             if self._has_request_body():
                 self.close_connection = True
             base = self._public_base_url()
@@ -1351,6 +1384,19 @@ class BaseMCPHandler(BaseHTTPRequestHandler):
                 self._jsonrpc_error(HTTPStatus.OK, req_id, -32602, f"Unknown tool: {tool_name}")
                 return
             result_obj, is_error = tool_outcome
+            if (
+                isinstance(result_obj, dict)
+                and isinstance(result_obj.get("content"), list)
+                and set(result_obj.keys()) <= {"content", "isError"}
+            ):
+                self._jsonrpc_result(
+                    req_id,
+                    {
+                        "content": result_obj["content"],
+                        "isError": bool(result_obj.get("isError", is_error)),
+                    },
+                )
+                return
             self._jsonrpc_result(
                 req_id,
                 {

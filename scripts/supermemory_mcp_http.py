@@ -78,6 +78,7 @@ MAX_LIMIT = 20
 _RESULT_KEYS = ("content", "text", "memory", "chunk_text", "chunk")
 
 BackendPostFn = Callable[[str, dict[str, Any], float], Any]
+UpstreamRpcFn = Callable[[dict[str, Any], float], dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,8 @@ class ServerConfig(MCPHttpConfig):
     container_tag: str = DEFAULT_CONTAINER_TAG
     supermemory_api_key: str = ""
     timeout_seconds: float = 10.0
+    wsl_swe_upstream_url: str = ""
+    wsl_swe_internal_token: str = ""
 
 
 def _parse_extra_subpath_discovery(raw: str) -> tuple[tuple[str, str], ...]:
@@ -121,6 +124,8 @@ def load_config_from_env() -> ServerConfig:
         extra_subpath_discovery=_parse_extra_subpath_discovery(
             os.environ.get("SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY") or ""
         ),
+        wsl_swe_upstream_url=(os.environ.get("WSL_SWE_MCP_UPSTREAM_URL") or "").strip(),
+        wsl_swe_internal_token=(os.environ.get("WSL_SWE_MCP_INTERNAL_TOKEN") or "").strip(),
     )
 
 
@@ -132,6 +137,8 @@ def sanitize_text(text: str, config: ServerConfig) -> str:
             config.supermemory_api_key,
             config.oauth_client_secret,
             config.oauth_client_id,
+            config.internal_bearer_token,
+            config.wsl_swe_internal_token,
         ),
     )
 
@@ -168,6 +175,64 @@ def _make_default_backend_post(config: ServerConfig) -> BackendPostFn:
             raise BackendError("supermemory backend returned invalid JSON") from None
 
     return _post
+
+
+def _validate_loopback_upstream_url(raw_url: str) -> str:
+    """Accept only plain HTTP loopback URLs without embedded credentials."""
+    url = raw_url.strip()
+    if not url:
+        return ""
+    parsed = urllib.parse.urlsplit(url)
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname not in ("127.0.0.1", "localhost", "::1")
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return ""
+    return url
+
+
+def _make_default_upstream_rpc(url: str, internal_token: str) -> UpstreamRpcFn:
+    def _rpc(payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+        headers = {"Content-Type": "application/json"}
+        if internal_token:
+            headers["Authorization"] = f"Bearer {internal_token}"
+        data = json.dumps(payload).encode("utf-8")
+        request = urllib.request.Request(url, data=data, headers=headers, method="POST")  # noqa: S310
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+                raw_body = response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            raise BackendError(f"wsl_swe upstream returned HTTP {exc.code}") from None
+        except (urllib.error.URLError, OSError, TimeoutError):
+            raise BackendError("wsl_swe upstream unavailable") from None
+        try:
+            parsed = json.loads(raw_body)
+        except json.JSONDecodeError:
+            raise BackendError("wsl_swe upstream returned invalid JSON") from None
+        if not isinstance(parsed, dict):
+            raise BackendError("wsl_swe upstream returned invalid payload")
+        return parsed
+
+    return _rpc
+
+
+def _sanitize_content(content: list[Any], config: ServerConfig) -> list[Any]:
+    sanitized: list[Any] = []
+    for item in content:
+        if isinstance(item, dict):
+            sanitized.append(
+                {
+                    k: (sanitize_text(v, config) if isinstance(v, str) else v)
+                    for k, v in item.items()
+                }
+            )
+        elif isinstance(item, str):
+            sanitized.append(sanitize_text(item, config))
+        else:
+            sanitized.append(item)
+    return sanitized
 
 
 def _extract_result_texts(data: Any) -> list[str]:
@@ -405,10 +470,27 @@ class SupermemoryMCPServer(BaseMCPServer):
         oauth_store: OAuthStore | None = None,
         rate_limiter: RateLimiter | None = None,
         backend_post: BackendPostFn | None = None,
+        upstream_rpc: UpstreamRpcFn | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._sm_config = config
         self.backend_post = backend_post or _make_default_backend_post(config)
+        self.upstream_rpc: UpstreamRpcFn | None
+        if config.wsl_swe_upstream_url.strip():
+            valid_url = _validate_loopback_upstream_url(config.wsl_swe_upstream_url)
+            if not valid_url:
+                print(
+                    "WARNING: ignoring non-loopback or invalid WSL_SWE_MCP_UPSTREAM_URL",
+                    file=sys.stderr,
+                )
+                self.upstream_rpc = None
+            else:
+                self.upstream_rpc = upstream_rpc or _make_default_upstream_rpc(
+                    valid_url,
+                    config.wsl_swe_internal_token,
+                )
+        else:
+            self.upstream_rpc = upstream_rpc
         super().__init__(
             config,
             handler_class=SupermemoryMCPHandler,
@@ -420,7 +502,36 @@ class SupermemoryMCPServer(BaseMCPServer):
         )
 
     def get_mcp_tools(self) -> list[dict[str, Any]]:
-        return get_mcp_tools()
+        tools = list(get_mcp_tools())
+        seen = {
+            t["name"]
+            for t in tools
+            if isinstance(t, dict) and isinstance(t.get("name"), str)
+        }
+        if self.upstream_rpc is not None:
+            try:
+                resp = self.upstream_rpc(
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    5.0,
+                )
+            except Exception:
+                return tools
+            if (
+                isinstance(resp, dict)
+                and "error" not in resp
+                and isinstance(resp.get("result"), dict)
+                and isinstance(resp["result"].get("tools"), list)
+            ):
+                for tool in resp["result"]["tools"]:
+                    if (
+                        isinstance(tool, dict)
+                        and isinstance(tool.get("name"), str)
+                        and tool["name"].startswith("swe_")
+                        and tool["name"] not in seen
+                    ):
+                        tools.append(tool)
+                        seen.add(tool["name"])
+        return tools
 
     def call_mcp_tool(
         self,
@@ -433,6 +544,27 @@ class SupermemoryMCPServer(BaseMCPServer):
             return _run_tool_list(arguments, self._sm_config, self.backend_post)
         if tool_name == TOOL_SAVE:
             return _run_tool_save(arguments, self._sm_config, self.backend_post)
+        if tool_name.startswith("swe_") and self.upstream_rpc is not None:
+            try:
+                resp = self.upstream_rpc(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": tool_name, "arguments": arguments},
+                    },
+                    130.0,
+                )
+            except Exception:
+                return {"ok": False, "error": "wsl_swe upstream unavailable"}, True
+            if not isinstance(resp, dict) or "error" in resp:
+                return {"ok": False, "error": "wsl_swe upstream unavailable"}, True
+            result = resp.get("result")
+            if not isinstance(result, dict) or not isinstance(result.get("content"), list):
+                return {"ok": False, "error": "wsl_swe upstream unavailable"}, True
+            sanitized_content = _sanitize_content(result["content"], self._sm_config)
+            is_error = bool(result.get("isError", False))
+            return {"content": sanitized_content, "isError": is_error}, is_error
         return None
 
 
@@ -452,11 +584,16 @@ def main(argv: list[str] | None = None) -> int:
         supermemory_base_url=base_cfg.supermemory_base_url,
         container_tag=base_cfg.container_tag,
         supermemory_api_key=base_cfg.supermemory_api_key,
+        timeout_seconds=base_cfg.timeout_seconds,
         oauth_client_id=base_cfg.oauth_client_id,
         oauth_client_secret=base_cfg.oauth_client_secret,
         token_ttl_seconds=base_cfg.token_ttl_seconds,
         code_ttl_seconds=base_cfg.code_ttl_seconds,
         extra_subpath_discovery=base_cfg.extra_subpath_discovery,
+        default_scope=base_cfg.default_scope,
+        internal_bearer_token=base_cfg.internal_bearer_token,
+        wsl_swe_upstream_url=base_cfg.wsl_swe_upstream_url,
+        wsl_swe_internal_token=base_cfg.wsl_swe_internal_token,
     )
     if not config.oauth_client_id or not config.oauth_client_secret:
         print(
