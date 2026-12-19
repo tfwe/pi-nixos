@@ -982,5 +982,289 @@ class SupermemoryMCPHttpTests(unittest.TestCase):
             assert forbidden not in logged, (forbidden, logged)
 
 
+    @staticmethod
+    def _encode_chunked(
+        chunks: list[bytes],
+        *,
+        first_ext: str = "",
+        trailers: list[str] | None = None,
+    ) -> bytes:
+        parts: list[bytes] = []
+        for idx, chunk in enumerate(chunks):
+            ext = first_ext if idx == 0 else ""
+            parts.append(f"{len(chunk):x}{ext}\r\n".encode("ascii"))
+            parts.append(chunk)
+            parts.append(b"\r\n")
+        parts.append(b"0\r\n")
+        for line in trailers or []:
+            parts.append(f"{line}\r\n".encode("ascii"))
+        parts.append(b"\r\n")
+        return b"".join(parts)
+
+    @staticmethod
+    def _send_raw_chunked(
+        conn: http.client.HTTPConnection,
+        path: str,
+        raw_chunked: bytes,
+        headers: dict[str, str],
+    ) -> tuple[int, dict[str, str], bytes]:
+        conn.putrequest("POST", path)
+        for key, value in headers.items():
+            conn.putheader(key, value)
+        conn.endheaders()
+        conn.send(raw_chunked)
+        resp = conn.getresponse()
+        data = resp.read()
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        return resp.status, resp_headers, data
+
+    def test_chunked_mcp_post_and_keepalive_reuse(self) -> None:
+        bearer = self._full_oauth_token()
+        init_bytes = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-03-26"},
+            }
+        ).encode("utf-8")
+        split_init = [init_bytes[:17], init_bytes[17:45], init_bytes[45:]]
+        raw_init = self._encode_chunked(
+            split_init,
+            first_ext=";ext=1",
+            trailers=["X-Chunk-Trailer: ok"],
+        )
+
+        list_bytes = json.dumps({"jsonrpc": "2.0", "id": 11, "method": "tools/list"}).encode("utf-8")
+        raw_list = self._encode_chunked(
+            [list_bytes[:12], list_bytes[12:]],
+            first_ext=";ext=2",
+            trailers=["X-Chunk-Trailer: second"],
+        )
+
+        req_headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {bearer}",
+            "Transfer-Encoding": "chunked",
+        }
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            s1, _, b1 = self._send_raw_chunked(conn, "/mcp", raw_init, req_headers)
+            assert s1 == 200, (s1, b1)
+            init_resp = json.loads(b1.decode("utf-8"))
+            assert init_resp["id"] == 10
+            assert init_resp["result"]["protocolVersion"] == "2025-03-26"
+            assert conn.sock is not None
+            first_fd = conn.sock.fileno()
+
+            s2, _, b2 = self._send_raw_chunked(conn, "/mcp", raw_list, req_headers)
+            assert s2 == 200, (s2, b2)
+            assert conn.sock is not None
+            assert conn.sock.fileno() == first_fd
+            list_resp = json.loads(b2.decode("utf-8"))
+            assert list_resp["id"] == 11
+            assert len(list_resp["result"]["tools"]) == 3
+        finally:
+            conn.close()
+
+    def test_chunked_oauth_token_exchange(self) -> None:
+        status, headers, _ = self._issue_auth_code()
+        assert status == 302
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(headers["location"]).query)
+        code = qs["code"][0]
+
+        form_bytes = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": _TEST_REDIRECT,
+                "code_verifier": _TEST_VERIFIER,
+                "client_id": _TEST_CLIENT_ID,
+                "client_secret": _TEST_CLIENT_VALUE,
+            }
+        ).encode("utf-8")
+        third = len(form_bytes) // 3
+        raw_chunked = self._encode_chunked(
+            [form_bytes[:third], form_bytes[third : 2 * third], form_bytes[2 * third :]]
+        )
+
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            t_status, t_headers, t_raw = self._send_raw_chunked(
+                conn,
+                "/oauth/token",
+                raw_chunked,
+                {
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Transfer-Encoding": "chunked",
+                },
+            )
+        finally:
+            conn.close()
+
+        assert t_status == 200, (t_status, t_raw)
+        assert t_headers.get("cache-control") == "no-store"
+        payload = json.loads(t_raw.decode("utf-8"))
+        assert payload["token_type"] == "Bearer"  # noqa: S105
+        token = str(payload["access_token"])
+
+        p_status, p_resp = self._mcp_post({"jsonrpc": "2.0", "id": 1, "method": "ping"}, token)
+        assert p_status == 200 and p_resp is not None
+        assert p_resp["result"] == {}
+
+    def test_chunked_body_errors_and_size_limit(self) -> None:
+        # 413: chunked body exceeding max_body_bytes
+        small_srv, _, _ = self._start_server(max_body_bytes=64)
+        small_token, _ = small_srv.oauth_store.issue_token(
+            client_id=_TEST_CLIENT_ID,
+            scope=self.mod.DEFAULT_SCOPE,
+        )
+        oversized = self._encode_chunked([b"a" * 40, b"b" * 40])
+        conn = http.client.HTTPConnection("127.0.0.1", small_srv.server_port, timeout=5)
+        try:
+            s_413, _, _ = self._send_raw_chunked(
+                conn,
+                "/mcp",
+                oversized,
+                {
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {small_token}",
+                    "Transfer-Encoding": "chunked",
+                },
+            )
+        finally:
+            conn.close()
+        assert s_413 == 413
+
+        bearer = self._full_oauth_token()
+        auth_headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {bearer}",
+            "Transfer-Encoding": "chunked",
+        }
+
+        # 400: malformed chunk size
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            s_bad, _, _ = self._send_raw_chunked(
+                conn,
+                "/mcp",
+                b"zzzz\r\nhello\r\n0\r\n\r\n",
+                auth_headers,
+            )
+        finally:
+            conn.close()
+        assert s_bad == 400
+
+        # 400: conflicting Transfer-Encoding + Content-Length
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            s_conflict, _, b_conflict = self._send_raw_chunked(
+                conn,
+                "/mcp",
+                b"0\r\n\r\n",
+                {**auth_headers, "Content-Length": "5"},
+            )
+        finally:
+            conn.close()
+        assert s_conflict == 400
+        assert "Conflicting" in json.loads(b_conflict.decode("utf-8"))["error_description"]
+
+        # 400: unsupported Transfer-Encoding
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            s_unsup, _, b_unsup = self._send_raw_chunked(
+                conn,
+                "/mcp",
+                b"0\r\n\r\n",
+                {
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {bearer}",
+                    "Transfer-Encoding": "gzip",
+                },
+            )
+        finally:
+            conn.close()
+        assert s_unsup == 400
+        assert "Unsupported" in json.loads(b_unsup.decode("utf-8"))["error_description"]
+
+    def test_head_discovery_and_mcp_endpoints(self) -> None:
+        # Unauthenticated HEAD /mcp -> 401 with WWW-Authenticate and empty body
+        s_unauth, h_unauth, b_unauth = self._request(
+            "HEAD",
+            "/mcp",
+            headers={"Host": _TEST_HOST, "X-Forwarded-Proto": "https"},
+        )
+        assert s_unauth == 401
+        assert b_unauth == b""
+        assert h_unauth.get("cache-control") == "no-store"
+        assert (
+            h_unauth.get("www-authenticate")
+            == f'Bearer resource_metadata="https://{_TEST_HOST}/.well-known/oauth-protected-resource"'
+        )
+
+        # Authenticated HEAD /mcp -> 200 with protocol/allow headers and empty body
+        bearer = self._full_oauth_token()
+        s_auth, h_auth, b_auth = self._request(
+            "HEAD",
+            "/mcp",
+            headers={"Authorization": f"Bearer {bearer}"},
+        )
+        assert s_auth == 200
+        assert b_auth == b""
+        assert h_auth.get("mcp-protocol-version") == self.mod.DEFAULT_PROTOCOL_VERSION
+        allow_vals = {v.strip() for v in h_auth.get("allow", "").split(",") if v.strip()}
+        assert {"HEAD", "POST", "DELETE"} <= allow_vals
+
+        # Well-known discovery HEAD endpoints -> 200 empty JSON
+        for well_known in (
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-protected-resource/mcp",
+            "/.well-known/oauth-authorization-server",
+        ):
+            s_wk, h_wk, b_wk = self._request("HEAD", well_known)
+            assert s_wk == 200, well_known
+            assert h_wk.get("content-type") == "application/json", well_known
+            assert b_wk == b"", well_known
+
+        # Unknown HEAD -> 404 empty
+        s_nf, _, b_nf = self._request("HEAD", "/unknown")
+        assert s_nf == 404
+        assert b_nf == b""
+
+    def test_get_mcp_allow_protocol_2025_11_25_and_jsonrpc_response_202(self) -> None:
+        bearer = self._full_oauth_token()
+
+        g_status, g_headers, _ = self._request(
+            "GET",
+            "/mcp",
+            headers={"Authorization": f"Bearer {bearer}"},
+        )
+        assert g_status == 405
+        allow_vals = {v.strip() for v in g_headers.get("allow", "").split(",") if v.strip()}
+        assert {"HEAD", "POST", "DELETE"} <= allow_vals
+
+        s_init, init_resp = self._mcp_post(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25"},
+            },
+            bearer,
+        )
+        assert s_init == 200 and init_resp is not None
+        assert init_resp["result"]["protocolVersion"] == "2025-11-25"
+
+        s_res, r_res = self._mcp_post({"jsonrpc": "2.0", "id": 99, "result": {}}, bearer)
+        assert s_res == 202 and r_res is None
+
+        s_err, r_err = self._mcp_post(
+            {"jsonrpc": "2.0", "id": 100, "error": {"code": -32000, "message": "err"}},
+            bearer,
+        )
+        assert s_err == 202 and r_err is None
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -40,7 +40,7 @@ DEFAULT_SUPERMEMORY_BASE_URL = "http://127.0.0.1:6767"
 DEFAULT_CONTAINER_TAG = "drive-ai-memory"
 DEFAULT_SCOPE = "mcp:tools"
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
-SUPPORTED_PROTOCOL_VERSIONS = frozenset({"2024-11-05", "2025-03-26", "2025-06-18"})
+SUPPORTED_PROTOCOL_VERSIONS = frozenset({"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"})
 
 TOOL_SEARCH = "supermemory_search"
 TOOL_LIST = "supermemory_list"
@@ -837,25 +837,136 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
                 self.send_header(key, value)
         self.end_headers()
 
+    def _has_request_body(self) -> bool:
+        if self.headers.get_all("Transfer-Encoding"):
+            return True
+        raw_len = (self.headers.get("Content-Length") or "").strip()
+        return bool(raw_len) and raw_len != "0"
+
+    def _read_chunked_body(self) -> bytes | None:
+        max_bytes = self.mcp_server.config.max_body_bytes
+        max_line_bytes = 8192
+        max_trailer_lines = 64
+        buf = bytearray()
+
+        def _bad_chunked(description: str) -> None:
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_request", "error_description": description},
+            )
+
+        while True:
+            size_line = self.rfile.readline(max_line_bytes)
+            if not size_line or not size_line.endswith(b"\n"):
+                _bad_chunked("Malformed chunked request body")
+                return None
+            size_token = size_line.rstrip(b"\r\n").split(b";", 1)[0].strip()
+            if not size_token or not all(
+                48 <= b <= 57 or 65 <= b <= 70 or 97 <= b <= 102 for b in size_token
+            ):
+                _bad_chunked("Invalid chunk size")
+                return None
+            try:
+                chunk_size = int(size_token, 16)
+            except ValueError:
+                _bad_chunked("Invalid chunk size")
+                return None
+            if chunk_size < 0:
+                _bad_chunked("Invalid chunk size")
+                return None
+
+            if chunk_size == 0:
+                for _ in range(max_trailer_lines + 1):
+                    trailer = self.rfile.readline(max_line_bytes)
+                    if not trailer or not trailer.endswith(b"\n"):
+                        _bad_chunked("Malformed chunked trailer")
+                        return None
+                    if trailer in (b"\r\n", b"\n"):
+                        return bytes(buf)
+                _bad_chunked("Too many chunked trailer headers")
+                return None
+
+            if len(buf) + chunk_size > max_bytes:
+                self.close_connection = True
+                self._send_json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {"error": "invalid_request", "error_description": "Request body too large"},
+                )
+                return None
+
+            remaining = chunk_size
+            while remaining > 0:
+                piece = self.rfile.read(remaining)
+                if not piece:
+                    _bad_chunked("Unexpected EOF in chunked body")
+                    return None
+                buf.extend(piece)
+                remaining -= len(piece)
+
+            crlf = bytearray()
+            while len(crlf) < 2:
+                piece = self.rfile.read(2 - len(crlf))
+                if not piece:
+                    _bad_chunked("Missing CRLF after chunk data")
+                    return None
+                crlf.extend(piece)
+            if bytes(crlf) != b"\r\n":
+                _bad_chunked("Missing CRLF after chunk data")
+                return None
+
     def _read_body(self) -> bytes | None:
+        te_headers = self.headers.get_all("Transfer-Encoding") or []
+        if te_headers:
+            if self.headers.get("Content-Length") is not None:
+                self.close_connection = True
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {
+                        "error": "invalid_request",
+                        "error_description": "Conflicting Transfer-Encoding and Content-Length",
+                    },
+                )
+                return None
+            codings = [
+                part.strip().lower()
+                for header in te_headers
+                for part in header.split(",")
+                if part.strip()
+            ]
+            if codings != ["chunked"]:
+                self.close_connection = True
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {
+                        "error": "invalid_request",
+                        "error_description": "Unsupported Transfer-Encoding",
+                    },
+                )
+                return None
+            return self._read_chunked_body()
+
         raw_len = self.headers.get("Content-Length")
         if raw_len is None:
             return b""
         try:
             length = int(raw_len)
         except ValueError:
+            self.close_connection = True
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
                 {"error": "invalid_request", "error_description": "Invalid Content-Length"},
             )
             return None
         if length < 0:
+            self.close_connection = True
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
                 {"error": "invalid_request", "error_description": "Invalid Content-Length"},
             )
             return None
         if length > self.mcp_server.config.max_body_bytes:
+            self.close_connection = True
             self._send_json(
                 HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                 {"error": "invalid_request", "error_description": "Request body too large"},
@@ -863,24 +974,30 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
             return None
         return self.rfile.read(length) if length > 0 else b""
 
-    def _require_bearer_auth(self) -> TokenRecord | None:
+    def _require_bearer_auth(self, *, send_body: bool = True) -> TokenRecord | None:
         auth_header = self.headers.get("Authorization", "")
         token = ""
         if auth_header.lower().startswith("bearer "):
             token = auth_header[7:].strip()
         record = self.mcp_server.oauth_store.verify_token(token) if token else None
         if record is None:
+            if self._has_request_body():
+                self.close_connection = True
             base = self._public_base_url()
-            self._send_json(
-                HTTPStatus.UNAUTHORIZED,
-                {"error": "invalid_token", "error_description": "Authentication required"},
-                extra_headers={
-                    "WWW-Authenticate": (
-                        f'Bearer resource_metadata="{base}/.well-known/oauth-protected-resource"'
-                    ),
-                    "Cache-Control": "no-store",
-                },
-            )
+            extra_headers = {
+                "WWW-Authenticate": (
+                    f'Bearer resource_metadata="{base}/.well-known/oauth-protected-resource"'
+                ),
+                "Cache-Control": "no-store",
+            }
+            if send_body:
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": "invalid_token", "error_description": "Authentication required"},
+                    extra_headers=extra_headers,
+                )
+            else:
+                self._send_empty(HTTPStatus.UNAUTHORIZED, extra_headers=extra_headers)
             return None
         return record
 
@@ -955,11 +1072,36 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
                 return
             self._send_empty(
                 HTTPStatus.METHOD_NOT_ALLOWED,
-                extra_headers={"Allow": "POST, DELETE, OPTIONS"},
+                extra_headers={"Allow": "HEAD, POST, DELETE"},
             )
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
+    def do_HEAD(self) -> None:
+        path = urllib.parse.urlsplit(self.path).path
+        if path in (
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-protected-resource/mcp",
+            "/.well-known/oauth-authorization-server",
+        ):
+            self._send_empty(
+                HTTPStatus.OK,
+                extra_headers={"Content-Type": "application/json"},
+            )
+            return
+        if path == "/mcp":
+            if self._require_bearer_auth(send_body=False) is None:
+                return
+            self._send_empty(
+                HTTPStatus.OK,
+                extra_headers={
+                    "MCP-Protocol-Version": DEFAULT_PROTOCOL_VERSION,
+                    "Allow": "HEAD, POST, DELETE",
+                },
+            )
+            return
+        self._send_empty(HTTPStatus.NOT_FOUND)
 
     def do_DELETE(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
@@ -992,6 +1134,8 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
         return _extract_client_key(header_map, self.client_address)
 
     def _send_rate_limited(self, retry_after: int, description: str) -> None:
+        if self._has_request_body():
+            self.close_connection = True
         self._send_json(
             HTTPStatus.TOO_MANY_REQUESTS,
             {"error": "temporarily_unavailable", "error_description": description},
@@ -1267,6 +1411,9 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
             return
         if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0":
             self._jsonrpc_error(HTTPStatus.BAD_REQUEST, None, -32600, "Invalid Request")
+            return
+        if "method" not in payload and ("result" in payload or "error" in payload):
+            self._send_empty(HTTPStatus.ACCEPTED)
             return
         method = payload.get("method")
         if not isinstance(method, str) or not method:
