@@ -1045,5 +1045,118 @@ def test_sync_branch_with_origin_main_clean_merge_blocks_hooks(tmp_path: Path) -
     assert not (state_dir / "stage.txt").exists()
 
 
+
+class TestStagedStatusSummary(unittest.TestCase):
+    def _make_job(
+        self,
+        root: Path,
+        *,
+        job_id: str = "20261219T054155Z-18761c44",
+        exit_code: int | None = None,
+        planner: str | None = None,
+        run_log: str | None = None,
+    ) -> Path:
+        job_dir = root / "jobs" / job_id
+        job_dir.mkdir(parents=True)
+        meta = {
+            "job_id": job_id,
+            "repo": "pi-nixos",
+            "branch": "feat/staged-status-fields",
+            "title": "test job",
+            "issue": None,
+            "pid": 0,
+            "pgid": 0,
+            "started_at": "2026-12-19T05:41:55Z",
+            "state": "running",
+        }
+        (job_dir / "meta.json").write_text(json.dumps(meta) + "\n", encoding="utf-8")
+        (root / "latest").write_text(job_id + "\n", encoding="utf-8")
+        if exit_code is not None:
+            (job_dir / "exit_code.txt").write_text(f"{exit_code}\n", encoding="utf-8")
+        if planner is not None:
+            (job_dir / "planner.txt").write_text(planner, encoding="utf-8")
+        if run_log is not None:
+            (job_dir / "run.log").write_text(run_log, encoding="utf-8")
+        return job_dir
+
+    def test_status_pass_path_and_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_job(
+                root,
+                exit_code=0,
+                planner="agy:gemini-4-neon-low\nextra line ignored\n",
+                run_log="Stage 2 (attempt 2)\nVerification PASSED\n",
+            )
+            status = DISPATCH.get_staged_status("", state_root=root)
+            self.assertEqual(status["state"], "succeeded")
+            self.assertEqual(status["planner"], "agy:gemini-4-neon-low")
+            self.assertEqual(status["attempt"], 2)
+            self.assertIsInstance(status["log_idle_s"], int)
+            self.assertTrue(status["tests_passed"])
+            self.assertIsNone(status["last_error_tail"])
+
+    def test_status_missing_run_log(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_job(root, exit_code=0)
+            status = DISPATCH.get_staged_status("", state_root=root)
+            self.assertIsNone(status["planner"])
+            self.assertIsNone(status["attempt"])
+            self.assertIsNone(status["log_idle_s"])
+            self.assertIsNone(status["tests_passed"])
+            self.assertIsNone(status["last_error_tail"])
+
+    def test_status_redacts_secrets_and_parses_failed_state(self) -> None:
+        fake_gh = "gh" + "p_" + "A" * 24
+        fake_bearer = "Bearer " + "B" * 24
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_job(
+                root,
+                exit_code=1,
+                planner=f"planner {fake_gh}\n",
+                run_log=(
+                    "WARNING: Stage 2 exited abnormally on attempt 3\n"
+                    "Verification FAILED\n"
+                    f"ERROR: auth failed token={fake_gh} header={fake_bearer}\n"
+                ),
+            )
+            status = DISPATCH.get_staged_status("", state_root=root)
+            self.assertEqual(status["state"], "failed")
+            self.assertEqual(status["attempt"], 3)
+            self.assertFalse(status["tests_passed"])
+            self.assertNotIn(fake_gh, status["planner"] or "")
+            self.assertIn("[REDACTED]", status["planner"] or "")
+            self.assertNotIn(fake_gh, status["last_error_tail"] or "")
+            self.assertNotIn(fake_bearer, status["last_error_tail"] or "")
+            self.assertIn("[REDACTED]", status["last_error_tail"] or "")
+
+    def test_status_failed_fallback_tail_without_error_prefix(self) -> None:
+        fake_sk = "s" + "k-" + "C" * 24
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_job(
+                root,
+                exit_code=1,
+                run_log=f"line1\nline2\nboom {fake_sk}\n",
+            )
+            status = DISPATCH.get_staged_status("", state_root=root)
+            self.assertIsNotNone(status["last_error_tail"])
+            self.assertIn("boom [REDACTED]", status["last_error_tail"])
+            self.assertNotIn(fake_sk, status["last_error_tail"])
+
+    def test_status_bounds_oversized_run_log(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            filler = ("INFO: noise line " + ("x" * 100) + "\n") * 3000
+            tail = "Stage 2 (attempt 4)\nVerification PASSED\n"
+            self._make_job(root, exit_code=0, run_log=filler + tail)
+            status = DISPATCH.get_staged_status("", state_root=root)
+            self.assertEqual(status["attempt"], 4)
+            self.assertTrue(status["tests_passed"])
+            self.assertIsNone(status["last_error_tail"])
+
+
 if __name__ == "__main__":
     unittest.main()
