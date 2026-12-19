@@ -51,6 +51,20 @@ _RESULT_KEYS = ("content", "text", "memory", "chunk_text", "chunk")
 _CODE_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]{43,128}$")
 _CODE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
 _FORBIDDEN_HOST_CHARS = frozenset(" \t\r\n/@\\?#")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_CORS_HEADERS: tuple[tuple[str, str], ...] = (
+    ("Access-Control-Allow-Origin", "*"),
+    ("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS"),
+    (
+        "Access-Control-Allow-Headers",
+        "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version",
+    ),
+    ("Access-Control-Expose-Headers", "WWW-Authenticate, Mcp-Session-Id"),
+)
+
+
+def _sanitize_log_field(value: str) -> str:
+    return _CONTROL_CHARS_RE.sub("", value)
 
 BackendPostFn = Callable[[str, dict[str, Any], float], Any]
 
@@ -774,8 +788,16 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
         return cast(SupermemoryMCPServer, self.server)
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-        # Suppress default access logs containing query strings (auth codes/state).
+        # Suppress default access/error logs containing raw request lines or query strings.
         return
+
+    def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+        method = _sanitize_log_field(getattr(self, "command", None) or "-")
+        raw_path = getattr(self, "path", None) or "-"
+        path_only = _sanitize_log_field(urllib.parse.urlsplit(raw_path).path or "-")
+        status = code.value if isinstance(code, HTTPStatus) else code
+        sys.stderr.write(f"{method} {path_only} -> {status}\n")
+        sys.stderr.flush()
 
     def _public_base_url(self) -> str:
         srv = self.mcp_server
@@ -784,6 +806,10 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
             "Host": self.headers.get("Host", ""),
         }
         return derive_public_base_url(header_map, srv.config.host, srv.server_port)
+
+    def _send_cors_headers(self) -> None:
+        for key, value in _CORS_HEADERS:
+            self.send_header(key, value)
 
     def _send_json(
         self,
@@ -795,6 +821,7 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self._send_cors_headers()
         if extra_headers:
             for key, value in extra_headers.items():
                 self.send_header(key, value)
@@ -804,6 +831,7 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
     def _send_empty(self, status: int, extra_headers: dict[str, str] | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Length", "0")
+        self._send_cors_headers()
         if extra_headers:
             for key, value in extra_headers.items():
                 self.send_header(key, value)
@@ -894,7 +922,11 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path == "/.well-known/oauth-authorization-server":
+        if path in (
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/oauth-authorization-server/mcp",
+            "/.well-known/openid-configuration",
+        ):
             base = self._public_base_url()
             self._send_json(
                 HTTPStatus.OK,
@@ -921,7 +953,10 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
         if path == "/mcp":
             if self._require_bearer_auth() is None:
                 return
-            self._send_empty(HTTPStatus.METHOD_NOT_ALLOWED, extra_headers={"Allow": "POST, DELETE"})
+            self._send_empty(
+                HTTPStatus.METHOD_NOT_ALLOWED,
+                extra_headers={"Allow": "POST, DELETE, OPTIONS"},
+            )
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
@@ -931,6 +966,13 @@ class SupermemoryMCPHandler(BaseHTTPRequestHandler):
         if path == "/mcp":
             if self._require_bearer_auth() is None:
                 return
+            self._send_empty(HTTPStatus.NO_CONTENT)
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
+    def do_OPTIONS(self) -> None:
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/mcp" or path.startswith(("/oauth/", "/.well-known/")):
             self._send_empty(HTTPStatus.NO_CONTENT)
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})

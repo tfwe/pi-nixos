@@ -6,6 +6,7 @@ import base64
 import hashlib
 import http.client
 import importlib.util
+import io
 import json
 import sys
 import threading
@@ -836,6 +837,149 @@ class SupermemoryMCPHttpTests(unittest.TestCase):
         )
         assert s_ok == 200
         assert server.rate_limiter.check_lockout("127.0.0.1") is None
+
+    def _assert_cors_headers(self, headers: dict[str, str]) -> None:
+        assert headers.get("access-control-allow-origin") == "*"
+        assert headers.get("access-control-allow-methods") == "GET, POST, DELETE, OPTIONS"
+        assert headers.get("access-control-allow-headers") == (
+            "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version"
+        )
+        assert headers.get("access-control-expose-headers") == "WWW-Authenticate, Mcp-Session-Id"
+
+    def test_discovery_aliases_return_authorization_server_metadata(self) -> None:
+        headers = {"Host": _TEST_HOST, "X-Forwarded-Proto": "https"}
+        payloads: list[dict[str, Any]] = []
+        for path in (
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/oauth-authorization-server/mcp",
+            "/.well-known/openid-configuration",
+        ):
+            status, resp_headers, raw = self._request("GET", path, headers=headers)
+            assert status == 200, (path, status)
+            self._assert_cors_headers(resp_headers)
+            data = json.loads(raw.decode("utf-8"))
+            assert data["issuer"] == f"https://{_TEST_HOST}"
+            payloads.append(data)
+        assert payloads[0] == payloads[1] == payloads[2]
+
+    def test_options_preflight_and_cors_headers(self) -> None:
+        for path in (
+            "/mcp",
+            "/oauth/authorize",
+            "/oauth/token",
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/openid-configuration",
+            "/.well-known/oauth-authorization-server/mcp",
+            "/.well-known/oauth-protected-resource",
+        ):
+            status, resp_headers, raw = self._request("OPTIONS", path)
+            assert status == 204, (path, status)
+            assert raw == b""
+            self._assert_cors_headers(resp_headers)
+
+        s_unknown, _, _ = self._request("OPTIONS", "/unknown")
+        assert s_unknown == 404
+
+        # CORS headers must also be present on GET, POST, and 401 responses.
+        s_get, h_get, _ = self._request(
+            "GET",
+            "/.well-known/oauth-authorization-server",
+            headers={"Host": _TEST_HOST, "X-Forwarded-Proto": "https"},
+        )
+        assert s_get == 200
+        self._assert_cors_headers(h_get)
+
+        s_401, h_401, _ = self._request("POST", "/mcp", body=b"{}")
+        assert s_401 == 401
+        self._assert_cors_headers(h_401)
+
+        s_bad_tok, h_bad_tok, _ = self._request(
+            "POST",
+            "/oauth/token",
+            body=urllib.parse.urlencode(
+                {
+                    "grant_type": "authorization_code",
+                    "client_id": _TEST_CLIENT_ID,
+                    "client_secret": "wrong-value",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert s_bad_tok == 401
+        self._assert_cors_headers(h_bad_tok)
+
+        bearer = self._full_oauth_token()
+        s_post, h_post, _ = self._request(
+            "POST",
+            "/mcp",
+            body=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {bearer}",
+            },
+        )
+        assert s_post == 200
+        self._assert_cors_headers(h_post)
+
+    def test_request_logging_omits_query_params_headers_and_secrets(self) -> None:
+        buf = io.StringIO()
+        with mock.patch.object(sys, "stderr", buf):
+            s_auth, h_auth, _ = self._issue_auth_code(state="probe-state-999")
+            assert s_auth == 302
+            code = urllib.parse.parse_qs(urllib.parse.urlsplit(h_auth["location"]).query)["code"][0]
+
+            issued = self._exchange_code_for_token(code)
+
+            s_ok, _ = self._mcp_post(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "supermemory_search",
+                        "arguments": {"query": "probe-body-payload-888"},
+                    },
+                },
+                issued,
+            )
+            assert s_ok == 200
+
+            s_opt, _, _ = self._request("OPTIONS", "/mcp?probe=query-param-777")
+            assert s_opt == 204
+
+            s_unauth, _, _ = self._request(
+                "POST",
+                "/mcp?leak=query-param-666",
+                body=b"{}",
+                headers={"Authorization": "Bearer probe-auth-555"},
+            )
+            assert s_unauth == 401
+
+        logged = buf.getvalue()
+        for expected in (
+            "GET /oauth/authorize -> 302",
+            "POST /oauth/token -> 200",
+            "POST /mcp -> 200",
+            "OPTIONS /mcp -> 204",
+            "POST /mcp -> 401",
+        ):
+            assert expected in logged, (expected, logged)
+
+        for forbidden in (
+            "?",
+            "probe-state-999",
+            code,
+            _TEST_CLIENT_VALUE,
+            _TEST_VERIFIER,
+            issued,
+            "probe-body-payload-888",
+            "query-param-777",
+            "query-param-666",
+            "probe-auth-555",
+            "Authorization",
+            "Bearer",
+        ):
+            assert forbidden not in logged, (forbidden, logged)
 
 
 if __name__ == "__main__":
