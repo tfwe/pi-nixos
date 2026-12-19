@@ -1108,7 +1108,7 @@ class TestStagedStatusSummary(unittest.TestCase):
             self.assertIsNone(status["last_error_tail"])
 
     def test_status_redacts_secrets_and_parses_failed_state(self) -> None:
-        fake_gh = "ghp_" + "A" * 24
+        fake_gh = "gh" + "p_" + "A" * 24
         fake_bearer = "Bearer " + "B" * 24
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -1133,7 +1133,7 @@ class TestStagedStatusSummary(unittest.TestCase):
             self.assertIn("[REDACTED]", status["last_error_tail"] or "")
 
     def test_status_failed_fallback_tail_without_error_prefix(self) -> None:
-        fake_sk = "sk-" + "C" * 24
+        fake_sk = "s" + "k-" + "C" * 24
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             self._make_job(
