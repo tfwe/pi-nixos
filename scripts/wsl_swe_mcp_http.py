@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Remote WSL2 SWE MCP Streamable HTTP bridge with OAuth 2.1 (PKCE S256).
 
-Binds strictly to loopback (default 127.0.0.1:6769, subpath /swe) for exposure
+Binds strictly to loopback (default 127.0.0.1:6769, root /mcp) for exposure
 via Tailscale Funnel and dispatches 9 MCP tools (swe_*) through the existing
 ``wsl-run`` -> ``hermes-wsl-dispatch`` SSH ForceCommand allowlist (ADR D-41).
 
@@ -70,7 +70,7 @@ __all__ = [
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 6769
-DEFAULT_BASE_PATH = "/swe"
+DEFAULT_BASE_PATH = ""
 DEFAULT_WSL_RUN_BIN = "/run/current-system/sw/bin/wsl-run"
 DEFAULT_MAX_OUTPUT_BYTES = 16384
 DEFAULT_SCOPE = "mcp:swe"
@@ -851,7 +851,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="WSL2 SWE Remote MCP Streamable HTTP bridge")
     parser.add_argument("--host", default=None, help="Bind host (default: env or 127.0.0.1)")
     parser.add_argument("--port", type=int, default=None, help="Bind port (default: env or 6769)")
-    parser.add_argument("--base-path", default=None, help="URL mount prefix (default: env or /swe)")
+    parser.add_argument("--base-path", default=None, help="URL mount prefix (default: env or root)")
     parser.add_argument("--wsl-run", default=None, help="Path to wsl-run binary")
     return parser.parse_args(argv)
 

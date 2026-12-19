@@ -53,13 +53,12 @@ in
         Environment = [
           "WSL_SWE_MCP_HOST=127.0.0.1"
           "WSL_SWE_MCP_PORT=6769"
-          "WSL_SWE_MCP_BASE_PATH=/swe"
           "WSL_SWE_MCP_WSL_RUN=/run/current-system/sw/bin/wsl-run"
           "PYTHONPATH=${mcpCoreDir}"
           "PYTHONUNBUFFERED=1"
         ];
         EnvironmentFile = config.sops.templates."wsl-swe-mcp-http.env".path;
-        ExecStart = "${pkgs.python3}/bin/python3 ${../scripts/wsl_swe_mcp_http.py} --host 127.0.0.1 --port 6769 --base-path /swe";
+        ExecStart = "${pkgs.python3}/bin/python3 ${../scripts/wsl_swe_mcp_http.py} --host 127.0.0.1 --port 6769";
         Restart = "on-failure";
         RestartSec = 5;
         MemoryHigh = "128M";
