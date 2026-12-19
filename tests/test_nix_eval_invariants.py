@@ -1029,6 +1029,7 @@ class NixEvalInvariantsTest(unittest.TestCase):
         assert mcp["user"] == "hermes"
         assert mcp["group"] == "hermes"
         assert "--host 127.0.0.1 --port 6769 --base-path /swe" in mcp["execStart"]
+        assert "WSL_SWE_MCP_BASE_PATH=/swe" in mcp["environment"]
         assert "0.0.0.0" not in mcp["execStart"]  # noqa: S104
         assert mcp["restrictAddressFamilies"] == ["AF_INET", "AF_INET6"]
         assert mcp["readWritePaths"] == []
@@ -1565,6 +1566,10 @@ class WslSweRemoteMcpModuleSourceTest(unittest.TestCase):
             assert required in mod_text, f"modules/wsl-swe-remote-mcp.nix missing {required!r}"
         assert "0.0.0.0" not in mod_text  # noqa: S104
         assert "ReadWritePaths" not in mod_text
+        sm_text = (REPO_ROOT / "modules" / "supermemory-remote-mcp.nix").read_text(encoding="utf-8")
+        assert "SUPERMEMORY_MCP_EXTRA_SUBPATH_DISCOVERY=/swe:mcp:swe" in sm_text
+        decisions_text = (REPO_ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
+        assert "| **D-91** |" in decisions_text
 
 
 if __name__ == "__main__":

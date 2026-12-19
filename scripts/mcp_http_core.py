@@ -567,6 +567,9 @@ class BaseMCPHandler(BaseHTTPRequestHandler):
     def _token_path(self) -> str:
         return f"{self._base_path()}/oauth/token"
 
+    # ADR D-91: Tailscale Funnel `--set-path <base_path>` strips the prefix before
+    # forwarding to loopback, so non-empty base_path servers intentionally accept both
+    # prefixed and stripped paths behind identical OAuth 2.1 PKCE S256 / Bearer checks.
     def _mcp_paths(self) -> frozenset[str]:
         bp = self._base_path()
         return frozenset({f"{bp}/mcp", "/mcp"}) if bp else frozenset({"/mcp"})
